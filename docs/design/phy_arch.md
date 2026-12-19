@@ -1,6 +1,6 @@
 # PHY architecture (PH0)
 
-Status: **draft for review**. When reviewed, the PIPE interface in §4–§6 is frozen for v1.
+Status: **frozen for v1** (reviewed 2026-12-19). Changes to the PIPE interface in §4–§6 need a new review.
 
 References:
 - **PCIe**: PCI Express Base Specification 6.0. Section numbers without a prefix refer to it.
@@ -218,9 +218,9 @@ RX:  link model ─► [rx_afe model] ─► rx_dsp ─────────�
 | `pcs_tx` | RTL | Bits → level numbers (2 bits/symbol at 64 GT/s, 1 bit at 2.5 GT/s), electrical idle | |
 | `tx_ffe` | RTL | `y[n] = Σ c_k · s[n−k]`, k = −2..+1 | Coefficients 6-bit signed, FS = 24, output 8-bit DAC code |
 | `tx_drv` | Model | DAC code → volts; level mismatch (RLM), swing, TX noise/jitter | ±400 mV full swing |
-| `rx_afe` | Model | CTLE setting select, VGA gain, ADC sampling at the CDR phase | CTLE: 16 settings (DC gain steps); ADC 6 bits |
+| `rx_afe` | Model | CTLE setting select, VGA gain, ADC sampling at the CDR phase (data sample, plus an edge sample half a UI earlier for the bang-bang detector) | CTLE: 16 settings (DC gain steps); ADC 6 bits |
 | `rx_dsp` | RTL | RX FFE + DFE + slicer | FFE 12 taps (3 pre, main, 8 post), 8-bit taps; DFE 1 tap; slicer thresholds programmable |
-| `cdr` | RTL | Mueller-Müller (baud-rate) phase detector + 2nd-order loop filter | PI resolution 64 steps per UI |
+| `cdr` | RTL | Two selectable phase detectors sharing one 2nd-order loop filter and phase interpolator: **bang-bang** (data + edge samples) for 2.5 GT/s and first lock at 64 GT/s; **Mueller-Müller** (baud-rate, linear or sign-sign by register) for 64 GT/s tracking. Firmware switches detectors | PI resolution 64 steps per UI |
 | `adapt` | RTL | Sign-sign LMS for FFE/DFE taps, VGA gain loop; run/freeze controlled by firmware | Step size 2^−k, k set by firmware |
 | `eye_mon` | RTL | Counts slicer errors vs. a reference slicer at a firmware-set offset; MSE accumulator | Inputs to the figure of merit |
 | `pcs_rx` | RTL | Level numbers → bits | |
@@ -314,15 +314,16 @@ Because the PHY follows the PIPE SerDes split, the controller's MAC (`rtl/ctrl/m
 
 ---
 
-## 13. Points for review
+## 13. Review decisions
 
-| # | Point | Proposal |
+| # | Point | Decision |
 |---|---|---|
-| 1 | Receiver type | ADC + DSP (FFE + 1-tap DFE), baud-rate Mueller-Müller CDR |
-| 2 | ADC resolution / FFE taps / DFE taps | 6 bits / 12 taps / 1 tap |
-| 3 | FS / LF at 64 GT/s | 24 / 8 |
-| 4 | Figure of merit | Smallest inner-eye height, scaled 0–255 (§10) |
-| 5 | Direction-change feedback | Not in v1 (FOM only) |
-| 6 | 2.5 GT/s path | Same DSP path in NRZ mode at 2.5 GBaud, FFE/DFE bypassed (no EQ at 2.5 GT/s) |
-| 7 | PIPE Q0/Q1 preset index codes | Use the codes as listed; possible PIPE typo |
-| 8 | Bit order of PAM4 symbols in a byte | §4; checked in PH1 |
+| 1 | Receiver type | ADC + DSP: 12-tap FFE (3 pre, main, 8 post) + 1-tap DFE |
+| 2 | CDR | Bang-bang and Mueller-Müller phase detectors, shared loop (§8) |
+| 3 | ADC resolution / PI resolution | 6 bits / 64 steps per UI (starting values, tuned in PH1) |
+| 4 | FS / LF at 64 GT/s | 24 / 8 |
+| 5 | Figure of merit | Smallest inner-eye height, scaled 0–255 (§10) |
+| 6 | Direction-change feedback | Not in v1 (FOM only) |
+| 7 | 2.5 GT/s path | Same DSP path in NRZ mode at 2.5 GBaud, FFE/DFE bypassed (no EQ at 2.5 GT/s), bang-bang CDR |
+| 8 | PIPE Q0/Q1 preset index codes | Use the codes as listed in PIPE Table 7-17 (possible PIPE typo) |
+| 9 | Bit order of PAM4 symbols in a byte | §4; checked against Figure 4-24 in PH1 |
