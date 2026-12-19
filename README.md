@@ -1,4 +1,4 @@
-# vibe-PCIe6
+# vibe_PCIe6
 
 An open-source PCIe 6.0 controller IP (Transaction Layer, Data Link Layer, logical Physical Layer up to the PIPE interface) and a Verification IP (VIP) to test it. Built only with free, open-source tools (Verilator, cocotb/pyuvm, SymbiYosys, Yosys).
 
