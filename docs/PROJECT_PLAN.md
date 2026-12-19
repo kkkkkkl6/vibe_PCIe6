@@ -76,7 +76,8 @@ The controller v1.0 is an **Endpoint** that runs in **Flit Mode** up to **64 GT/
 | Scripts | Python (generators, spec extraction, reports), Bash (environment setup) | |
 | PHY analog models | **SystemVerilog real-number models** (`real` values, simulation only) | Voltages become `real` numbers, so analog blocks simulate in the same Verilator run as the RTL. This is the open-source version of what companies call RNM (§6) |
 | PHY DSP reference model | **Python + numpy** (fixed-point) | Bit-exact reference for the FFE/DFE/CDR RTL, plus eye and BER plots (matplotlib) |
-| PHY firmware (optional) | **C** on a small open-source RISC-V core | Calibration and adaptation steps that run slowly enough for software (§6.5) |
+| PHY firmware | **C** (C11, no OS) on an open-source RISC-V core (Ibex) | Calibration and adaptation sequencing (§6.5) |
+| PHY CPU registers | **SystemRDL** (same flow as config space) | One source generates the PHY register RTL, the C header the firmware uses, and the Python model for tests |
 
 **Considered but not chosen:**
 - **SV-UVM**: needs a commercial simulator. Verilator's UVM support is still partial. pyuvm keeps the UVM structure, so porting to SV-UVM later is straightforward if VCS becomes available.
@@ -127,7 +128,8 @@ So the whole PHY *can* be written in SystemVerilog, but only the digital half is
 | Mixed-signal simulation | Digital RTL and analog models in one run | **Verilator** with `real` models (sample-based, no SPICE) | **VCS AMS** / **PrimeSim** (co-simulation with SPICE) |
 | Analog circuit design | Transistor-level circuits | **Not done in this project** (open PDKs are too slow for 64 GT/s) | **Custom Compiler** + **PrimeSim HSPICE** |
 | Link / eye analysis | BER, eye diagrams, choosing equalizer settings | **Python + numpy + matplotlib** (optionally **PyBERT**) | Usually MATLAB SerDes Toolbox or Keysight ADS (not Synopsys) |
-| PHY firmware (optional) | Compile C for the PHY's small CPU | **RISC-V GCC** + an open core (**Ibex** or **PicoRV32**) | **ARC MetaWare** + ARC cores |
+| PHY CPU + firmware build | Compile C for the PHY's small CPU and load it into its memory | **RISC-V GCC** (`riscv64-unknown-elf`) + the **Ibex** core (RV32IMC, from lowRISC/OpenTitan) | **ARC MetaWare** + **ARC** cores |
+| Firmware unit tests | Test firmware logic on the PC without a simulator | **gcc + Unity** (small C test framework) | In-house / VectorCAST |
 | Tool install | Getting all of the above | **OSS CAD Suite** (one download with Verilator, Yosys, SymbiYosys, EQY, GTKWave, Icarus) + Python venv | Synopsys installer + license server |
 
 **Runtime environment:** WSL2 Ubuntu 24.04 (already on your PC). One script, `scripts/setup_oss_tools.sh`, installs everything, so a Linux server gets the same setup. Steps are written in `docs/ENV_SETUP.md` (created in M0).
@@ -254,15 +256,20 @@ The PHY turns the MAC's parallel bytes into PAM4 symbols on the wire and back ag
 | PH-P1 | Adaptation | RTL (LMS loops) | 4.2.4 | Learns the FFE/DFE taps and picks a CTLE setting; reports a figure of merit to the MAC during EQ |
 | PH-P1 | Eye / error monitor | RTL | 4.2.18 | Eye height/width estimate; later used for Lane Margining |
 | PH-P1 | Receiver detect, electrical idle detect | Model + RTL | 8.4.3 | Needed for LTSSM Detect and idle exit |
-| PH-P2 | PHY control CPU + firmware | RTL core (Ibex/PicoRV32) + C | — | Optional. Moves calibration and adaptation sequencing into software |
+| PH-P1 | PHY CPU + firmware | RTL (Ibex core, memories, PHY registers) + C | 4.2.4, 4.2.18 | Runs calibration and adaptation sequencing (§6.5) |
 | — | PLL, analog bias, ESD, real transistor circuits | — | 8.3.9 | Not built (see §6.4) |
 
 ### 6.2 PHY hierarchy (one lane; the top repeats it per lane)
 
 ```
-p6phy_top                        N lanes + shared control                                       (PH5)
+p6phy_top                        N lanes + shared control                                       (PH6)
 ├─ phy_pipe_if                   PIPE PHY side                                                   (PH2)
-├─ phy_ctrl                      power states, rate change, reset/calibration sequence           (PH4)
+├─ phy_mcu                       PHY CPU subsystem, shared by all lanes (§6.5)                    (PH5)
+│  ├─ ibex_core         RTL      RISC-V RV32IMC CPU (open-source, from lowRISC)
+│  ├─ phy_imem/dmem     RTL      instruction RAM (firmware image) + data RAM
+│  ├─ phy_csr           RTL      PHY registers (generated from SystemRDL): lane controls, status, PIPE events
+│  └─ phy_timer_irq     RTL      timer + interrupts (EQ request, rate change, power state change)
+├─ phy_ctrl                      fast sequencing the CPU is too slow for (resets, PIPE handshakes) (PH4)
 └─ phy_lane[n]
    ├─ phy_pcs_tx        RTL      Gray coding, precoding, PAM4 map, serializer                    (PH2)
    ├─ phy_tx_ffe        RTL      4-tap FIR, coefficients from PIPE                               (PH2)
@@ -274,6 +281,7 @@ p6phy_top                        N lanes + shared control                       
    ├─ phy_eye_mon       RTL      eye / error monitor                                             (PH4)
    └─ phy_pcs_rx        RTL      Gray decode, precode decode, deserializer                       (PH3)
 dv/phy/channel           MODEL    the link between two PHYs (§6.3); part of the testbench, not the PHY (PH2)
+fw/phy/                  C        PHY firmware (§6.5)                                             (PH5)
 ```
 
 **How the models run in Verilator:** Verilator has no analog solver and no continuous time. Each simulation clock tick is one **sample**, with `OSR` samples per symbol (parameter, default 16). Analog blocks are `real`-valued filters that update once per sample. The ADC picks one sample per symbol at the phase the CDR asks for. This is fast enough for x1–x4 lanes and short tests; long traffic tests keep using the simple PHY model in the VIP.
@@ -307,7 +315,7 @@ Because the noise comes from a physical model, errors arrive the way they would 
 | Can it predict real BER, margin or power? | **No**, only trends ("more taps help", "this preset is better") | Yes, that is what sign-off means |
 
 **What ours is good for:**
-- Proving the digital PHY logic works: DSP, CDR loop, adaptation, PIPE control, and firmware if we add it.
+- Proving the digital PHY logic works: DSP, CDR loop, adaptation, PIPE control, and the firmware.
 - Running the full link (controller + PHY + channel) with realistic errors.
 - Learning how the pieces interact.
 
@@ -318,10 +326,67 @@ Because the noise comes from a physical model, errors arrive the way they would 
 | Place | Firmware? | Why |
 |---|---|---|
 | Controller | No | Protocol timing (nanoseconds) is far too fast for software |
-| PHY | Optional (PH-P2) | Calibration, adaptation sequencing and margining run on micro- to millisecond time scales. Many commercial SerDes use a small CPU for this |
+| PHY | **Yes** | Calibration, adaptation sequencing and margining run on micro- to millisecond time scales. Commercial SerDes use a small CPU for this too |
 | Device / host | Modeled in the VIP | Device firmware and the host OS driver are replaced by VIP sequences (e.g. enumeration) |
 
-We first build adaptation as hardware state machines. Moving parts into firmware on a RISC-V core is an optional later step.
+**Hardware vs. firmware split.** The rule: anything that must react every symbol is hardware; anything that decides *what to do next* is firmware.
+
+| Job | Done by | Why |
+|---|---|---|
+| CDR loop, LMS tap updates, eye/error counters | Hardware (RTL) | They run every symbol, millions of times per ms |
+| PIPE handshakes with strict cycle timing | Hardware (`phy_ctrl`) | Too fast and too exact for software |
+| Power-up calibration: ADC offset, VGA gain, starting CTLE setting | **Firmware** | Runs once per reset or rate change; a search over settings |
+| Adaptation sequencing: start/freeze LMS, sweep CTLE settings, keep the best | **Firmware** | A decision process, easy to change in C |
+| EQ preset evaluation: when the MAC asks "how good is this TX preset?", let adaptation settle, read the eye monitor, compute the figure of merit, answer over PIPE | **Firmware** | Must finish in **under 2 ms** per request (§4.2.7.4.2) |
+| Rate change and power state sequences (re-calibrate, re-adapt) | **Firmware** | Order of steps matters more than speed |
+| Lane Margining steps, health logging | **Firmware** | Slow, step-by-step procedures |
+
+**CPU subsystem.** One Ibex core (RV32IMC) shared by all lanes, with 32 KB instruction RAM and 16 KB data RAM (starting values), the PHY registers, a timer, and interrupts for PIPE events. No operating system: a small event loop plus interrupt handlers.
+
+**Firmware layout (`fw/phy/`):**
+
+| Folder | Contents |
+|---|---|
+| `boot/` | Startup code (`crt0.S`), linker script |
+| `hal/` | Register header generated from SystemRDL, read/write helpers |
+| `drivers/` | One driver per PHY block (AFE, DSP, CDR, adaptation engine, eye monitor) |
+| `seq/` | Sequences: `calibrate`, `adapt`, `eq_eval`, `rate_change`, `margin` |
+| `main.c` | Event loop: waits for interrupts, runs the right sequence |
+| `test/` | Host unit tests (Unity) with fake registers |
+
+**Timing budget.** The spec gives hard time limits (under 2 ms per preset evaluation; 48 ms for EQ Phase 2/3 at 64 GT/s). The PHY testbench measures how long each firmware sequence takes in simulated time and fails the test if it goes over (§6.6).
+
+### 6.6 PHY testbench
+
+The PHY gets its own testbench in `dv/phy/`, built with the same tools as the controller (cocotb + pyuvm on Verilator). It is built step by step with the PHY milestones.
+
+**Test levels**
+
+| Level | What is tested | How it is checked |
+|---|---|---|
+| 1. Block benches | Each RTL block alone: PCS TX/RX, TX FFE, RX FFE/DFE, CDR, adaptation engine, eye monitor, registers | Bit-exact against the Python reference model, random inputs. Gray coding/precoding round trips also proven with formal |
+| 2. Model checks | Each analog model alone: channel, CTLE, ADC, TX driver | Compared with the Python model (pulse response, frequency response, quantization), so we can trust the models before using them |
+| 3. Lane bench | One lane: TX → channel → RX, with a PRBS pattern generator and checker | Bit error count, eye height/width, CDR lock time, swept over channel knobs |
+| 4. PHY-top bench | Whole PHY with a **PIPE MAC agent** acting as the controller: receiver detect, rate change, power states, preset requests, evaluation requests | PIPE responses and their timing; two PHYs connected back to back through the channel |
+| 5. Firmware | Firmware logic alone, then the real firmware binary running on Ibex inside the simulation | Host unit tests (Unity); in simulation the same tests as level 4 must pass, within the time budgets |
+| 6. Full link | Our controller + our PHY on both ends | Reuses the controller VIP monitors and scoreboards (PH6) |
+
+**Testbench components (`dv/phy/`)**
+
+| Component | Job |
+|---|---|
+| `pipe_mac_agent` | Drives the PIPE interface like a controller would (active), or only watches it (passive). Shares the PIPE monitor with the controller VIP |
+| `csr_agent` + register model | Reads/writes PHY registers. Lets tests run sequences *before* the firmware exists (PH4), then check what the firmware did (PH5) |
+| `channel_ctrl` | Sets the channel knobs (§6.3) from a test, also in the middle of a run |
+| `prbs_gen` / `prbs_chk` | Standard test patterns (PRBS7/15/31) and error counting |
+| `ber_eye_scoreboard` | Collects errors and eye data; compares with the PH1 reference curves; saves plots |
+| `fw_monitor` | Watches the CPU: which sequence is running, how long it takes, error codes |
+| Coverage | Rates × presets × channel types × noise levels; adaptation results; every firmware sequence and error path |
+| SVA | PIPE handshake rules, register access rules, CDR phase code limits, no X on outputs |
+
+**Two practical limits, and how we handle them**
+- **Low BER can't be simulated directly.** Seeing errors at 1e-12 would take ~1e12 bits, which is far too long. We raise the noise until errors are common (1e-3 to 1e-6), check that the BER curve matches the Python model and theory, and extrapolate from there.
+- **Results with noise are statistical.** Pass/fail uses a range ("BER within the 95% confidence band of the model"), and every test uses a fixed, logged random seed, so any failure can be re-run exactly.
 
 ---
 
@@ -345,7 +410,9 @@ We first build adaptation as hardware state machines. Moving parts into firmware
 
    The partner stack can act as a Root Complex (to test our Endpoint) or as an Endpoint (to test our Root Port in Tier 2).
 
-**Regressions:** every push runs lint, the Python model tests, the unit tests and one full-system smoke test (under 10 minutes, GitHub Actions). Nightly runs everything with many random seeds, plus formal.
+10. **PHY testbench** (`dv/phy/`): see §6.6.
+
+**Regressions:** every push runs lint, the Python model tests, the unit tests, the firmware host tests and one full-system smoke test (under 10 minutes, GitHub Actions). Nightly runs everything with many random seeds, plus formal and the PHY lane/BER sweeps.
 
 ---
 
@@ -374,7 +441,7 @@ Each milestone ends with a pass/fail "done when" test. Status: ⬜ not started, 
 
 ### 8.1 PHY track milestones
 
-These run alongside the controller milestones. Only PH5 needs the controller (M8, 64 GT/s).
+These run alongside the controller milestones. Only PH6 needs the controller (M8, 64 GT/s).
 
 | Milestone | Content | Done when | Status |
 |---|---|---|---|
@@ -382,9 +449,10 @@ These run alongside the controller milestones. Only PH5 needs the controller (M8
 | PH1 | Python reference models: Gray/precode/PAM4 map, channel FIR, CTLE, fixed-point FFE/DFE, LMS, CDR; eye and BER plots | With AWGN only, measured PAM4 symbol error rate matches the textbook formula; FFE+DFE open the eye on a lossy channel | ⬜ |
 | PH2 | TX PCS + TX FFE (RTL), TX driver + channel (models), ideal RX slicer; channel knobs from cocotb | TX output matches the Python model sample by sample; zero errors on a clean channel; with AWGN, BER follows the PH1 curve | ⬜ |
 | PH3 | RX AFE (model), RX DSP + CDR + RX PCS (RTL), fixed taps | On a lossy channel with hand-set taps, the CDR locks (incl. ppm offset) and BER meets target; DSP matches the Python model bit for bit | ⬜ |
-| PH4 | Adaptation (LMS, CTLE choice), figure of merit, eye monitor, TX preset response over PIPE, PHY control | Adaptation converges from reset on a set of channels; figure of merit ranks presets the same way as the Python model | ⬜ |
-| PH5 | **Full link:** our MAC ↔ our PHY ↔ channel ↔ our PHY ↔ our MAC (x1, x4) | Link trains 2.5 → 64 GT/s with real EQ phases; traffic stays correct; FEC corrections and replays track the channel noise setting | ⬜ |
-| PH6 | Optional: RISC-V core + C firmware for calibration and adaptation sequencing | Same PH4/PH5 tests pass with firmware in control | ⬜ |
+| PH4 | Adaptation engines (LMS, CTLE choice), figure of merit, eye monitor, PHY registers, `phy_ctrl`; PIPE MAC agent + register agent in the testbench | With the **testbench** running the sequences through the registers, adaptation converges from reset on a set of channels and the figure of merit ranks presets the same way as the Python model | ⬜ |
+| PH5 | CPU subsystem (Ibex, memories, timer, interrupts) + firmware: calibration, adaptation, EQ evaluation, rate change | Firmware host unit tests pass; in simulation the **firmware** runs the same PH4 tests and gets the same results; every sequence fits its time budget (e.g. preset evaluation under 2 ms) | ⬜ |
+| PH6 | **Full link:** our MAC ↔ our PHY ↔ channel ↔ our PHY ↔ our MAC (x1, x4), firmware in control | Link trains 2.5 → 64 GT/s with real EQ phases; traffic stays correct; FEC corrections and replays track the channel noise setting | ⬜ |
+| PHY TB | Grows with each milestone: block benches + PRBS lane bench (PH2), RX/CDR checks (PH3), PIPE MAC agent + register agent (PH4), firmware-in-the-loop (PH5), full-link bench reusing the controller VIP (PH6) | Each checker has a test that injects the violation and sees it caught | ⬜ |
 
 ---
 
@@ -423,6 +491,8 @@ A digital-only test tape-out on an open PDK (SkyWater 130, IHP SG13G2) is possib
 | D-09 | Add a PHY track (§6) | You asked for it; it also makes the PIPE boundary concrete and gives the MAC realistic errors |
 | D-10 | PHY analog parts as SystemVerilog `real` models in Verilator; Python only as reference model | One simulator for the whole link; no paid AMS tools |
 | D-11 | Gray coding, precoding and PAM4 mapping sit in the PHY | Per-lane, bit-level work that does not depend on protocol state. Final check in PH0 |
+| D-12 | PHY firmware is required: one Ibex RISC-V core runs calibration and adaptation sequencing in C | Your call; it matches how commercial SerDes work and keeps the decision logic easy to change |
+| D-13 | Separate PHY testbench (`dv/phy/`), same tools as the controller VIP | The PHY needs its own checks (BER, eye, CDR, firmware timing) before the full link is joined |
 
 | ID | Open question | When |
 |---|---|---|
