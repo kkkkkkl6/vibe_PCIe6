@@ -1,0 +1,33 @@
+# PCI-SIG spec: copyrighted, never commit (PDF and extracted text)
+pcie6_base_spec/
+*.pdf
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# Simulation / formal / synthesis outputs
+sim_build/
+obj_dir/
+results.xml
+*.vcd
+*.fst
+*.fsdb
+*.dat
+coverage*.info
+dv/formal/**/*_bmc/
+dv/formal/**/*_prove/
+syn/out/
+
+# Tools installed inside the repo
+tools/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
