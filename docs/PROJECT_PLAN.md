@@ -66,7 +66,7 @@ The controller v1.0 is an **Endpoint** that runs in **Flit Mode** up to **64 GT/
 | Purpose | Choice | Reason |
 |---|---|---|
 | RTL | **SystemVerilog-2017, synthesizable subset** | Industry standard. Works with VCS/DC and with Verilator/Yosys. Packages and packed structs describe TLP headers and flit fields |
-| Assertions | **SVA** (SystemVerilog Assertions), in separate `bind` files under `dv/sva/` | See §2.1. The same checks run in simulation and in formal |
+| Assertions | **SVA** (SystemVerilog Assertions), in separate `bind` files under `dv/sva/` | The same checks run in simulation and in formal |
 | Field definitions | **YAML** as the single source of truth → code generator | The spec defines many bit-field tables (TLP headers, DLP bytes, TS1/TS2). We write each table once in YAML and generate the SV package, the Python codec and the docs. That way the three copies cannot drift apart |
 | Config space registers | **SystemRDL** → PeakRDL generator | Standard register language. One source generates the register RTL, the HTML register docs and the Python register model for the testbench |
 | Reference model | **Python 3.11+** | Bit-exact models of CRC, FEC, 8b/10b, scrambler, flit packing and TLP encode/decode. Used as the scoreboard in tests |
@@ -76,22 +76,10 @@ The controller v1.0 is an **Endpoint** that runs in **Flit Mode** up to **64 GT/
 | Scripts | Python (generators, spec extraction, reports), Bash (environment setup) | |
 | PHY analog models | **SystemVerilog real-number models** (`real` values, simulation only) | Voltages become `real` numbers, so analog blocks simulate in the same Verilator run as the RTL. This is the open-source version of what companies call RNM (§6) |
 | PHY DSP reference model | **Python + numpy** (fixed-point) | Bit-exact reference for the FFE/DFE/CDR RTL, plus eye and BER plots (matplotlib) |
-| PHY firmware | **C** (C11, no OS) on an open-source RISC-V core (Ibex) | Calibration and adaptation sequencing (§6.5) |
+| PHY firmware | **C** (C11, no OS) on an open-source RISC-V core (Ibex) | Calibration and adaptation sequencing (§6.4) |
 | PHY CPU registers | **SystemRDL** (same flow as config space) | One source generates the PHY register RTL, the C header the firmware uses, and the Python model for tests |
 
-**Considered but not chosen:**
-- **SV-UVM**: needs a commercial simulator. Verilator's UVM support is still partial. pyuvm keeps the UVM structure, so porting to SV-UVM later is straightforward if VCS becomes available.
-- **Chisel / SpinalHDL**: the generated Verilog is hard to read and review, and unfamiliar to Synopsys-flow teams.
-
-### 2.1 Do we need assertions for PCIe? Yes.
-
-An **assertion** is a rule written in code that the simulator checks every clock cycle, for example "the transmitter never sends a TLP without enough credits". If the rule is ever broken, the test fails at that exact cycle, even if the final data happens to look right.
-
-PCIe has many rules like this: credits never go negative, sequence numbers stay in order, only one LTSSM state is active, NOP TLPs only fill to the next 4-DW boundary, and more. A scoreboard only checks the final data. Assertions catch the protocol bug where it happens. The same assertions are reused as **properties** in formal verification (§4).
-
-### 2.2 Three kinds of code: RTL, models, reference models
-
-People often call all SystemVerilog "RTL". In this project the words mean different things:
+### 2.1 Three kinds of code: RTL, models, reference models
 
 | Kind | Language | Synthesizable? | Runs where | Example |
 |---|---|---|---|---|
@@ -99,15 +87,13 @@ People often call all SystemVerilog "RTL". In this project the words mean differ
 | **Behavioral model** (incl. real-number models) | SystemVerilog | **No**: simulation only | Simulator, in the same run as the RTL | TX driver, channel, CTLE, ADC |
 | **Reference model** | Python | No | Testbench (scoreboard) or offline scripts | Expected CRC values, expected FFE output, BER curves |
 
-So the whole PHY *can* be written in SystemVerilog, but only the digital half is RTL. The analog half is a model of a circuit, not the circuit itself.
-
 ---
 
 ## 3. Toolchain (all free)
 
 ### 3.1 Tool table with Synopsys equivalents
 
-| Step | What this step does | Open-source tool (we use) | Synopsys equivalent (what you used) |
+| Step | What this step does | Open-source tool (we use) | Synopsys equivalent |
 |---|---|---|---|
 | Simulation | Runs the RTL with a testbench | **Verilator 5.x** (compiles RTL to C++, fast, multithreaded) | **VCS** |
 | Testbench framework | Drives inputs, checks outputs, random tests | **cocotb + pyuvm + pytest** | VCS + **UVM** (SV) |
@@ -132,9 +118,9 @@ So the whole PHY *can* be written in SystemVerilog, but only the digital half is
 | Firmware unit tests | Test firmware logic on the PC without a simulator | **gcc + Unity** (small C test framework) | In-house / VectorCAST |
 | Tool install | Getting all of the above | **OSS CAD Suite** (one download with Verilator, Yosys, SymbiYosys, EQY, GTKWave, Icarus) + Python venv | Synopsys installer + license server |
 
-**Runtime environment:** WSL2 Ubuntu 24.04 (already on your PC). One script, `scripts/setup_oss_tools.sh`, installs everything, so a Linux server gets the same setup. Steps are written in `docs/ENV_SETUP.md` (created in M0).
+**Runtime environment:** WSL2 Ubuntu 24.04. One script, `scripts/setup_oss_tools.sh`, installs everything, so a Linux server gets the same setup. Steps are written in `docs/ENV_SETUP.md` (created in M0).
 
-**Note on waves:** Verilator writes **FST** files (small, fast). Surfer and GTKWave open them. Verdi uses FSDB, which is a Synopsys format. If you get Verdi access later, VCS can produce FSDB from the same testbench.
+**Note on waves:** Verilator writes **FST** files (small, fast). Surfer and GTKWave open them. Verdi uses FSDB, which is a Synopsys format. If Verdi is available, VCS can produce FSDB from the same testbench.
 
 ### 3.2 Where each tool sits in the flow
 
@@ -226,7 +212,7 @@ common/                        FIFOs, sync cells, RAM wrapper, LFSR, parallel CR
 
 **Why a separate flit layer?** In 6.0 the spec puts flit CRC/FEC in the Physical Layer chapter and flit retry in the DLP bytes, shared between Ch.3 and Ch.4. Putting all flit work in one block keeps the TL and DLL the same when Non-Flit Mode is added in Tier 2.
 
-**PHY boundary (PIPE).** We follow the PIPE 6.x "SerDes architecture": our MAC does encoding, scrambling and the LTSSM; the PHY does Gray coding, precoding, PAM4 mapping, serialization, CDR and equalization. Since we build both sides (§6), we own this interface. The exact signal list is written down in M1 / PH0, and your PHY experience helps most here.
+**PHY boundary (PIPE).** We follow the PIPE 6.x "SerDes architecture": our MAC does encoding, scrambling and the LTSSM; the PHY does Gray coding, precoding, PAM4 mapping, serialization, CDR and equalization. Since we build both sides (§6), we own this interface. The exact signal list is written down in M1 / PH0.
 
 **Application interface.** AXI-Stream-style TX and RX TLP ports (valid/ready, start/end, byte enables) with decoded header fields on the side, plus a config/status port and an interrupt port.
 
@@ -242,7 +228,7 @@ The PHY turns the MAC's parallel bytes into PAM4 symbols on the wire and back ag
 
 ### 6.1 What we build
 
-| Priority | Block | Kind (§2.2) | Spec sections | Notes |
+| Priority | Block | Kind (§2.1) | Spec sections | Notes |
 |---|---|---|---|---|
 | PH-P0 | PIPE interface (PHY side) | RTL | — (PIPE 6.x) | Data, rate, power state, receiver detect, TX coefficients, RX eval / figure of merit |
 | PH-P0 | TX PCS: Gray coding, precoding, PAM4 mapping, serializer | RTL | 4.2.3.1.1, 4.2.3.1.3, 4.2.3.1.4 | 2 bits per symbol at 64 GT/s; NRZ (1 bit per symbol) at lower rates |
@@ -256,15 +242,15 @@ The PHY turns the MAC's parallel bytes into PAM4 symbols on the wire and back ag
 | PH-P1 | Adaptation | RTL (LMS loops) | 4.2.4 | Learns the FFE/DFE taps and picks a CTLE setting; reports a figure of merit to the MAC during EQ |
 | PH-P1 | Eye / error monitor | RTL | 4.2.18 | Eye height/width estimate; later used for Lane Margining |
 | PH-P1 | Receiver detect, electrical idle detect | Model + RTL | 8.4.3 | Needed for LTSSM Detect and idle exit |
-| PH-P1 | PHY CPU + firmware | RTL (Ibex core, memories, PHY registers) + C | 4.2.4, 4.2.18 | Runs calibration and adaptation sequencing (§6.5) |
-| — | PLL, analog bias, ESD, real transistor circuits | — | 8.3.9 | Not built (see §6.4) |
+| PH-P1 | PHY CPU + firmware | RTL (Ibex core, memories, PHY registers) + C | 4.2.4, 4.2.18 | Runs calibration and adaptation sequencing (§6.4) |
+| — | PLL, analog bias, ESD, real transistor circuits | — | 8.3.9 | Not built |
 
 ### 6.2 PHY hierarchy (one lane; the top repeats it per lane)
 
 ```
 p6phy_top                        N lanes + shared control                                       (PH6)
 ├─ phy_pipe_if                   PIPE PHY side                                                   (PH2)
-├─ phy_mcu                       PHY CPU subsystem, shared by all lanes (§6.5)                    (PH5)
+├─ phy_mcu                       PHY CPU subsystem, shared by all lanes (§6.4)                    (PH5)
 │  ├─ ibex_core         RTL      RISC-V RV32IMC CPU (open-source, from lowRISC)
 │  ├─ phy_imem/dmem     RTL      instruction RAM (firmware image) + data RAM
 │  ├─ phy_csr           RTL      PHY registers (generated from SystemRDL): lane controls, status, PIPE events
@@ -281,7 +267,7 @@ p6phy_top                        N lanes + shared control                       
    ├─ phy_eye_mon       RTL      eye / error monitor                                             (PH4)
    └─ phy_pcs_rx        RTL      Gray decode, precode decode, deserializer                       (PH3)
 dv/phy/channel           MODEL    the link between two PHYs (§6.3); part of the testbench, not the PHY (PH2)
-fw/phy/                  C        PHY firmware (§6.5)                                             (PH5)
+fw/phy/                  C        PHY firmware (§6.4)                                             (PH5)
 ```
 
 **How the models run in Verilator:** Verilator has no analog solver and no continuous time. Each simulation clock tick is one **sample**, with `OSR` samples per symbol (parameter, default 16). Analog blocks are `real`-valued filters that update once per sample. The ADC picks one sample per symbol at the phase the CDR asks for. This is fast enough for x1–x4 lanes and short tests; long traffic tests keep using the simple PHY model in the VIP.
@@ -303,33 +289,7 @@ The channel is a testbench block. Every knob can be set or changed from a cocotb
 
 Because the noise comes from a physical model, errors arrive the way they would in real hardware: mostly single PAM4 level slips, sometimes bursts caused by the DFE. This is a much better test of the MAC's FEC and replay than random bit flips.
 
-### 6.4 Our PHY models vs. a company's
-
-| | Ours | Commercial SerDes team |
-|---|---|---|
-| Analog circuits | None. Only models | Real transistor designs in an advanced process, simulated in SPICE |
-| Where model numbers come from | Spec reference values (Ch.8), textbook formulas, our own choices | **Correlated**: each model is checked against SPICE results, then against measured silicon |
-| Non-ideal effects | Loss, noise, jitter, offset, quantization, level mismatch, frequency offset | All of ours, plus process/voltage/temperature corners, device mismatch, supply noise, layout parasitics, aging |
-| Simulator | Verilator, sample-based `real` values | VCS/Xcelium with AMS co-simulation; SPICE for sign-off |
-| Customer models | None | Also ship **IBIS-AMI** models so customers can simulate their own boards |
-| Can it predict real BER, margin or power? | **No**, only trends ("more taps help", "this preset is better") | Yes, that is what sign-off means |
-
-**What ours is good for:**
-- Proving the digital PHY logic works: DSP, CDR loop, adaptation, PIPE control, and the firmware.
-- Running the full link (controller + PHY + channel) with realistic errors.
-- Learning how the pieces interact.
-
-**What it is not:** a design you could tape out and expect to meet the Ch.8 numbers.
-
-### 6.5 Where firmware fits
-
-| Place | Firmware? | Why |
-|---|---|---|
-| Controller | No | Protocol timing (nanoseconds) is far too fast for software |
-| PHY | **Yes** | Calibration, adaptation sequencing and margining run on micro- to millisecond time scales. Commercial SerDes use a small CPU for this too |
-| Device / host | Modeled in the VIP | Device firmware and the host OS driver are replaced by VIP sequences (e.g. enumeration) |
-
-**Hardware vs. firmware split.** The rule: anything that must react every symbol is hardware; anything that decides *what to do next* is firmware.
+### 6.4 PHY firmware
 
 | Job | Done by | Why |
 |---|---|---|
@@ -340,8 +300,6 @@ Because the noise comes from a physical model, errors arrive the way they would 
 | EQ preset evaluation: when the MAC asks "how good is this TX preset?", let adaptation settle, read the eye monitor, compute the figure of merit, answer over PIPE | **Firmware** | Must finish in **under 2 ms** per request (§4.2.7.4.2) |
 | Rate change and power state sequences (re-calibrate, re-adapt) | **Firmware** | Order of steps matters more than speed |
 | Lane Margining steps, health logging | **Firmware** | Slow, step-by-step procedures |
-
-**CPU subsystem.** One Ibex core (RV32IMC) shared by all lanes, with 32 KB instruction RAM and 16 KB data RAM (starting values), the PHY registers, a timer, and interrupts for PIPE events. No operating system: a small event loop plus interrupt handlers.
 
 **Firmware layout (`fw/phy/`):**
 
@@ -354,9 +312,9 @@ Because the noise comes from a physical model, errors arrive the way they would 
 | `main.c` | Event loop: waits for interrupts, runs the right sequence |
 | `test/` | Host unit tests (Unity) with fake registers |
 
-**Timing budget.** The spec gives hard time limits (under 2 ms per preset evaluation; 48 ms for EQ Phase 2/3 at 64 GT/s). The PHY testbench measures how long each firmware sequence takes in simulated time and fails the test if it goes over (§6.6).
+**Timing budget.** The spec gives hard time limits (under 2 ms per preset evaluation; 48 ms for EQ Phase 2/3 at 64 GT/s). The PHY testbench measures how long each firmware sequence takes in simulated time and fails the test if it goes over (§6.5).
 
-### 6.6 PHY testbench
+### 6.5 PHY testbench
 
 The PHY gets its own testbench in `dv/phy/`, built with the same tools as the controller (cocotb + pyuvm on Verilator). It is built step by step with the PHY milestones.
 
@@ -410,7 +368,7 @@ The PHY gets its own testbench in `dv/phy/`, built with the same tools as the co
 
    The partner stack can act as a Root Complex (to test our Endpoint) or as an Endpoint (to test our Root Port in Tier 2).
 
-10. **PHY testbench** (`dv/phy/`): see §6.6.
+10. **PHY testbench** (`dv/phy/`): see §6.5.
 
 **Regressions:** every push runs lint, the Python model tests, the unit tests, the firmware host tests and one full-system smoke test (under 10 minutes, GitHub Actions). Nightly runs everything with many random seeds, plus formal and the PHY lane/BER sweeps.
 
@@ -445,7 +403,7 @@ These run alongside the controller milestones. Only PH6 needs the controller (M8
 
 | Milestone | Content | Done when | Status |
 |---|---|---|---|
-| PH0 | PHY architecture doc: PIPE signal list (both sides), fixed-point formats, `OSR`, channel parameters | Doc reviewed by you; PIPE interface frozen for v1 (closes OPEN-01) | ⬜ |
+| PH0 | PHY architecture doc: PIPE signal list (both sides), fixed-point formats, `OSR`, channel parameters | Doc reviewed; PIPE interface frozen for v1 | ⬜ |
 | PH1 | Python reference models: Gray/precode/PAM4 map, channel FIR, CTLE, fixed-point FFE/DFE, LMS, CDR; eye and BER plots | With AWGN only, measured PAM4 symbol error rate matches the textbook formula; FFE+DFE open the eye on a lossy channel | ⬜ |
 | PH2 | TX PCS + TX FFE (RTL), TX driver + channel (models), ideal RX slicer; channel knobs from cocotb | TX output matches the Python model sample by sample; zero errors on a clean channel; with AWGN, BER follows the PH1 curve | ⬜ |
 | PH3 | RX AFE (model), RX DSP + CDR + RX PCS (RTL), fixed taps | On a lossy channel with hand-set taps, the CDR locks (incl. ppm offset) and BER meets target; DSP matches the Python model bit for bit | ⬜ |
@@ -475,26 +433,3 @@ A digital-only test tape-out on an open PDK (SkyWater 130, IHP SG13G2) is possib
 - **Spec copyright.** The spec is © PCI-SIG, and no license is granted to copy it. It stays out of git (`.gitignore` excludes `pcie6_base_spec/`). Code and docs cite section and table numbers instead of copying long passages. Our own code is open source (Apache-2.0).
 - **PCI-SIG membership.** Anyone can implement the spec, but compliance testing, use of the PCIe logo, and the members' patent license come with PCI-SIG membership. That only matters if this is ever sold or certified.
 - **Scale.** Ch.2–7 contain about 3,900 "must" statements. Commercial PCIe 6 controllers take teams years. The tiers and milestones keep the work in finished, testable steps.
-
-## 11. Decisions and open questions
-
-| ID | Decision | Why |
-|---|---|---|
-| D-01 | Endpoint first | Most common IP; Root Port reuses most blocks later |
-| D-02 | Flit Mode only in v1.0 | The 6.0-specific part, required at 64 GT/s. Non-Flit adds a second framing and retry path |
-| D-03 | Make + `.f` filelists | Simple; the same filelists work with VCS later |
-| D-04 | Separate flit layer block | TL and DLL stay the same in both modes |
-| D-05 | `BEAT_BYTES` parameter | The same RTL scales from x1 to x16 at 64 GT/s |
-| D-06 | Python VIP with UVM structure | Fully free; can be ported to SV-UVM if a commercial simulator becomes available |
-| D-07 | Apache-2.0 license | Common for open hardware (e.g. OpenTitan); includes a patent grant |
-| D-08 | Public GitHub repo, spec excluded | Your call; the spec is not ours to publish |
-| D-09 | Add a PHY track (§6) | You asked for it; it also makes the PIPE boundary concrete and gives the MAC realistic errors |
-| D-10 | PHY analog parts as SystemVerilog `real` models in Verilator; Python only as reference model | One simulator for the whole link; no paid AMS tools |
-| D-11 | Gray coding, precoding and PAM4 mapping sit in the PHY | Per-lane, bit-level work that does not depend on protocol state. Final check in PH0 |
-| D-12 | PHY firmware is required: one Ibex RISC-V core runs calibration and adaptation sequencing in C | Your call; it matches how commercial SerDes work and keeps the decision logic easy to change |
-| D-13 | Separate PHY testbench (`dv/phy/`), same tools as the controller VIP | The PHY needs its own checks (BER, eye, CDR, firmware timing) before the full link is joined |
-
-| ID | Open question | When |
-|---|---|---|
-| OPEN-01 | Exact PIPE signal list: message bus, EQ preset and figure-of-merit flow | M1 / PH0, with you |
-| OPEN-02 | Replay buffer depth (depends on round-trip latency we assume for x16 Gen6) | M1 |
