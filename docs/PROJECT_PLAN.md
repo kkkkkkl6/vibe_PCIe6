@@ -201,10 +201,13 @@ p6_core_top                    full controller, PIPE on one side, application on
 │  ├─ enc_8b10b / dec_8b10b    2.5 / 5 GT/s encoding                                              (M3)
 │  ├─ scrambler                Gen1/2 LFSR and Gen3+ per-lane LFSR                                (M3)
 │  ├─ enc_1b1b                 64 GT/s data stream / Ordered Set framing                          (M8)
+│  ├─ gray_precode             64 GT/s Gray coding + precoding (TX) and decoding (RX)             (M8)
+│  ├─ rx_elastic_buf           RxCLK → PCLK crossing, SKP add/remove, polarity, symbol/block lock (M5)
 │  ├─ lane_stripe / unstripe   bytes ↔ lanes                                                      (M5)
 │  ├─ lane_deskew / lane_map   deskew, lane reversal, polarity, width                             (M5)
 │  ├─ eq_ctrl                  equalization phases, preset requests                               (M8)
-│  └─ pipe_adapt               PIPE width / clock adaptation                                      (M5)
+│  ├─ pipe_msgbus              PIPE message bus master/slave (EQ evaluation, coefficients)        (M8)
+│  └─ pipe_adapt               PIPE width / PCLK generation, rate-change handshake                (M5)
 ├─ p6_pm                       L1, L0p, D-states, PME                                             (M10)
 └─ p6_err                      error collection, AER logging, error message trigger               (M9)
 common/                        FIFOs, sync cells, RAM wrapper, LFSR, parallel CRC, arbiters       (M3)
@@ -212,7 +215,7 @@ common/                        FIFOs, sync cells, RAM wrapper, LFSR, parallel CR
 
 **Why a separate flit layer?** In 6.0 the spec puts flit CRC/FEC in the Physical Layer chapter and flit retry in the DLP bytes, shared between Ch.3 and Ch.4. Putting all flit work in one block keeps the TL and DLL the same when Non-Flit Mode is added in Tier 2.
 
-**PHY boundary (PIPE).** We follow the PIPE 6.x "SerDes architecture": our MAC does encoding, scrambling and the LTSSM; the PHY does Gray coding, precoding, PAM4 mapping, serialization, CDR and equalization. Since we build both sides (§6), we own this interface. The exact signal list is written down in M1 / PH0.
+**PHY boundary (PIPE).** We follow the PIPE Rev 7.1 "SerDes architecture": the MAC does the LTSSM, scrambling, encoding, Gray coding, precoding, the elastic buffer and polarity inversion; the PHY does PAM4 level mapping, serialization, CDR, equalization and adaptation. The full signal list and register map are in [design/phy_arch.md](design/phy_arch.md).
 
 **Application interface.** AXI-Stream-style TX and RX TLP ports (valid/ready, start/end, byte enables) with decoded header fields on the side, plus a config/status port and an interrupt port.
 
@@ -231,14 +234,14 @@ The PHY turns the MAC's parallel bytes into PAM4 symbols on the wire and back ag
 | Priority | Block | Kind (§2.1) | Spec sections | Notes |
 |---|---|---|---|---|
 | PH-P0 | PIPE interface (PHY side) | RTL | — (PIPE 6.x) | Data, rate, power state, receiver detect, TX coefficients, RX eval / figure of merit |
-| PH-P0 | TX PCS: Gray coding, precoding, PAM4 mapping, serializer | RTL | 4.2.3.1.1, 4.2.3.1.3, 4.2.3.1.4 | 2 bits per symbol at 64 GT/s; NRZ (1 bit per symbol) at lower rates |
+| PH-P0 | TX PCS: PAM4 level mapping, gearbox, serializer | RTL | 4.2.3.1.1 | 2 bits per symbol at 64 GT/s; NRZ (1 bit per symbol) at 2.5 GT/s. Gray coding and precoding are in the MAC (PIPE Figure 2-1) |
 | PH-P0 | TX FFE | RTL (digital FIR) | 4.2.4.1, 8.3.3.2, 8.3.3.3 | 4 taps: C-2, C-1, C0, C+1. Presets and FS/LF rules from the spec |
 | PH-P0 | TX driver / DAC | Model (`real`) | 8.3.2, 8.3.3.12, 8.3.3.13 | Output levels, swing, rise time, level mismatch (RLM), TX noise (SNDR) |
 | PH-P0 | Channel | Model (`real`) | 8.4.1.2, 8.5 | Loss as an FIR pulse response, plus noise/jitter knobs (§6.3) |
 | PH-P0 | RX AFE: CTLE, VGA, ADC | Model (`real`) | 8.4.1.7, 8.4.1.9 | CTLE as a discrete-time filter (spec behavioral CTLE as the starting point); ADC quantizes to N bits |
 | PH-P0 | RX DSP: FFE, DFE, PAM4 slicer | RTL | 8.4.1.10 | Fixed-point. Starting values: 6-bit ADC, 12-tap FFE, 1-tap DFE (tuned in PH1) |
 | PH-P0 | CDR | RTL (phase detector + loop filter) + model (sampling-phase interpolator) | 8.4.1.5, 8.3.5.5 | Tracks phase and frequency offset (ppm) between the two ends |
-| PH-P0 | RX PCS: slicer → Gray decode, precode decode, deserializer | RTL | 4.2.3.1.3, 4.2.3.1.4 | Mirror of TX PCS |
+| PH-P0 | RX PCS: slicer level → bits, gearbox, deserializer | RTL | 4.2.3.1.1 | Mirror of TX PCS |
 | PH-P1 | Adaptation | RTL (LMS loops) | 4.2.4 | Learns the FFE/DFE taps and picks a CTLE setting; reports a figure of merit to the MAC during EQ |
 | PH-P1 | Eye / error monitor | RTL | 4.2.18 | Eye height/width estimate; later used for Lane Margining |
 | PH-P1 | Receiver detect, electrical idle detect | Model + RTL | 8.4.3 | Needed for LTSSM Detect and idle exit |
@@ -257,7 +260,7 @@ p6phy_top                        N lanes + shared control                       
 │  └─ phy_timer_irq     RTL      timer + interrupts (EQ request, rate change, power state change)
 ├─ phy_ctrl                      fast sequencing the CPU is too slow for (resets, PIPE handshakes) (PH4)
 └─ phy_lane[n]
-   ├─ phy_pcs_tx        RTL      Gray coding, precoding, PAM4 map, serializer                    (PH2)
+   ├─ phy_pcs_tx        RTL      TX gearbox, PAM4 level map, serializer                          (PH2)
    ├─ phy_tx_ffe        RTL      4-tap FIR, coefficients from PIPE                               (PH2)
    ├─ phy_tx_drv        MODEL    DAC levels, swing, RLM, TX noise/jitter                         (PH2)
    ├─ phy_rx_afe        MODEL    CTLE + VGA + ADC (N bits), sampled at the CDR phase             (PH3)
@@ -265,7 +268,7 @@ p6phy_top                        N lanes + shared control                       
    ├─ phy_cdr           RTL      Mueller-Müller phase detector + loop filter → phase code        (PH3)
    ├─ phy_adapt         RTL      LMS tap adaptation, CTLE choice, figure of merit                (PH4)
    ├─ phy_eye_mon       RTL      eye / error monitor                                             (PH4)
-   └─ phy_pcs_rx        RTL      Gray decode, precode decode, deserializer                       (PH3)
+   └─ phy_pcs_rx        RTL      level → bits, RX gearbox, deserializer                          (PH3)
 dv/phy/channel           MODEL    the link between two PHYs (§6.3); part of the testbench, not the PHY (PH2)
 fw/phy/                  C        PHY firmware (§6.4)                                             (PH5)
 ```
@@ -322,7 +325,7 @@ The PHY gets its own testbench in `dv/phy/`, built with the same tools as the co
 
 | Level | What is tested | How it is checked |
 |---|---|---|
-| 1. Block benches | Each RTL block alone: PCS TX/RX, TX FFE, RX FFE/DFE, CDR, adaptation engine, eye monitor, registers | Bit-exact against the Python reference model, random inputs. Gray coding/precoding round trips also proven with formal |
+| 1. Block benches | Each RTL block alone: PCS TX/RX, TX FFE, RX FFE/DFE, CDR, adaptation engine, eye monitor, registers | Bit-exact against the Python reference model, random inputs. Gearbox round trips also proven with formal |
 | 2. Model checks | Each analog model alone: channel, CTLE, ADC, TX driver | Compared with the Python model (pulse response, frequency response, quantization), so we can trust the models before using them |
 | 3. Lane bench | One lane: TX → channel → RX, with a PRBS pattern generator and checker | Bit error count, eye height/width, CDR lock time, swept over channel knobs |
 | 4. PHY-top bench | Whole PHY with a **PIPE MAC agent** acting as the controller: receiver detect, rate change, power states, preset requests, evaluation requests | PIPE responses and their timing; two PHYs connected back to back through the channel |
@@ -404,7 +407,7 @@ These run alongside the controller milestones. Only PH6 needs the controller (M8
 | Milestone | Content | Done when | Status |
 |---|---|---|---|
 | PH0 | PHY architecture doc: PIPE signal list (both sides), fixed-point formats, `OSR`, channel parameters | Doc reviewed; PIPE interface frozen for v1 | ⬜ |
-| PH1 | Python reference models: Gray/precode/PAM4 map, channel FIR, CTLE, fixed-point FFE/DFE, LMS, CDR; eye and BER plots | With AWGN only, measured PAM4 symbol error rate matches the textbook formula; FFE+DFE open the eye on a lossy channel | ⬜ |
+| PH1 | Python reference models: PAM4 level map, channel FIR, CTLE, fixed-point FFE/DFE, LMS, CDR; eye and BER plots | With AWGN only, measured PAM4 symbol error rate matches the textbook formula; FFE+DFE open the eye on a lossy channel | ⬜ |
 | PH2 | TX PCS + TX FFE (RTL), TX driver + channel (models), ideal RX slicer; channel knobs from cocotb | TX output matches the Python model sample by sample; zero errors on a clean channel; with AWGN, BER follows the PH1 curve | ⬜ |
 | PH3 | RX AFE (model), RX DSP + CDR + RX PCS (RTL), fixed taps | On a lossy channel with hand-set taps, the CDR locks (incl. ppm offset) and BER meets target; DSP matches the Python model bit for bit | ⬜ |
 | PH4 | Adaptation engines (LMS, CTLE choice), figure of merit, eye monitor, PHY registers, `phy_ctrl`; PIPE MAC agent + register agent in the testbench | With the **testbench** running the sequences through the registers, adaptation converges from reset on a set of channels and the figure of merit ranks presets the same way as the Python model | ⬜ |
