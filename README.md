@@ -30,7 +30,7 @@ make lint test formal syn  # run all checks
 
 ## Status
 
-M0 (setup) in progress. See the milestone table in the plan.
+M0 (setup) done: toolchain, Makefile flow, smoke tests and CI pass. Next: M1 (field definitions + PIPE boundary) and PH0. See the milestone table in the plan.
 
 ## Spec
 

@@ -71,7 +71,7 @@ def run_cocotb(
         test_module=test_module,
         hdl_toplevel=toplevel,
         build_dir=build_dir,
-        test_dir=REPO_ROOT,
+        test_dir=build_dir,  # sim outputs (dump.fst, logs) stay in build/sim/<top>/
         seed=seed,
         waves=waves,
         results_xml=str(results_xml),

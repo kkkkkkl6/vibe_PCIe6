@@ -380,7 +380,7 @@ Each milestone ends with a pass/fail "done when" test. Status: ⬜ not started, 
 
 | Milestone | Content | Done when | Status |
 |---|---|---|---|
-| M0 | Repo, folder layout, environment setup script, plan, CI skeleton | `make lint test` runs a hello-world cocotb test on Verilator, locally in WSL and in GitHub Actions | 🚧 (plan + repo done) |
+| M0 | Repo, folder layout, environment setup script, plan, CI skeleton | `make lint test` runs a hello-world cocotb test on Verilator, locally in WSL and in GitHub Actions | ✅ |
 | M1 | Spec extraction: TLP header, DLP, TS1/TS2 field tables in YAML + generator; PIPE boundary decision; requirement list (`requirements.csv`) | Generated SV package and Python codec agree bit for bit in a cocotb cross-check; P0 requirements tagged | ⬜ |
 | M2 | Python reference models: 8b/10b, scramblers, flit CRC, FEC, flit pack/unpack, TLP encode/decode, credit math | All spec examples/tables (App. B, C, J, K, Table 4-15) pass as pytest tests; random pack → unpack round trips pass | ⬜ |
 | M3 | RTL primitives: 8b/10b, scrambler, flit CRC, FEC enc/dec, FIFOs, sync cells | Each matches the model on random input; formal equivalence passes for CRC and FEC; FIFOs proven with k-induction | ⬜ |
