@@ -1,0 +1,41 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.vibe_pcie6_tools
+          key: tools-${{ runner.os }}-${{ hashFiles('scripts/tool_versions.env', 'requirements.txt', 'scripts/setup_oss_tools.sh') }}
+
+      - name: Install toolchain
+        run: bash scripts/setup_oss_tools.sh
+
+      - name: Lint
+        run: make lint
+
+      - name: Simulation tests
+        run: make test
+
+      - name: Formal
+        run: make formal
+
+      - name: Synthesis
+        run: make syn
+
+      - name: Upload build outputs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-outputs
+          path: build/
+          retention-days: 7

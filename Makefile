@@ -1,0 +1,87 @@
+# vibe_PCIe6 top-level Makefile. Run from WSL / Linux.
+#   make setup     install the toolchain (scripts/setup_oss_tools.sh)
+#   make lint      Verilator lint + Verible lint
+#   make test      all cocotb/pytest tests      (TEST=dv/smoke to pick a folder, WAVES=1, SEED=n)
+#   make formal    all SymbiYosys jobs
+#   make syn       Yosys synthesis of each unit (area report)
+#   make format    format all SystemVerilog with Verible
+#   make clean     remove build/
+
+SHELL := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
+ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+
+P6_TOOLS ?= $(HOME)/.vibe_pcie6_tools
+OSS      := $(P6_TOOLS)/oss-cad-suite
+export PATH := $(P6_TOOLS)/verible/bin:$(OSS)/bin:$(PATH)
+PY       := $(OSS)/py3bin/python3
+BUILD    := $(ROOT)/build
+
+# ---------------------------------------------------------------------------
+# Units: <top module>:<filelist>. Each unit is linted and synthesized.
+# Add new RTL blocks here as they are written.
+UNITS := \
+  smoke_counter:dv/smoke/smoke.f
+
+# SymbiYosys jobs (.sby files).
+FORMAL_JOBS := \
+  dv/smoke/smoke_counter.sby
+
+# All SystemVerilog files checked by Verible.
+SV_FILES = $(shell find rtl simmodel dv -name '*.sv' -o -name '*.svh' 2>/dev/null)
+
+unit_top  = $(word 1,$(subst :, ,$(1)))
+unit_list = $(word 2,$(subst :, ,$(1)))
+
+.PHONY: help setup lint lint-verilator lint-verible test formal syn format clean
+
+help:
+	@sed -n '2,9p' $(ROOT)/Makefile | sed 's/^# //'
+
+setup:
+	bash $(ROOT)/scripts/setup_oss_tools.sh
+
+lint: lint-verilator lint-verible
+
+lint-verilator:
+	@for u in $(UNITS); do \
+	  top=$${u%%:*}; fl=$${u#*:}; \
+	  echo "[lint] verilator $$top"; \
+	  verilator --lint-only -Wall --top-module $$top -f $$fl; \
+	done
+
+lint-verible:
+	@echo "[lint] verible ($(words $(SV_FILES)) files)"
+	@verible-verilog-lint --rules_config=$(ROOT)/.verible_lint.rules $(SV_FILES)
+
+test:
+	$(PY) -m pytest $(if $(TEST),$(TEST),)
+
+formal:
+	@for job in $(FORMAL_JOBS); do \
+	  name=$$(basename $$job .sby); \
+	  echo "[formal] $$name"; \
+	  ( cd $$(dirname $$job) && sby -f -d $(BUILD)/formal/$$name $$(basename $$job) ) > $(BUILD)/formal_$$name.log 2>&1 \
+	    || { tail -30 $(BUILD)/formal_$$name.log; exit 1; }; \
+	  grep -E "DONE \((PASS|FAIL|ERROR|UNKNOWN)" $(BUILD)/formal_$$name.log | tail -1; \
+	done
+
+syn:
+	@mkdir -p $(BUILD)/syn
+	@for u in $(UNITS); do \
+	  top=$${u%%:*}; fl=$${u#*:}; \
+	  echo "[syn] yosys $$top"; \
+	  yosys -q -l $(BUILD)/syn/$$top.log -p "plugin -i slang; read_slang -f $$fl --top $$top; synth -top $$top; tee -o $(BUILD)/syn/$$top.stat stat; check -assert"; \
+	  grep -E "cells$$|Chip area" $(BUILD)/syn/$$top.stat | head -3; \
+	done
+
+format:
+	verible-verilog-format --inplace $(SV_FILES)
+
+clean:
+	rm -rf $(BUILD)
+
+$(BUILD):
+	mkdir -p $@
+
+formal: | $(BUILD)

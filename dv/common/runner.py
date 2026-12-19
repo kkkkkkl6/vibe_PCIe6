@@ -1,0 +1,83 @@
+"""Shared helper to build and run a cocotb test on Verilator from pytest.
+
+Usage inside a test file:
+
+    def test_my_block():
+        run_cocotb(filelist="rtl/ctrl/common/my_block.f", toplevel="my_block",
+                   test_module="dv.unit.my_block.test_my_block")
+
+Environment variables:
+    WAVES=1     dump an FST waveform (build/sim/<toplevel>/dump.fst)
+    SEED=<n>    fix the random seed (otherwise cocotb picks one and logs it)
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Mapping, Sequence
+
+from cocotb_tools.runner import get_results, get_runner
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def read_filelist(filelist: str | Path) -> list[Path]:
+    """Read a .f filelist. Paths are relative to the repo root; '#' and '//' start comments.
+    Lines starting with '-f' include another filelist."""
+    sources: list[Path] = []
+    for raw in (REPO_ROOT / filelist).read_text().splitlines():
+        line = raw.split("//")[0].split("#")[0].strip()
+        if not line:
+            continue
+        if line.startswith("-f "):
+            sources += read_filelist(line[3:].strip())
+        elif line.startswith("+") or line.startswith("-"):
+            continue  # tool options (e.g. +incdir+) are handled by the caller
+        else:
+            sources.append(REPO_ROOT / line)
+    return sources
+
+
+def run_cocotb(
+    filelist: str | Path,
+    toplevel: str,
+    test_module: str,
+    parameters: Mapping[str, object] | None = None,
+    defines: Mapping[str, object] | None = None,
+    extra_sources: Sequence[Path] = (),
+    build_args: Sequence[str] = (),
+) -> None:
+    """Build `toplevel` with Verilator and run the cocotb tests in `test_module`."""
+    waves = os.environ.get("WAVES", "0") == "1"
+    seed = os.environ.get("SEED")
+    build_dir = REPO_ROOT / "build" / "sim" / toplevel
+
+    runner = get_runner("verilator")
+    runner.build(
+        sources=[*read_filelist(filelist), *extra_sources],
+        hdl_toplevel=toplevel,
+        parameters=dict(parameters or {}),
+        defines=dict(defines or {}),
+        # waves=True makes the runner add FST tracing (needs zlib1g-dev + liblz4-dev).
+        build_args=["-Wall", "-Wno-fatal", *build_args],
+        build_dir=build_dir,
+        waves=waves,
+        timescale=("1ns", "1ps"),
+    )
+    results_xml = build_dir / "results.xml"
+    results_xml.unlink(missing_ok=True)  # a crash must not reuse old results
+    runner.test(
+        test_module=test_module,
+        hdl_toplevel=toplevel,
+        build_dir=build_dir,
+        test_dir=REPO_ROOT,
+        seed=seed,
+        waves=waves,
+        results_xml=str(results_xml),
+        extra_env={"PYTHONPATH": os.pathsep.join(filter(None, [str(REPO_ROOT), os.environ.get("PYTHONPATH")]))},
+    )
+    # The runner does not raise on failing cocotb tests, so check the results here.
+    num_tests, num_failed = get_results(results_xml)
+    if num_tests == 0 or num_failed:
+        raise AssertionError(f"{toplevel}: {num_failed} of {num_tests} cocotb tests failed (see log above)")

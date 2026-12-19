@@ -1,0 +1,5 @@
+# Verible lint rules for vibe_PCIe6 (defaults, with these changes).
+# Line length: tables of fields read better on one line.
++line-length=length:120
+# Explicit storage type on parameters ("parameter int unsigned X") is required.
++explicit-parameter-storage-type

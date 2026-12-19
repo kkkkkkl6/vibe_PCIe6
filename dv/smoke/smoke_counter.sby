@@ -1,0 +1,13 @@
+[options]
+mode prove
+depth 4
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+read -formal smoke_counter.sv
+prep -top smoke_counter
+
+[files]
+smoke_counter.sv
