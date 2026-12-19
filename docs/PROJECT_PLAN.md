@@ -1,6 +1,6 @@
 # vibe_PCIe6 implementation plan
 
-Reference: PCI Express Base Specification Revision 6.0, Version 1.0 ("the spec"). Section numbers below refer to it. The PDF is kept locally in `pcie6_base_spec/` and is **not** in git (see §9).
+Reference: PCI Express Base Specification Revision 6.0, Version 1.0 ("the spec"). Section numbers below refer to it. The PDF is kept locally in `pcie6_base_spec/` and is **not** in git (see §10).
 
 New to the layers above the PHY? Read [explainers/pcie_layers.md](explainers/pcie_layers.md) first. It is a 5-minute overview.
 
@@ -8,11 +8,16 @@ New to the layers above the PHY? Read [explainers/pcie_layers.md](explainers/pci
 
 ## 1. Scope
 
-We build the **digital controller** of a PCIe 6.0 device: the Transaction Layer (TL), Data Link Layer (DLL), and the logical half of the Physical Layer (the "MAC": link training, encoding, flits). The analog PHY (SerDes, PAM4, CDR, Ch.8) is **not** built. It sits behind a **PIPE** interface and is replaced by a PHY model in the testbench.
+The project has **two tracks** that meet at the **PIPE** interface:
 
-v1.0 is an **Endpoint** that runs in **Flit Mode** up to **64 GT/s**, x1 to x16.
+| Track | What it is | Section |
+|---|---|---|
+| **Controller** | The digital PCIe controller: Transaction Layer (TL), Data Link Layer (DLL), and the logical half of the Physical Layer (the "MAC": link training, encoding, flits). Fully synthesizable RTL | §1.1, §5 |
+| **PHY** | The SerDes: digital parts (PCS, TX/RX DSP, CDR, adaptation) in synthesizable RTL, analog parts (driver, channel, CTLE, ADC) as SystemVerilog **models**, plus a channel with noise you control | §6 |
 
-### 1.1 What we build, in priority order
+The controller v1.0 is an **Endpoint** that runs in **Flit Mode** up to **64 GT/s**, x1 to x16. Until the PHY track is ready, the controller is tested against a fast, simple PHY model inside the VIP.
+
+### 1.1 Controller: what we build, in priority order
 
 | Priority | Block | Spec sections | Notes |
 |---|---|---|---|
@@ -39,7 +44,8 @@ v1.0 is an **Endpoint** that runs in **Flit Mode** up to **64 GT/s**, x1 to x16.
 | P3 (Tier 2) | Non-Flit Mode | 2.2.1.1, 2.2.3, 3.6.2.1–3.6.3, 4.2.2.3 | Older framing (STP/SDP/END), LCRC, per-TLP Ack/Nak, ECRC, L0s. Needed to talk to PCIe 5.0 and older |
 | P3 (Tier 2) | Root Port mode | 7.5.1.3, 6.x | Type 1 header. Lets two copies of our IP talk to each other |
 | Later (Tier 3) | One at a time, if wanted | 9, 10, 6.12, 6.18, 6.21, 6.30, 6.33, 2.5 | SR-IOV, ATS, ACS, LTR, PTM, DOE, IDE (link encryption), multiple VCs |
-| — | Electrical (Ch.8), Retimers (4.3) | 8, 4.3 | Not built. The PHY model covers what the controller needs |
+| PHY track | Electrical sub-block | 4.2.3.1, 4.2.4, 8 | SerDes digital RTL + analog models + noisy channel. Separate plan in §6 |
+| — | Retimers | 4.3 | Not built |
 
 ### 1.2 Fixed design parameters for v1.0
 
@@ -68,6 +74,9 @@ v1.0 is an **Endpoint** that runs in **Flit Mode** up to **64 GT/s**, x1 to x16.
 | Formal properties | **SVA** + SymbiYosys `.sby` config files | Same assertion language as simulation |
 | Build | **Makefile** + **`.f` filelists** | `make lint`, `make test`, `make formal`, `make syn`. One filelist works for open-source and Synopsys flows |
 | Scripts | Python (generators, spec extraction, reports), Bash (environment setup) | |
+| PHY analog models | **SystemVerilog real-number models** (`real` values, simulation only) | Voltages become `real` numbers, so analog blocks simulate in the same Verilator run as the RTL. This is the open-source version of what companies call RNM (§6) |
+| PHY DSP reference model | **Python + numpy** (fixed-point) | Bit-exact reference for the FFE/DFE/CDR RTL, plus eye and BER plots (matplotlib) |
+| PHY firmware (optional) | **C** on a small open-source RISC-V core | Calibration and adaptation steps that run slowly enough for software (§6.5) |
 
 **Considered but not chosen:**
 - **SV-UVM**: needs a commercial simulator. Verilator's UVM support is still partial. pyuvm keeps the UVM structure, so porting to SV-UVM later is straightforward if VCS becomes available.
@@ -78,6 +87,18 @@ v1.0 is an **Endpoint** that runs in **Flit Mode** up to **64 GT/s**, x1 to x16.
 An **assertion** is a rule written in code that the simulator checks every clock cycle, for example "the transmitter never sends a TLP without enough credits". If the rule is ever broken, the test fails at that exact cycle, even if the final data happens to look right.
 
 PCIe has many rules like this: credits never go negative, sequence numbers stay in order, only one LTSSM state is active, NOP TLPs only fill to the next 4-DW boundary, and more. A scoreboard only checks the final data. Assertions catch the protocol bug where it happens. The same assertions are reused as **properties** in formal verification (§4).
+
+### 2.2 Three kinds of code: RTL, models, reference models
+
+People often call all SystemVerilog "RTL". In this project the words mean different things:
+
+| Kind | Language | Synthesizable? | Runs where | Example |
+|---|---|---|---|---|
+| **RTL** | SystemVerilog | **Yes**: becomes gates in a chip | Simulator + synthesis | LTSSM, flit CRC, PHY FFE/DFE, CDR loop |
+| **Behavioral model** (incl. real-number models) | SystemVerilog | **No**: simulation only | Simulator, in the same run as the RTL | TX driver, channel, CTLE, ADC |
+| **Reference model** | Python | No | Testbench (scoreboard) or offline scripts | Expected CRC values, expected FFE output, BER curves |
+
+So the whole PHY *can* be written in SystemVerilog, but only the digital half is RTL. The analog half is a model of a circuit, not the circuit itself.
 
 ---
 
@@ -103,6 +124,10 @@ PCIe has many rules like this: credits never go negative, sequence numbers stay 
 | Place & route | Physical layout of the chip | **OpenROAD** (with the free **ASAP7** 7 nm research PDK), estimates only | **IC Compiler II** / Fusion Compiler |
 | Register generation | Generates register RTL, docs and test model from one file | **PeakRDL** (SystemRDL) | Synopsys **Spec-to-RTL** / in-house tools |
 | Regression runner | Runs many tests/seeds and collects pass/fail | **Make + pytest** (+ GitHub Actions) | **VC Execution Manager** / in-house scripts |
+| Mixed-signal simulation | Digital RTL and analog models in one run | **Verilator** with `real` models (sample-based, no SPICE) | **VCS AMS** / **PrimeSim** (co-simulation with SPICE) |
+| Analog circuit design | Transistor-level circuits | **Not done in this project** (open PDKs are too slow for 64 GT/s) | **Custom Compiler** + **PrimeSim HSPICE** |
+| Link / eye analysis | BER, eye diagrams, choosing equalizer settings | **Python + numpy + matplotlib** (optionally **PyBERT**) | Usually MATLAB SerDes Toolbox or Keysight ADS (not Synopsys) |
+| PHY firmware (optional) | Compile C for the PHY's small CPU | **RISC-V GCC** + an open core (**Ibex** or **PicoRV32**) | **ARC MetaWare** + ARC cores |
 | Tool install | Getting all of the above | **OSS CAD Suite** (one download with Verilator, Yosys, SymbiYosys, EQY, GTKWave, Icarus) + Python venv | Synopsys installer + license server |
 
 **Runtime environment:** WSL2 Ubuntu 24.04 (already on your PC). One script, `scripts/setup_oss_tools.sh`, installs everything, so a Linux server gets the same setup. Steps are written in `docs/ENV_SETUP.md` (created in M0).
@@ -199,13 +224,108 @@ common/                        FIFOs, sync cells, RAM wrapper, LFSR, parallel CR
 
 **Why a separate flit layer?** In 6.0 the spec puts flit CRC/FEC in the Physical Layer chapter and flit retry in the DLP bytes, shared between Ch.3 and Ch.4. Putting all flit work in one block keeps the TL and DLL the same when Non-Flit Mode is added in Tier 2.
 
-**PHY boundary (PIPE).** We follow the PIPE 6.x "SerDes architecture": our MAC does encoding, scrambling and the LTSSM; the PHY does serialization, CDR, PAM4 and analog EQ. A few details (whether Gray coding and precoding sit in the MAC or the PHY, the PIPE message bus for EQ presets) are settled in M1, and your PHY experience helps most here.
+**PHY boundary (PIPE).** We follow the PIPE 6.x "SerDes architecture": our MAC does encoding, scrambling and the LTSSM; the PHY does Gray coding, precoding, PAM4 mapping, serialization, CDR and equalization. Since we build both sides (§6), we own this interface. The exact signal list is written down in M1 / PH0, and your PHY experience helps most here.
 
 **Application interface.** AXI-Stream-style TX and RX TLP ports (valid/ready, start/end, byte enables) with decoded header fields on the side, plus a config/status port and an interrupt port.
 
 ---
 
-## 6. Verification strategy
+## 6. PHY track
+
+The PHY turns the MAC's parallel bytes into PAM4 symbols on the wire and back again. We build it with the same approach companies use for **digital/mixed-signal (DMS) verification**: real RTL for every digital block, and SystemVerilog models for the analog blocks. That gives a full link we can run in simulation:
+
+```
+ our MAC ─PIPE─► our PHY TX ─► channel (noise you control) ─► our PHY RX ─PIPE─► our MAC
+```
+
+### 6.1 What we build
+
+| Priority | Block | Kind (§2.2) | Spec sections | Notes |
+|---|---|---|---|---|
+| PH-P0 | PIPE interface (PHY side) | RTL | — (PIPE 6.x) | Data, rate, power state, receiver detect, TX coefficients, RX eval / figure of merit |
+| PH-P0 | TX PCS: Gray coding, precoding, PAM4 mapping, serializer | RTL | 4.2.3.1.1, 4.2.3.1.3, 4.2.3.1.4 | 2 bits per symbol at 64 GT/s; NRZ (1 bit per symbol) at lower rates |
+| PH-P0 | TX FFE | RTL (digital FIR) | 4.2.4.1, 8.3.3.2, 8.3.3.3 | 4 taps: C-2, C-1, C0, C+1. Presets and FS/LF rules from the spec |
+| PH-P0 | TX driver / DAC | Model (`real`) | 8.3.2, 8.3.3.12, 8.3.3.13 | Output levels, swing, rise time, level mismatch (RLM), TX noise (SNDR) |
+| PH-P0 | Channel | Model (`real`) | 8.4.1.2, 8.5 | Loss as an FIR pulse response, plus noise/jitter knobs (§6.3) |
+| PH-P0 | RX AFE: CTLE, VGA, ADC | Model (`real`) | 8.4.1.7, 8.4.1.9 | CTLE as a discrete-time filter (spec behavioral CTLE as the starting point); ADC quantizes to N bits |
+| PH-P0 | RX DSP: FFE, DFE, PAM4 slicer | RTL | 8.4.1.10 | Fixed-point. Starting values: 6-bit ADC, 12-tap FFE, 1-tap DFE (tuned in PH1) |
+| PH-P0 | CDR | RTL (phase detector + loop filter) + model (sampling-phase interpolator) | 8.4.1.5, 8.3.5.5 | Tracks phase and frequency offset (ppm) between the two ends |
+| PH-P0 | RX PCS: slicer → Gray decode, precode decode, deserializer | RTL | 4.2.3.1.3, 4.2.3.1.4 | Mirror of TX PCS |
+| PH-P1 | Adaptation | RTL (LMS loops) | 4.2.4 | Learns the FFE/DFE taps and picks a CTLE setting; reports a figure of merit to the MAC during EQ |
+| PH-P1 | Eye / error monitor | RTL | 4.2.18 | Eye height/width estimate; later used for Lane Margining |
+| PH-P1 | Receiver detect, electrical idle detect | Model + RTL | 8.4.3 | Needed for LTSSM Detect and idle exit |
+| PH-P2 | PHY control CPU + firmware | RTL core (Ibex/PicoRV32) + C | — | Optional. Moves calibration and adaptation sequencing into software |
+| — | PLL, analog bias, ESD, real transistor circuits | — | 8.3.9 | Not built (see §6.4) |
+
+### 6.2 PHY hierarchy (one lane; the top repeats it per lane)
+
+```
+p6phy_top                        N lanes + shared control                                       (PH5)
+├─ phy_pipe_if                   PIPE PHY side                                                   (PH2)
+├─ phy_ctrl                      power states, rate change, reset/calibration sequence           (PH4)
+└─ phy_lane[n]
+   ├─ phy_pcs_tx        RTL      Gray coding, precoding, PAM4 map, serializer                    (PH2)
+   ├─ phy_tx_ffe        RTL      4-tap FIR, coefficients from PIPE                               (PH2)
+   ├─ phy_tx_drv        MODEL    DAC levels, swing, RLM, TX noise/jitter                         (PH2)
+   ├─ phy_rx_afe        MODEL    CTLE + VGA + ADC (N bits), sampled at the CDR phase             (PH3)
+   ├─ phy_rx_dsp        RTL      FFE, DFE, PAM4 slicer                                           (PH3)
+   ├─ phy_cdr           RTL      Mueller-Müller phase detector + loop filter → phase code        (PH3)
+   ├─ phy_adapt         RTL      LMS tap adaptation, CTLE choice, figure of merit                (PH4)
+   ├─ phy_eye_mon       RTL      eye / error monitor                                             (PH4)
+   └─ phy_pcs_rx        RTL      Gray decode, precode decode, deserializer                       (PH3)
+dv/phy/channel           MODEL    the link between two PHYs (§6.3); part of the testbench, not the PHY (PH2)
+```
+
+**How the models run in Verilator:** Verilator has no analog solver and no continuous time. Each simulation clock tick is one **sample**, with `OSR` samples per symbol (parameter, default 16). Analog blocks are `real`-valued filters that update once per sample. The ADC picks one sample per symbol at the phase the CDR asks for. This is fast enough for x1–x4 lanes and short tests; long traffic tests keep using the simple PHY model in the VIP.
+
+### 6.3 The channel: noise you control
+
+The channel is a testbench block. Every knob can be set or changed from a cocotb test while the simulation runs.
+
+| Knob | What it does | Typical use |
+|---|---|---|
+| Insertion loss | Pulse response (FIR) from a loss curve, or from a file | Short/medium/long channels; the spec calibration channel (8.4.1.2) as a target |
+| Random noise (AWGN) | Adds Gaussian noise with a set sigma | Sweep noise → measure BER, compare with PAM4 theory |
+| Random jitter / sinusoidal jitter | Moves the sampling time | Stress the CDR |
+| Frequency offset | Different clock ppm at TX and RX | CDR frequency tracking, SKP handling (SRIS) |
+| Crosstalk | Adds a filtered copy of another lane's signal | Multi-lane stress |
+| Burst errors | Forces a run of wrong symbols | Check FEC limits and flit replay in the MAC |
+| Lane skew, polarity flip, lane reversal | Per-lane delay and wiring changes | Check MAC deskew and lane handling |
+| Signal loss / electrical idle | Turns a lane off | Link-down, recovery, L1/L0p tests |
+
+Because the noise comes from a physical model, errors arrive the way they would in real hardware: mostly single PAM4 level slips, sometimes bursts caused by the DFE. This is a much better test of the MAC's FEC and replay than random bit flips.
+
+### 6.4 Our PHY models vs. a company's
+
+| | Ours | Commercial SerDes team |
+|---|---|---|
+| Analog circuits | None. Only models | Real transistor designs in an advanced process, simulated in SPICE |
+| Where model numbers come from | Spec reference values (Ch.8), textbook formulas, our own choices | **Correlated**: each model is checked against SPICE results, then against measured silicon |
+| Non-ideal effects | Loss, noise, jitter, offset, quantization, level mismatch, frequency offset | All of ours, plus process/voltage/temperature corners, device mismatch, supply noise, layout parasitics, aging |
+| Simulator | Verilator, sample-based `real` values | VCS/Xcelium with AMS co-simulation; SPICE for sign-off |
+| Customer models | None | Also ship **IBIS-AMI** models so customers can simulate their own boards |
+| Can it predict real BER, margin or power? | **No**, only trends ("more taps help", "this preset is better") | Yes, that is what sign-off means |
+
+**What ours is good for:**
+- Proving the digital PHY logic works: DSP, CDR loop, adaptation, PIPE control, and firmware if we add it.
+- Running the full link (controller + PHY + channel) with realistic errors.
+- Learning how the pieces interact.
+
+**What it is not:** a design you could tape out and expect to meet the Ch.8 numbers.
+
+### 6.5 Where firmware fits
+
+| Place | Firmware? | Why |
+|---|---|---|
+| Controller | No | Protocol timing (nanoseconds) is far too fast for software |
+| PHY | Optional (PH-P2) | Calibration, adaptation sequencing and margining run on micro- to millisecond time scales. Many commercial SerDes use a small CPU for this |
+| Device / host | Modeled in the VIP | Device firmware and the host OS driver are replaced by VIP sequences (e.g. enumeration) |
+
+We first build adaptation as hardware state machines. Moving parts into firmware on a RISC-V core is an optional later step.
+
+---
+
+## 7. Verification strategy
 
 1. **Reference model first.** The Python models are checked against spec data before any RTL is written: 8b/10b tables (App. B), scrambler examples (App. C.1, C.2), the CRC generator matrix (App. K), the FEC tables (App. J), and the flit placement example (Table 4-15).
 2. **Generated fields cross-check.** The SV package and the Python codec are both generated from YAML. A cocotb test packs random headers in RTL and decodes them in Python, and the reverse, bit for bit.
@@ -229,7 +349,7 @@ common/                        FIFOs, sync cells, RAM wrapper, LFSR, parallel CR
 
 ---
 
-## 7. Milestones
+## 8. Milestones
 
 Each milestone ends with a pass/fail "done when" test. Status: ⬜ not started, 🚧 in progress, ✅ done.
 
@@ -246,15 +366,29 @@ Each milestone ends with a pass/fail "done when" test. Status: ⬜ not started, 
 | M8 | 64 GT/s: speed change, equalization handshake, 1b/1b, precoding control, Selective Nak | Link trains 2.5 → 64 GT/s; random traffic stays correct with errors at FBER up to 1e-4; Selective Nak paths covered | ⬜ |
 | M9 | Errors, AER, messages, MSI/MSI-X/INTx, Completion Timeout, 6.0 capabilities | Error-injection matrix: every error type sets the right AER bits and sends the right message; interrupts reach the VIP | ⬜ |
 | M10 | Power: L1, L0p, D3hot, PME | L1 and L0p entry/exit while traffic runs, with no lost or duplicated TLPs | ⬜ |
-| M11 | **v1.0 sign-off** | Coverage goals met (§6.8); all P0–P2 requirements mapped; Yosys synthesis clean; OpenSTA timing estimate on ASAP7 reported; user guide + integration guide written | ⬜ |
+| M11 | **v1.0 sign-off** | Coverage goals met (§7.8); all P0–P2 requirements mapped; Yosys synthesis clean; OpenSTA timing estimate on ASAP7 reported; user guide + integration guide written | ⬜ |
 | M12+ | Tier 2: 8/16/32 GT/s, Non-Flit Mode, Root Port, back-to-back RTL tests, FPGA demo | Defined when we get there | ⬜ |
 | VIP | Grows with each milestone: PIPE agent (M4), flit/DLL checkers (M6), TL agent + scoreboard + register model (M7), error and PM sequences (M9, M10) | Each checker has a test that injects the violation and sees it caught | ⬜ |
 
 **Order explained:** this is the same order used to bring up real hardware. First get the link trained (M5), then make it reliable (M6), then send packets (M7), then go fast (M8). Each step can be tested on its own before the next one starts. The VIP is built one step ahead of the RTL (M4 before M5), so each RTL block has something to talk to.
 
+### 8.1 PHY track milestones
+
+These run alongside the controller milestones. Only PH5 needs the controller (M8, 64 GT/s).
+
+| Milestone | Content | Done when | Status |
+|---|---|---|---|
+| PH0 | PHY architecture doc: PIPE signal list (both sides), fixed-point formats, `OSR`, channel parameters | Doc reviewed by you; PIPE interface frozen for v1 (closes OPEN-01) | ⬜ |
+| PH1 | Python reference models: Gray/precode/PAM4 map, channel FIR, CTLE, fixed-point FFE/DFE, LMS, CDR; eye and BER plots | With AWGN only, measured PAM4 symbol error rate matches the textbook formula; FFE+DFE open the eye on a lossy channel | ⬜ |
+| PH2 | TX PCS + TX FFE (RTL), TX driver + channel (models), ideal RX slicer; channel knobs from cocotb | TX output matches the Python model sample by sample; zero errors on a clean channel; with AWGN, BER follows the PH1 curve | ⬜ |
+| PH3 | RX AFE (model), RX DSP + CDR + RX PCS (RTL), fixed taps | On a lossy channel with hand-set taps, the CDR locks (incl. ppm offset) and BER meets target; DSP matches the Python model bit for bit | ⬜ |
+| PH4 | Adaptation (LMS, CTLE choice), figure of merit, eye monitor, TX preset response over PIPE, PHY control | Adaptation converges from reset on a set of channels; figure of merit ranks presets the same way as the Python model | ⬜ |
+| PH5 | **Full link:** our MAC ↔ our PHY ↔ channel ↔ our PHY ↔ our MAC (x1, x4) | Link trains 2.5 → 64 GT/s with real EQ phases; traffic stays correct; FEC corrections and replays track the channel noise setting | ⬜ |
+| PH6 | Optional: RISC-V core + C firmware for calibration and adaptation sequencing | Same PH4/PH5 tests pass with firmware in control | ⬜ |
+
 ---
 
-## 8. From code to real hardware
+## 9. From code to real hardware
 
 The RTL does not depend on any one process or FPGA. There are three levels, each harder and more expensive than the last.
 
@@ -268,13 +402,13 @@ A digital-only test tape-out on an open PDK (SkyWater 130, IHP SG13G2) is possib
 
 ---
 
-## 9. Notes
+## 10. Notes
 
 - **Spec copyright.** The spec is © PCI-SIG, and no license is granted to copy it. It stays out of git (`.gitignore` excludes `pcie6_base_spec/`). Code and docs cite section and table numbers instead of copying long passages. Our own code is open source (Apache-2.0).
 - **PCI-SIG membership.** Anyone can implement the spec, but compliance testing, use of the PCIe logo, and the members' patent license come with PCI-SIG membership. That only matters if this is ever sold or certified.
 - **Scale.** Ch.2–7 contain about 3,900 "must" statements. Commercial PCIe 6 controllers take teams years. The tiers and milestones keep the work in finished, testable steps.
 
-## 10. Decisions and open questions
+## 11. Decisions and open questions
 
 | ID | Decision | Why |
 |---|---|---|
@@ -286,8 +420,11 @@ A digital-only test tape-out on an open PDK (SkyWater 130, IHP SG13G2) is possib
 | D-06 | Python VIP with UVM structure | Fully free; can be ported to SV-UVM if a commercial simulator becomes available |
 | D-07 | Apache-2.0 license | Common for open hardware (e.g. OpenTitan); includes a patent grant |
 | D-08 | Public GitHub repo, spec excluded | Your call; the spec is not ours to publish |
+| D-09 | Add a PHY track (§6) | You asked for it; it also makes the PIPE boundary concrete and gives the MAC realistic errors |
+| D-10 | PHY analog parts as SystemVerilog `real` models in Verilator; Python only as reference model | One simulator for the whole link; no paid AMS tools |
+| D-11 | Gray coding, precoding and PAM4 mapping sit in the PHY | Per-lane, bit-level work that does not depend on protocol state. Final check in PH0 |
 
 | ID | Open question | When |
 |---|---|---|
-| OPEN-01 | Exact PIPE boundary: Gray coding / precoding location, message bus, EQ preset flow | M1, with you |
+| OPEN-01 | Exact PIPE signal list: message bus, EQ preset and figure-of-merit flow | M1 / PH0, with you |
 | OPEN-02 | Replay buffer depth (depends on round-trip latency we assume for x16 Gen6) | M1 |
