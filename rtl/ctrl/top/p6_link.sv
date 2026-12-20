@@ -1,6 +1,6 @@
 // Link core: logical Physical Layer (p6_mac) + flit layer with retry (p6_flit_link) + Data Link
-// Layer (p6_dll). PIPE on one side; on the other, the 236 TLP bytes of each Payload Flit (the
-// Transaction Layer that packs TLPs into them comes in M7).
+// Layer (p6_dll). PIPE on one side; on the other, the 236 TLP bytes of each Payload Flit and the
+// flow-control information the Transaction Layer needs (p6_core adds the Transaction Layer).
 module p6_link
   import p6_mac_pkg::*;
   import p6_fields_pkg::*;
@@ -11,7 +11,14 @@ module p6_link
     parameter bit          LANE_REVERSAL  = 1'b1,
     parameter bit          FAST_SIM       = 1'b0,
     parameter int unsigned RETRY_DEPTH    = 16,
-    parameter int unsigned REPLAY_TIMEOUT = 1500
+    parameter int unsigned REPLAY_TIMEOUT = 1500,
+    // shared credits advertised in InitFC (the receive buffers behind them are the TL's)
+    parameter logic [7:0]  SHARED_P_HDR    = 8'd32,
+    parameter logic [11:0] SHARED_P_DATA   = 12'd256,
+    parameter logic [7:0]  SHARED_NP_HDR   = 8'd32,
+    parameter logic [11:0] SHARED_NP_DATA  = 12'd4,
+    parameter logic [7:0]  SHARED_CPL_HDR  = 8'd32,
+    parameter logic [11:0] SHARED_CPL_DATA = 12'd256
 ) (
     input  logic                     pclk,
     input  logic                     rst_n,
@@ -40,6 +47,13 @@ module p6_link
     output logic                     tx_tlp_ready,
     output logic                     rx_tlp_valid,
     output logic [8*236-1:0]         rx_tlp,
+    // flow control: CREDITS_ALLOCATED for UpdateFC (P, NP, Cpl), received FC updates
+    input  logic [2:0][7:0]          fc_alloc_h,
+    input  logic [2:0][11:0]         fc_alloc_d,
+    output logic                     rx_upd_valid,
+    output dllp_fc_t                 rx_upd,
+    output logic                     rx_ofc_valid,
+    output logic [31:0]              rx_ofc,
     // status
     output ltssm_t                   ltssm_state,
     output logic                     link_up,
@@ -151,6 +165,7 @@ module p6_link
       .dl_active_i      (dl_active),
       .rx_dllp_valid_o  (rx_dllp_valid),
       .rx_dllp_o        (rx_dllp),
+      .rx_ofc_valid_o   (rx_ofc_valid),
       .rx_fi2_o         (rx_fi2),
       .phase_o          (flit_phase),
       .ev_replay_o      (ev_replay),
@@ -162,7 +177,14 @@ module p6_link
   );
 
   dllp_fc_t [5:0] rfc;
-  p6_dll u_dll (
+  p6_dll #(
+      .SHARED_P_HDR   (SHARED_P_HDR),
+      .SHARED_P_DATA  (SHARED_P_DATA),
+      .SHARED_NP_HDR  (SHARED_NP_HDR),
+      .SHARED_NP_DATA (SHARED_NP_DATA),
+      .SHARED_CPL_HDR (SHARED_CPL_HDR),
+      .SHARED_CPL_DATA(SHARED_CPL_DATA)
+  ) u_dll (
       .clk                   (pclk),
       .rst_n                 (srst_n),
       .link_up_i             (link_up),
@@ -171,6 +193,10 @@ module p6_link
       .rx_dllp_valid_i       (rx_dllp_valid),
       .rx_dllp_i             (rx_dllp),
       .rx_fi2_i              (rx_fi2),
+      .fc_alloc_h_i          (fc_alloc_h),
+      .fc_alloc_d_i          (fc_alloc_d),
+      .rx_upd_valid_o        (rx_upd_valid),
+      .rx_upd_o              (rx_upd),
       .dl_state_o            (dl_state),
       .dl_up_o               (dl_up),
       .dl_active_o           (dl_active),
@@ -179,5 +205,6 @@ module p6_link
       .remote_fc_o           (rfc)
   );
   assign remote_fc = rfc;
+  assign rx_ofc = rx_dllp;
 
 endmodule

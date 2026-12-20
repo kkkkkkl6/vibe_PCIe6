@@ -1,6 +1,6 @@
 # Flit layer and Data Link Layer (M6)
 
-`p6_link` joins the logical PHY (`p6_mac`, [mac_arch.md](mac_arch.md)), the flit layer with retry (`p6_flit_link`) and the Data Link Layer (`p6_dll`). PIPE is on one side. On the other side are the 236 TLP bytes of each Payload Flit; the Transaction Layer that packs TLPs into them comes in M7.
+`p6_link` joins the logical PHY (`p6_mac`, [mac_arch.md](mac_arch.md)), the flit layer with retry (`p6_flit_link`) and the Data Link Layer (`p6_dll`). PIPE is on one side. On the other side are the 236 TLP bytes of each Payload Flit and the flow-control signals; the Transaction Layer on top of it is in `p6_core` ([tl_arch.md](tl_arch.md)).
 
 ## 1. Structure
 
@@ -36,6 +36,9 @@
 | `dl_state`, `dl_up` | 3, 1 | 0 DL_Inactive, 1 DL_Feature, 2 FC_INIT1, 3 FC_INIT2, 4 DL_Active; DL_Up in FC_INIT2 and DL_Active |
 | `flit_phase` | 2 | 0 IDLE Flit Handshake, 1 Sequence Number Handshake, 2 Normal Flit Exchange |
 | `remote_feature`, `remote_fc` | 23, 6×32 | Feature bits and the six InitFC DLLPs received from the partner |
+| `fc_alloc_h`, `fc_alloc_d` | 3×8, 3×12 | From the TL: CREDITS_ALLOCATED for P, NP, Cpl, sent in UpdateFC |
+| `rx_upd_valid`, `rx_upd` | 1, 32 | Received UpdateFC DLLP (in DL_Active) |
+| `rx_ofc_valid`, `rx_ofc` | 1, 32 | Received Optimized_Update_FC |
 | `ev_*` | 1 each | Pulses: replay started, replay timeout, Nak sent, invalid flit received, protocol error, REPLAY_NUM rollover, flit cut by an Ordered Set |
 
 MAC ↔ flit layer: the MAC takes `tx_flit` when a flit starts on the wire (`tx_flit_take`). The flit layer then decides and builds the next flit within 2 PCLKs; the next take is at least 4 PCLKs later (x16). Received flits come up whole (`rx_flit_valid`). Before L0 the flit layer offers IDLE Flits, which the LTSSM needs in Configuration.Idle.
@@ -61,7 +64,6 @@ MAC ↔ flit layer: the MAC takes `tx_flit` when a flit starts on the wire (`tx_
 | Selective Nak and Selective Replay, RX Retry Buffer | 4.2.3.4.2.1.5–.7 | M8 |
 | Recovery on REPLAY_NUM rollover or after 256 flits in the Sequence Number Handshake | 4.2.3.4.2.1.2, .7 | M8 (flagged on `ev_rollover` now) |
 | Flit_Marker (nullified / poisoned TLPs), PTM bit | Table 4-19 | M7, M9 |
-| UpdateFC / Optimized_Update_FC, credit accounting | 3.4, 4.2.3.4.2 | M7 |
 | Data Link Protocol Error logging into AER | 6.2 | M9 (pulsed on `ev_protocol_err` now) |
 
 ## 4. Data Link Layer (§3.2–3.4)
@@ -72,9 +74,9 @@ MAC ↔ flit layer: the MAC takes `tx_flit` when a flit starts on the wire (`tx_
 | DL_Feature | Data Link Feature DLLP: Feature Supported = `FEATURE_SUPPORT` (bit 0 Scaled Flow Control), Feature Ack = remote value recorded | A Feature DLLP with Feature Ack set, or an InitFC1, is received |
 | FC_INIT1 | InitFC1: P, NP, Cpl dedicated, then P, NP, Cpl shared, repeated | All six received values recorded (FI1) |
 | FC_INIT2 | InitFC2, same order | Any InitFC2, UpdateFC, Optimized_Update_FC or TLP received (FI2) |
-| DL_Active | NOP2 | Physical LinkUp = 0 → DL_Inactive (all retry state back to defaults) |
+| DL_Active | UpdateFC (shared), rotating P, NP, Cpl, with the TL's CREDITS_ALLOCATED values (M7) | Physical LinkUp = 0 → DL_Inactive (all retry state back to defaults) |
 
-**Credits advertised** (Table 3-2 rows 3 and 4: Flit Mode, Scaled Flow Control, one VC, not merged)
+**Credits advertised** (Table 3-2 rows 3 and 4: Flit Mode, Scaled Flow Control, one VC, not merged). `p6_link` parameters; `p6_core` sets them from its receive buffer sizes
 
 | Type | Dedicated | Shared (parameters) |
 |---|---|---|

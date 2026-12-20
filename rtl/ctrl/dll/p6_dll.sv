@@ -5,10 +5,12 @@
 // when the flit layer takes it (dllp_take_i).
 //   DL_Feature: Data Link Feature DLLP (Feature Ack = Remote Feature Supported Valid)
 //   FC_INIT1 / FC_INIT2: InitFC1 / InitFC2 for P, NP, Cpl dedicated, then P, NP, Cpl shared
+//   DL_Active: UpdateFC (shared) in every flit, rotating P, NP, Cpl, with the CREDITS_ALLOCATED values
+//   from the Transaction Layer (sending more often than §2.6.1.2 requires is allowed)
 //   otherwise NOP2
 // Credits advertised follow Table 3-2 rows 3/4 (Flit Mode, Scaled Flow Control, one VC, not merged):
 // Zero dedicated credits (scale 01b, value 0) and the SHARED_* credits with scale 01b.
-// UpdateFC transmission and credit accounting come with the Transaction Layer (M7).
+// Received UpdateFC DLLPs are passed to the Transaction Layer (rx_upd_*).
 module p6_dll
   import p6_fields_pkg::*;
 #(
@@ -30,6 +32,11 @@ module p6_dll
     input  logic          rx_dllp_valid_i,
     input  logic [31:0]   rx_dllp_i,
     input  logic          rx_fi2_i,        // Optimized_Update_FC or a TLP received: sets FI2
+    // Transaction Layer credits (CREDITS_ALLOCATED: P, NP, Cpl) and received UpdateFC
+    input  logic [2:0][7:0]  fc_alloc_h_i,
+    input  logic [2:0][11:0] fc_alloc_d_i,
+    output logic          rx_upd_valid_o,
+    output dllp_fc_t      rx_upd_o,
     // status
     output logic [2:0]    dl_state_o,      // 0 Inactive, 1 Feature, 2 FC_INIT1, 3 FC_INIT2, 4 Active
     output logic          dl_up_o,         // DL_Up (FC_INIT2 and DL_Active)
@@ -72,6 +79,18 @@ module p6_dll
     init_fc = d;
   endfunction
 
+  function automatic dllp_fc_t update_fc(input logic [1:0] t);  // 0 P, 1 NP, 2 Cpl
+    dllp_fc_t d;
+    d = '0;
+    d.fc_kind = 4'h8 + 4'(t);  // UpdateFC-P = 8h (Table 3-4)
+    d.shared = 1'b1;
+    d.hdr_scale = FC_SCALE_X1;
+    d.data_scale = FC_SCALE_X1;
+    d.hdr_fc = fc_alloc_h_i[t];
+    d.data_fc = fc_alloc_d_i[t];
+    update_fc = d;
+  endfunction
+
   always_comb begin
     dllp_feature_t f;
     f = '0;
@@ -82,6 +101,7 @@ module p6_dll
       S_FEATURE: dllp_o = f;
       S_INIT1:   dllp_o = init_fc(idx_q, 1'b0);
       S_INIT2:   dllp_o = init_fc(idx_q, 1'b1);
+      S_ACTIVE:  dllp_o = update_fc(2'(idx_q % 3));
       default:   dllp_o = '0;  // NOP2
     endcase
   end
@@ -143,6 +163,8 @@ module p6_dll
     end
   end
 
+  assign rx_upd_valid_o = is_update && st_q == S_ACTIVE;
+  assign rx_upd_o = rfc;
   assign dl_state_o = st_q;
   assign dl_up_o = st_q == S_INIT2 || st_q == S_ACTIVE;
   assign dl_active_o = st_q == S_ACTIVE;

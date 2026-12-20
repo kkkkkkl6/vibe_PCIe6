@@ -1,4 +1,4 @@
-# VIP architecture (M4: PIPE agent, link partner, link channel)
+# VIP architecture (M4: PIPE agent, link partner, link channel; M6: flit layer and DLL; M7: Transaction Layer and Root Complex)
 
 The VIP is the controller's test partner. It is written in Python (cocotb + pyuvm) and shares no code with the RTL. It uses the Python reference models (`refmodel/`) for 8b/10b, the scrambler, flits and the generated field definitions.
 
@@ -23,6 +23,7 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 |---|---|---|
 | `dv/vip/link/` | Link partner (LTSSM, lanes, deskew, flits), channel model, configuration | No: runs in plain Python too |
 | `dv/vip/pipe/` | PIPE signal bundle, PIPE PHY model, PIPE MAC adapter, PIPE monitor, pyuvm components | Yes (cocotb) |
+| `dv/vip/tl/` | Transaction Layer (credits, ordering, packing), Root Complex agent with scoreboard, Endpoint model, memory completer | No: runs in plain Python too |
 | `dv/test/vip/` | VIP-against-VIP tests and the PIPE testbench top `tb_vip_pipe.sv` | Partly |
 
 ## 2. Components
@@ -33,6 +34,10 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 | `LaneRx`, `LaneParser`, `LaneTx` | `link/lane.py` | — | Serial/PIPE receiver of the VIP | Comma alignment, polarity inversion, 8b/10b decode with disparity check, Ordered Set parsing, descrambling |
 | `LinkChannel` | `link/channel.py` | — | Serial link / interconnect model | Bit streams per lane with skew, polarity, lane reversal, missing lanes, random bit errors |
 | `FlitLink` | `link/flitlink.py` | Behavioral model (plugs into `LinkPartner.flit_link`) | DLL / flit layer of the PCIe VIP | Flit retry (handshake phases, Flit Sequence Numbers, Ack / Standard Nak, TX Retry Buffer, replay on Nak and timeout) and the Data Link Layer (DL states, Feature Exchange, InitFC1/InitFC2). Hooks: `tlp_source`, `delivered`, `tx_corrupt` / `rx_corrupt` for error injection. See [link_arch.md](link_arch.md) |
+| `TransactionLayer` | `tl/tl.py` | Behavioral model (on `FlitLink`'s TL hooks) | TL of the PCIe VIP | P / NP / Cpl queues with the ordering rules (§2.4.1), shared credit gate in blocks of 4, packing with `refmodel.flit.FlitPacker`, TLP extraction, receive credit accounting and overflow check, UpdateFC in every flit, UpdateFC / Optimized_Update_FC handling. Knobs: credits advertised, random NOPs, slow receiver |
+| `RootComplex` | `tl/rc.py` | Sequencer + scoreboard | Root Complex model / requester + PCIe VIP scoreboard | Config and memory requests, tags, completion checks (Requester ID, Completer ID, status, Byte Count, Lower Address). Sequences are generators: `enumerate_ep()` (IDs, capability walk, PCI Express Capability, BAR sizing and assignment, MSE / BME) and `random_rw()` (random reads / writes checked against a shadow memory). Serves Endpoint DMA from host memory |
+| `EndpointModel` | `tl/ep_model.py` | Behavioral model | Endpoint model | Type 0 config space written from the spec, BAR decode, memory, UR. Used to test the Root Complex VIP-against-VIP |
+| `read_completions`, `Memory` | `tl/completer.py` | — | Completer model | Byte Count / Lower Address rules and random legal RCB / MPS splitting; also used by the application agent of the RTL tests |
 | `DirectPort` | `link/channel.py` | — | Serial interface of the VIP | Connects a partner straight to the channel |
 | `PipePhyModel` | `pipe/phy_model.py` | Driver of `PipePhyAgent` | PIPE PHY model of the VIP ("PHY mode") | Plays the PHY for a MAC: reset, PowerDown, receiver detection, TxData → channel, channel → RxData / RxCLK |
 | `PipeMacAdapter` + `PipeMacPort` | `pipe/mac_adapter.py` | Driver of `PipeMacComp` | PIPE MAC model of the VIP ("MAC mode") | Lets a `LinkPartner` drive the MAC side of PIPE. M4 stand-in for the controller; PH4 PIPE MAC agent for the PHY |
@@ -149,5 +154,7 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 | `test_pipe_selftrain` | `test_pipe_selftrain.py` | Over PIPE in Verilator: x1, x4, x8, x16; near end as Endpoint or Root Port; PIPE handshakes seen by the monitor, no monitor errors |
 | `test_pipe_monitor` | `test_pipe_monitor.py` | Clean PIPE sequence passes; each PIPE check fires when broken |
 | `test_flit_link` | `test_flit_link.py` | `FlitLink` against itself: DL_Active, Feature and InitFC values, every Payload Flit once and in order, with FEC-corrected bytes, CRC errors both ways (Nak + replay) and a replay timeout |
+| `test_tl_vip` | `test_tl_vip.py` | Root Complex + TL against the Endpoint model + TL over the full VIP link: enumeration and 1,000 random reads / writes (x4, x16; 300 at x1) with a clean scoreboard; small credits and a slow receiver on both sides (credit stalls, UpdateFC); UR completions |
+| `test_completer` | `test_completer.py` | Completer rules: Byte Count, Lower Address, RCB / MPS splits, data reassembly |
 
 Run them with `make test TEST=dv/test/vip`. `SEED=n` changes the channel's random skew and polarity.

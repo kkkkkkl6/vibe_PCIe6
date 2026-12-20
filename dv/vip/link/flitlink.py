@@ -7,7 +7,7 @@
 
   Data Link Layer (§3.2-3.4): DL_Inactive -> DL_Feature -> DL_Init (FC_INIT1, FC_INIT2) ->
   DL_Active, the Data Link Feature DLLP, and the six InitFC1 / InitFC2 DLLPs of Flit Mode.
-  UpdateFC after DL_Active comes with credit accounting in M7.
+  In DL_Active the Transaction Layer (dv/vip/tl/tl.py) supplies UpdateFC DLLPs through the TL hooks.
 
 One DLLP travels in DLP bytes 2..5 of every flit.
 
@@ -16,6 +16,7 @@ Hooks for tests:
   delivered        TLP areas of received Payload Flits, in order, each exactly once
   tx_corrupt(f, info) -> bytes | None    change a flit after CRC/ECC are added (error injection)
   rx_corrupt(f) -> bytes | None          change a received flit before it is checked
+Transaction Layer hooks (set by dv/vip/tl/tl.py): tlp_pull, on_deliver, dllp_active, on_fc.
 """
 
 from __future__ import annotations
@@ -96,6 +97,11 @@ class FlitLink:
         self.sent_tlp_areas: list[bytes] = []     # new Payload Flits, in Flit Sequence Number order
         self.tx_corrupt: Callable[[bytes, dict], bytes | None] | None = None
         self.rx_corrupt: Callable[[bytes], bytes | None] | None = None
+        # Transaction Layer hooks (M7); all optional
+        self.tlp_pull: Callable[[], bytes | None] | None = None   # next TLP area when tlp_source is empty
+        self.on_deliver: Callable[[bytes], None] | None = None     # each delivered TLP area
+        self.dllp_active: Callable[[], int] | None = None          # DLLP to send in DL_Active (else NOP2)
+        self.on_fc: Callable[[str, int], None] | None = None       # ("dllp" | "opt", value) FC update received
         self.dl_history: list[str] = []
         self.errors: list[str] = []
         self.stats = dict(tx_flits=0, tx_payload=0, tx_nop=0, tx_replayed=0, tx_acks=0, tx_naks=0,
@@ -190,6 +196,8 @@ class FlitLink:
             kind, shared = FC_TYPES[i % 3], i >= 3
             table = _INIT1 if self.dl == DL_INIT1 else _INIT2
             return self._dllp_fc(table[kind], shared, self.cfg.init_fc(kind, shared))
+        if self.dl == DL_ACTIVE and self.dllp_active:
+            return self.dllp_active()
         return 0  # NOP2
 
     def _rx_dllp(self, v: int) -> None:
@@ -215,8 +223,11 @@ class FlitLink:
                     self._dl_goto(DL_INIT2)
             elif self.dl == DL_INIT2 and n == 2:
                 self._dl_goto(DL_ACTIVE)               # flag FI2
-        elif kind in _UPDATEFC and self.dl == DL_INIT2:
-            self._dl_goto(DL_ACTIVE)
+        elif kind in _UPDATEFC:
+            if self.dl == DL_INIT2:
+                self._dl_goto(DL_ACTIVE)
+            if self.dl == DL_ACTIVE and self.on_fc:
+                self.on_fc("dllp", v)
 
     # =============================================================== transmit
     def next_tx_flit(self) -> bytes:
@@ -255,9 +266,13 @@ class FlitLink:
             self.stats["tx_replayed"] += 1
         else:
             self.REPLAY_IN_PROGRESS = False
-            can_send = self.dl == DL_ACTIVE and self.tlp_source and \
+            can_send = self.dl == DL_ACTIVE and \
                 seq_sub(self.NEXT_TX_FLIT_SEQ_NUM, self.ACKD_FLIT_SEQ_NUM) <= self.cfg.max_unack
-            if can_send:
+            if can_send and not self.tlp_source and self.tlp_pull:
+                area = self.tlp_pull()
+                if area is not None:
+                    self.tlp_source.append(area)
+            if can_send and self.tlp_source:
                 tlp = self.tlp_source.popleft()
                 seq_own = self.NEXT_TX_FLIT_SEQ_NUM
                 self.retry_buf.append(_TxEntry(seq_own, tlp))
@@ -384,8 +399,11 @@ class FlitLink:
                 self._err("Selective Nak received (not supported yet)")
             if d["dllp_payload_type"] == 0:
                 self._rx_dllp(d["dllp_payload"])
-            elif not d["dllp_payload"] >> 31 and self.dl == DL_INIT2:
-                self._dl_goto(DL_ACTIVE)                # Optimized_Update_FC sets FI2
+            elif not d["dllp_payload"] >> 31:           # Optimized_Update_FC
+                if self.dl == DL_INIT2:
+                    self._dl_goto(DL_ACTIVE)            # sets FI2
+                if self.dl == DL_ACTIVE and self.on_fc:
+                    self.on_fc("opt", d["dllp_payload"])
             if payload and self.dl == DL_INIT2:
                 self._dl_goto(DL_ACTIVE)                # any TLP received sets FI2 (§3.4.1)
         self._ack_nak_discard(valid, idle, explicit, payload, prior, n, chk.tlp_bytes)
@@ -427,6 +445,8 @@ class FlitLink:
     def _deliver(self, tlp: bytes) -> None:
         self.delivered.append(bytes(tlp))
         self.stats["rx_payload_ok"] += 1
+        if self.on_deliver:
+            self.on_deliver(bytes(tlp))
 
     def _discard(self) -> None:
         self.NAK_WITHDRAWAL_ALLOWED = False

@@ -1,0 +1,601 @@
+// Transaction Layer receive path (Flit Mode, VC0, Endpoint).
+//   1. Split: each 236-byte TLP area is taken as 16-DW chunks (16, 16, 16, 11), one per clock. Each
+//      DW is a NOP, a local TLP prefix (dropped, counted), the first DW of a TLP (size from that DW,
+//      §2.2.1.2) or part of the TLP in progress, which may have started in an earlier flit.
+//   2. Store: the DW of each class (P, NP, Cpl) are packed into that class's ring buffer. Rings are
+//      sized from the advertised credits (+ RX_SLACK, see refmodel/fc.py), so a sender that obeys
+//      its credits can never overflow them. NP and Cpl TLPs carry the number of Posted TLPs that
+//      arrived before them (ordering stamp).
+//   3. Output, one TLP at a time: Posted first; NP and Cpl only after all older Posted TLPs (§2.4.1);
+//      NP to the application only while app_np_ok_i. The header is decoded and checked (§2.3) and
+//      the TLP goes to the application, to the configuration space, to a UR completion, or is
+//      dropped. Its credits are then released (blocks of 4, mirroring the sender).
+module p6_tl_rx
+  import p6_fields_pkg::*;
+  import p6_tl_pkg::*;
+#(
+    parameter logic [7:0]  P_HDR     = 8'd8,   // p6_core sets the real values; small defaults keep
+                                              // the stand-alone unit quick to synthesize
+    parameter logic [11:0] P_DATA    = 12'd40,
+    parameter logic [7:0]  NP_HDR    = 8'd4,
+    parameter logic [11:0] NP_DATA   = 12'd4,
+    parameter logic [7:0]  CPL_HDR   = 8'd8,
+    parameter logic [11:0] CPL_DATA  = 12'd40,
+    parameter int unsigned BAR0_BITS = 20,
+    parameter int unsigned BAR2_BITS = 12
+) (
+    input  logic                   clk,
+    input  logic                   rst_n,
+    // TLP areas of received Payload Flits
+    input  logic                   rx_tlp_valid_i,
+    input  logic [8*236-1:0]       rx_tlp_i,
+    // configuration state
+    input  logic [15:0]            own_id_i,
+    input  logic                   mse_i,
+    input  logic [2:0]             mps_i,
+    input  logic [63:0]            bar0_base_i,
+    input  logic [31:0]            bar2_base_i,
+    // application
+    output logic                   app_valid_o,
+    input  logic                   app_ready_i,
+    output logic                   app_sop_o,
+    output logic                   app_eop_o,
+    output tl_hdr_t                app_hdr_o,
+    output logic [32*BEAT_DW-1:0]  app_data_o,
+    input  logic                   app_np_ok_i,
+    // configuration requests
+    output logic                   cfg_valid_o,
+    output logic                   cfg_wr_o,
+    output logic [9:0]             cfg_reg_o,
+    output logic [3:0]             cfg_be_o,
+    output logic [31:0]            cfg_wdata_o,
+    output logic [15:0]            cfg_dest_o,
+    input  logic                   cfg_ack_i,
+    input  logic [31:0]            cfg_rdata_i,
+    // core completions (config, UR)
+    output logic                   ic_valid_o,
+    input  logic                   ic_ready_i,
+    output tl_hdr_t                ic_hdr_o,
+    output logic [31:0]            ic_data_o,
+    // credits for UpdateFC (CREDITS_ALLOCATED): P, NP, Cpl
+    output logic [2:0][7:0]        alloc_h_o,
+    output logic [2:0][11:0]       alloc_d_o,
+    output logic                   fi2_o,          // a TLP was received (FI2)
+    // events (pulses)
+    output logic                   ev_malformed_o,
+    output logic                   ev_ur_o,
+    output logic                   ev_msg_o,
+    output logic                   ev_overflow_o,
+    output logic                   ev_prefix_o
+);
+
+  localparam int unsigned HDR_DW_PER_CREDIT = 8;
+  localparam int unsigned SLACK = 3;
+  function automatic int unsigned ring_depth(input int unsigned h, input int unsigned d);
+    int unsigned need, r;
+    need = (h + SLACK) * HDR_DW_PER_CREDIT + (d + SLACK) * 4;
+    r = 32;
+    while (r < need) r = r * 2;
+    ring_depth = r;
+  endfunction
+  localparam int unsigned DEP_P = ring_depth(int'(P_HDR), int'(P_DATA));
+  localparam int unsigned DEP_NP = ring_depth(int'(NP_HDR), int'(NP_DATA));
+  localparam int unsigned DEP_CPL = ring_depth(int'(CPL_HDR), int'(CPL_DATA));
+  localparam int unsigned DEP_MAX = (DEP_P > DEP_NP) ? ((DEP_P > DEP_CPL) ? DEP_P : DEP_CPL) :
+                                    ((DEP_NP > DEP_CPL) ? DEP_NP : DEP_CPL);
+  localparam int unsigned LW = $clog2(DEP_MAX) + 1;   // level / size width
+  localparam int unsigned SB = 9;                     // sideband: [8] TLP start, [7:0] stamp
+
+  // =================================================================== input buffer (2 flits)
+  logic [1:0][8*236-1:0] ib_q;
+  logic [1:0] ib_n_q;          // flits held (0..2)
+  logic [1:0] chunk_q;         // chunk of the head flit being split
+  logic       ib_rd_q;         // which slot is the head
+  logic       split, flit_done;
+  assign split = ib_n_q != 0;
+  assign flit_done = split && chunk_q == 2'd3;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      ib_q    <= '0;
+      ib_n_q  <= '0;
+      chunk_q <= '0;
+      ib_rd_q <= 1'b0;
+    end else begin
+      if (rx_tlp_valid_i) ib_q[ib_rd_q ^ ib_n_q[0]] <= rx_tlp_i;  // tail slot = head + count
+      if (split) chunk_q <= chunk_q + 2'd1;
+      if (flit_done) ib_rd_q <= !ib_rd_q;
+      ib_n_q <= ib_n_q + 2'(rx_tlp_valid_i) - 2'(flit_done);
+    end
+  end
+
+  // the chunk: 16 DW (11 in the last chunk)
+  logic [15:0][31:0] w;
+  logic [4:0] m;
+  always_comb begin
+    w = '0;
+    m = (chunk_q == 2'd3) ? 5'd11 : 5'd16;
+    for (int j = 0; j < 16; j++)
+      if (j < int'(m)) w[j] = ib_q[ib_rd_q][32*(16*int'(chunk_q)+j)+:32];
+  end
+
+  // =================================================================== split
+  logic [10:0] rem_q;         // DW still to come of the TLP in progress
+  tl_class_e   cls_q;
+  logic [7:0]  p_in_q;        // Posted TLPs that have arrived
+  logic [15:0] v, st;
+  tl_class_e [15:0] cl;
+  logic [15:0][7:0] stamp;
+  logic [10:0] rem_d;
+  tl_class_e   cls_d;
+  logic [7:0]  p_in_d;
+  logic        any_prefix;
+  logic [2:0][4:0] rx_h;      // header credits arriving this chunk, per class
+  logic [2:0][9:0] rx_d;      // data credits
+
+  always_comb begin
+    logic [10:0] r;
+    tl_class_e c;
+    logic [7:0] pc;
+    tlp_dw0_t d0;
+    r = rem_q;
+    d0 = '0;
+    c = cls_q;
+    pc = p_in_q;
+    v = '0;
+    st = '0;
+    for (int j = 0; j < 16; j++) cl[j] = C_NONE;
+    stamp = '0;
+    any_prefix = 1'b0;
+    rx_h = '0;
+    rx_d = '0;
+    for (int j = 0; j < 16; j++) begin
+      if (split && j < int'(m)) begin
+        d0 = bswap(w[j]);
+        if (r == 0) begin
+          if (w[j] == 32'd0) begin
+            // NOP TLP
+          end else if (is_prefix(d0.tlp_type)) begin
+            any_prefix = 1'b1;
+          end else begin
+            c = tlp_class(d0.tlp_type);
+            if (c == C_NONE) c = C_P;  // cannot happen for non-NOP types; keeps the DW somewhere
+            v[j] = 1'b1;
+            st[j] = 1'b1;
+            cl[j] = c;
+            stamp[j] = pc;
+            r = tlp_size_dw(d0) - 11'd1;
+            rx_h[c] = rx_h[c] + 5'd1;
+            rx_d[c] = rx_d[c] + 10'(data_credits(payload_dw(d0.tlp_type, d0.length)));
+            if (c == C_P) pc = pc + 8'd1;
+          end
+        end else begin
+          v[j] = 1'b1;
+          cl[j] = c;
+          r = r - 11'd1;
+        end
+      end
+    end
+    rem_d = r;
+    cls_d = c;
+    p_in_d = pc;
+  end
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      rem_q  <= '0;
+      cls_q  <= C_P;
+      p_in_q <= '0;
+    end else if (split) begin
+      rem_q  <= rem_d;
+      cls_q  <= cls_d;
+      p_in_q <= p_in_d;
+    end
+  end
+
+  // pack the DW of each class into its ring
+  logic [2:0][4:0] wr_n;
+  logic [2:0][15:0][31:0] wr_dw;
+  logic [2:0][15:0][SB-1:0] wr_sb;
+  always_comb begin
+    for (int c = 0; c < 3; c++) begin
+      automatic logic [4:0] k = '0;
+      wr_dw[c] = '0;
+      wr_sb[c] = '0;
+      for (int j = 0; j < 16; j++) begin
+        if (v[j] && cl[j] == tl_class_e'(c)) begin
+          wr_dw[c][k[3:0]] = w[j];
+          wr_sb[c][k[3:0]] = {st[j], stamp[j]};
+          k = k + 5'd1;
+        end
+      end
+      wr_n[c] = k;
+    end
+  end
+
+  // =================================================================== rings
+  logic [2:0][15:0][31:0]   win;
+  logic [2:0][15:0][SB-1:0] win_sb;
+  logic [2:0][LW-1:0]       level;
+  logic [2:0]               pop;
+  logic [LW-1:0]            pop_n;
+  logic [LW-2:0]            rd_off;   // window offset for the class being output
+  logic [1:0]               cur_q;
+
+  for (genvar c = 0; c < 3; c++) begin : g_ring
+    localparam int unsigned D = (c == 0) ? DEP_P : (c == 1) ? DEP_NP : DEP_CPL;
+    localparam int unsigned A = $clog2(D);
+    logic [A:0] lvl;
+    p6_tl_ring #(
+        .DEPTH(D),
+        .SB   (SB)
+    ) u_ring (
+        .clk     (clk),
+        .rst_n   (rst_n),
+        .wr_n_i  (wr_n[c]),
+        .wr_dw_i (wr_dw[c]),
+        .wr_sb_i (wr_sb[c]),
+        .rd_off_i(cur_q == 2'(c) ? A'(rd_off) : '0),
+        .rd_dw_o (win[c]),
+        .rd_sb_o (win_sb[c]),
+        .pop_i   (pop[c]),
+        .pop_n_i ((A + 1)'(pop_n)),
+        .level_o (lvl)
+    );
+    assign level[c] = LW'(lvl);
+  end
+
+  // =================================================================== receive credit accounting
+  logic [2:0][7:0]  rcv_h_q, alloc_h_q;
+  logic [2:0][11:0] rcv_d_q, alloc_d_q;
+  logic [2:0][1:0]  remh_q, remd_q;
+  logic             ovf;
+
+  localparam logic [7:0]  ADV_H[3] = '{P_HDR, NP_HDR, CPL_HDR};
+  localparam logic [11:0] ADV_D[3] = '{P_DATA, NP_DATA, CPL_DATA};
+
+  always_comb begin
+    ovf = 1'b0;
+    for (int c = 0; c < 3; c++) begin
+      // Equation 2-14 on the new CREDITS_RECEIVED
+      if (8'(alloc_h_q[c] - (rcv_h_q[c] + 8'(rx_h[c]))) >= 8'd128) ovf = 1'b1;
+      if (12'(alloc_d_q[c] - (rcv_d_q[c] + 12'(rx_d[c]))) >= 12'd2048) ovf = 1'b1;
+    end
+  end
+
+  // =================================================================== output
+  typedef enum logic [2:0] {
+    S_SEL  = 3'd0,
+    S_HDR  = 3'd1,
+    S_APP  = 3'd2,
+    S_CFG  = 3'd3,
+    S_ICPL = 3'd4,
+    S_DONE = 3'd5
+  } ost_t;
+  ost_t ost_q;
+
+  // per-class head: size, complete, stamp, goes to the application
+  logic [2:0][10:0] hsize;
+  logic [2:0]       hready;
+  logic [7:0]       p_out_q;
+  always_comb begin
+    for (int c = 0; c < 3; c++) begin
+      hsize[c] = tlp_size_dw(bswap(win[c][0]));
+      hready[c] = level[c] != 0 && LW'(hsize[c]) <= level[c] && (cur_q != 2'(c) || ost_q == S_SEL);
+    end
+  end
+
+  function automatic logic order_ok(input logic [7:0] stp, input logic [7:0] done);
+    order_ok = 8'(done - stp) < 8'd128;
+  endfunction
+
+  logic np_to_app;   // NP head is a memory read (goes to the application); byte 0 = Type
+  assign np_to_app = win[1][0][7:0] == TLP_MRD32 || win[1][0][7:0] == TLP_MRD64;
+
+  logic [2:0] elig;
+  assign elig[0] = hready[0];
+  assign elig[1] = hready[1] && order_ok(win_sb[1][0][7:0], p_out_q) && (!np_to_app || app_np_ok_i);
+  assign elig[2] = hready[2] && order_ok(win_sb[2][0][7:0], p_out_q);
+
+  // ---- header decode of the selected class (window at offset 0). Each header format is
+  //      unpacked whole and only the fields the TLP kind needs are used.
+  /* verilator lint_off UNUSEDSIGNAL */
+  tl_hdr_t     dh;
+  logic        d_malformed, d_ur, d_msg, d_cfg, d_app, d_np;
+  logic [3:0]  d_pre;
+  logic [10:0] d_pdw;
+  always_comb begin
+    tlp_dw0_t       d0;
+    tlp_type_info_t ti;
+    tlp_mem32_t     m32;
+    tlp_mem64_t     m64;
+    tlp_cfg_t       cf;
+    tlp_cpl_t       cp;
+    ohc_a1_t        a1;
+    ohc_a3_t        a3;
+    ohc_a5_t        a5;
+    logic [31:0]    ohc0;
+    logic [63:0]    last;
+    logic [95:0]    h96;
+    logic [10:0]    mlen;
+    logic           mem, hit0, hit2, lbe_imp_bad;
+    logic [15:0][31:0] hw;
+    hw = win[cur_q];
+    d0 = bswap(hw[0]);
+    ti = tlp_type_info(d0.tlp_type);
+    h96 = {bswap(hw[0]), bswap(hw[1]), bswap(hw[2])};
+    m32 = h96;
+    m64 = {h96, bswap(hw[3])};
+    cf = h96;
+    cp = h96;
+    mlen = (d0.length == 10'd0) ? 11'd1024 : 11'(d0.length);
+    ohc0 = bswap(hw[ti.hdr_dw]);
+    a1 = ohc0;
+    a3 = ohc0;
+    a5 = ohc0;
+    d_pre = pre_dw(d0);
+    d_pdw = payload_dw(d0.tlp_type, d0.length);
+    d_np = ti.fc == FC_NPR;
+
+    dh = '0;
+    dh.tlp_type = d0.tlp_type;
+    dh.tc = d0.tc;
+    dh.attr = d0.attr;
+    dh.len = d0.length;
+    dh.kind = K_OTHER;
+    mem = 1'b0;
+    case (d0.tlp_type)
+      TLP_MRD32, TLP_MWR32: begin
+        mem = 1'b1;
+        dh.kind = (d0.tlp_type == TLP_MWR32) ? K_MWR : K_MRD;
+        dh.req_id = m32.requester_id;
+        dh.tag = m32.tag;
+        dh.ep = m32.ep;
+        dh.addr = {32'd0, m32.addr, 2'b00};
+      end
+      TLP_MRD64, TLP_MWR64: begin
+        mem = 1'b1;
+        dh.kind = (d0.tlp_type == TLP_MWR64) ? K_MWR : K_MRD;
+        dh.req_id = m64.requester_id;
+        dh.tag = m64.tag;
+        dh.ep = m64.ep;
+        dh.addr = {m64.addr_hi, m64.addr_lo, 2'b00};
+      end
+      TLP_CFGRD0, TLP_CFGWR0: begin
+        dh.kind = (d0.tlp_type == TLP_CFGWR0) ? K_CFGWR : K_CFGRD;
+        dh.req_id = cf.requester_id;
+        dh.tag = cf.tag;
+        dh.ep = cf.ep;
+        dh.addr = {44'd0, cf.dest_bdf, 4'd0};   // not used as an address
+        dh.first_be = a3.first_be;
+        dh.last_be = a3.last_be;
+      end
+      TLP_CPL, TLP_CPLD: begin
+        dh.kind = (d0.tlp_type == TLP_CPLD) ? K_CPLD : K_CPL;
+        dh.cpl_id = cp.completer_id;
+        dh.req_id = cp.dest_bdf;
+        dh.tag = cp.tag;
+        dh.ep = cp.ep;
+        dh.byte_count = (cp.byte_count == 12'd0) ? 13'd4096 : 13'(cp.byte_count);
+        dh.lower_addr = {tlp_cpl_get_lower_addr(cp), d0.ohc[0] ? a5.lower_addr_lo : 2'b00};
+        dh.cpl_status = d0.ohc[0] ? a5.cpl_status : CPL_SC;
+      end
+      default: if (ti.route == ROUTE_MSG) dh.kind = K_MSG;
+    endcase
+    if (mem) begin
+      dh.first_be = d0.ohc[0] ? a1.first_be : 4'hF;
+      dh.last_be = d0.ohc[0] ? a1.last_be : ((d0.length == 10'd1) ? 4'h0 : 4'hF);
+    end
+    // BAR decode: the whole request must fall inside the BAR
+    last = dh.addr + 64'({mlen, 2'b00}) - 64'd1;
+    hit0 = (dh.addr >> BAR0_BITS) == (bar0_base_i >> BAR0_BITS) && (last >> BAR0_BITS) == (bar0_base_i >> BAR0_BITS);
+    hit2 = dh.addr[63:32] == 0 && (dh.addr[31:0] >> BAR2_BITS) == (bar2_base_i >> BAR2_BITS) &&
+           (last[31:0] >> BAR2_BITS) == (bar2_base_i >> BAR2_BITS) && last[63:32] == 0;
+    dh.bar = hit0 ? 3'd0 : 3'd2;
+    // checks (§2.3, §2.2)
+    lbe_imp_bad = (d0.length == 10'd1) ? dh.last_be != 4'h0 : (dh.first_be == 4'h0 || dh.last_be == 4'h0);
+    d_malformed = !ti.defined ||
+                  (ti.has_data && (13'(d_pdw) << 2) > (13'd128 << mps_i)) ||
+                  (mem && 13'(dh.addr[11:0]) + {mlen, 2'b00} > 13'd4096) ||
+                  (mem && lbe_imp_bad) ||
+                  ((dh.kind == K_CFGRD || dh.kind == K_CFGWR) && (d0.length != 10'd1 || !d0.ohc[0]));
+    d_msg = dh.kind == K_MSG;
+    d_cfg = (dh.kind == K_CFGRD || dh.kind == K_CFGWR) && cf.dest_bdf[2:0] == 3'd0;
+    d_app = (mem && mse_i && (hit0 || hit2)) || dh.kind == K_CPL || dh.kind == K_CPLD;
+    d_ur = !d_malformed && !d_msg && !d_cfg && !d_app;
+  end
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  // ---- output state machine
+  tl_hdr_t     oh_q;
+  logic [3:0]  opre_q;
+  logic [10:0] opdw_q, osize_q;
+  logic [6:0]  obeat_q;      // payload beat being output
+  logic [2:0]  ocst_q;
+  logic [31:0] ocdata_q;
+  logic        ocdata_v_q;
+  logic [8:0]  odc_q;
+  logic        ev_mal_q, ev_ur_q, ev_msg_q;
+
+  logic [6:0] nbeats;
+  assign nbeats = (opdw_q == 0) ? 7'd1 : 7'((opdw_q + 11'd15) >> 4);
+
+  assign rd_off = (ost_q == S_APP) ? (LW - 1)'(11'(opre_q) + {obeat_q, 4'd0}) : '0;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      ost_q     <= S_SEL;
+      cur_q     <= '0;
+      oh_q      <= '0;
+      opre_q    <= '0;
+      opdw_q    <= '0;
+      osize_q   <= '0;
+      obeat_q   <= '0;
+      ocst_q    <= '0;
+      ocdata_q  <= '0;
+      ocdata_v_q <= 1'b0;
+      odc_q     <= '0;
+      p_out_q   <= '0;
+      ev_mal_q  <= 1'b0;
+      ev_ur_q   <= 1'b0;
+      ev_msg_q  <= 1'b0;
+    end else begin
+      ev_mal_q <= 1'b0;
+      ev_ur_q  <= 1'b0;
+      ev_msg_q <= 1'b0;
+      case (ost_q)
+        S_SEL: begin
+          if (elig[0]) begin
+            cur_q <= 2'd0;
+            ost_q <= S_HDR;
+          end else if (elig[2]) begin
+            cur_q <= 2'd2;
+            ost_q <= S_HDR;
+          end else if (elig[1]) begin
+            cur_q <= 2'd1;
+            ost_q <= S_HDR;
+          end
+        end
+        S_HDR: begin
+          oh_q    <= dh;
+          opre_q  <= d_pre;
+          opdw_q  <= d_pdw;
+          osize_q <= hsize[cur_q];
+          odc_q   <= data_credits(d_pdw);
+          obeat_q <= '0;
+          ocdata_v_q <= 1'b0;
+          if (d_malformed) begin
+            ev_mal_q <= 1'b1;
+            ost_q <= S_DONE;
+          end else if (d_msg) begin
+            ev_msg_q <= 1'b1;
+            ost_q <= S_DONE;
+          end else if (d_cfg) ost_q <= S_CFG;
+          else if (d_app) ost_q <= S_APP;
+          else begin
+            ev_ur_q <= 1'b1;
+            ost_q <= d_np ? S_ICPL : S_DONE;
+          end
+          ocst_q <= d_ur ? CPL_UR : CPL_SC;
+        end
+        S_APP: begin
+          if (app_ready_i) begin
+            obeat_q <= obeat_q + 7'd1;
+            if (obeat_q + 7'd1 == nbeats) ost_q <= S_DONE;
+          end
+        end
+        S_CFG: begin
+          if (cfg_ack_i) begin
+            ocdata_q <= cfg_rdata_i;
+            ocdata_v_q <= oh_q.kind == K_CFGRD;
+            ost_q <= S_ICPL;
+          end
+        end
+        S_ICPL: if (ic_ready_i) ost_q <= S_DONE;
+        default: begin  // S_DONE
+          if (cur_q == 2'd0) p_out_q <= p_out_q + 8'd1;
+          ost_q <= S_SEL;
+        end
+      endcase
+    end
+  end
+
+  // ring pop and credit release at S_DONE
+  always_comb begin
+    pop = '0;
+    if (ost_q == S_DONE) pop[cur_q] = 1'b1;
+  end
+  assign pop_n = LW'(osize_q);
+
+  function automatic logic [9:0] charge(input logic [1:0] rem, input logic [8:0] need);
+    logic [9:0] s;
+    if (10'(need) <= 10'(rem)) charge = '0;
+    else begin
+      s = 10'(need) - 10'(rem);
+      charge = (s + 10'd3) & ~10'd3;
+    end
+  endfunction
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      for (int c = 0; c < 3; c++) begin
+        alloc_h_q[c] <= ADV_H[c];
+        alloc_d_q[c] <= ADV_D[c];
+      end
+      rcv_h_q <= '0;
+      rcv_d_q <= '0;
+      remh_q  <= '0;
+      remd_q  <= '0;
+    end else begin
+      if (split)
+        for (int c = 0; c < 3; c++) begin
+          rcv_h_q[c] <= rcv_h_q[c] + 8'(rx_h[c]);
+          rcv_d_q[c] <= rcv_d_q[c] + 12'(rx_d[c]);
+        end
+      if (ost_q == S_DONE) begin
+        automatic logic [9:0] ch = charge(remh_q[cur_q], 9'd1);
+        automatic logic [9:0] cd = charge(remd_q[cur_q], odc_q);
+        alloc_h_q[cur_q] <= alloc_h_q[cur_q] + 8'(ch);
+        alloc_d_q[cur_q] <= alloc_d_q[cur_q] + 12'(cd);
+        remh_q[cur_q] <= 2'(10'(remh_q[cur_q]) + ch - 10'd1);
+        remd_q[cur_q] <= 2'(10'(remd_q[cur_q]) + cd - 10'(odc_q));
+      end
+    end
+  end
+
+  // =================================================================== outputs
+  // Register Number of the config request in the NP head (Ext Reg Number + Reg Number)
+  logic [9:0] win_reg;
+  /* verilator lint_off UNUSEDSIGNAL */
+  always_comb begin
+    tlp_cfg_t cf;
+    cf = {bswap(win[1][0]), bswap(win[1][1]), bswap(win[1][2])};
+    win_reg = cf.reg_num;
+  end
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  assign app_valid_o = ost_q == S_APP;
+  assign app_sop_o   = obeat_q == 0;
+  assign app_eop_o   = obeat_q + 7'd1 == nbeats;
+  assign app_hdr_o   = oh_q;
+  always_comb begin  // payload DW of this beat; DW past the end of the payload read as 0
+    for (int k = 0; k < BEAT_DW; k++)
+      app_data_o[32*k+:32] = (11'({obeat_q, 4'd0}) + 11'(k) < opdw_q) ? win[cur_q][k] : 32'd0;
+  end
+
+  assign cfg_valid_o = ost_q == S_CFG;
+  assign cfg_wr_o    = oh_q.kind == K_CFGWR;
+  assign cfg_reg_o   = win_reg;
+  assign cfg_be_o    = oh_q.first_be;
+  assign cfg_wdata_o = win[1][opre_q];   // the 1 DW of a CfgWr0, just after its header + OHC-A3
+  assign cfg_dest_o  = oh_q.addr[19:4];
+
+
+  always_comb begin
+    ic_hdr_o = '0;
+    ic_hdr_o.kind = ocdata_v_q ? K_CPLD : K_CPL;
+    ic_hdr_o.tc = oh_q.tc;
+    ic_hdr_o.attr = oh_q.attr;
+    ic_hdr_o.len = ocdata_v_q ? 10'd1 : 10'd0;
+    ic_hdr_o.tag = oh_q.tag;
+    ic_hdr_o.req_id = oh_q.req_id;
+    ic_hdr_o.cpl_status = ocst_q;
+    ic_hdr_o.byte_count = 13'd4;
+    ic_hdr_o.first_be = 4'hF;
+  end
+  assign ic_valid_o = ost_q == S_ICPL;
+  assign ic_data_o  = ocdata_q;
+
+  assign alloc_h_o = alloc_h_q;
+  assign alloc_d_o = alloc_d_q;
+  assign fi2_o = split && |v;
+  assign ev_malformed_o = ev_mal_q;
+  assign ev_ur_o = ev_ur_q;
+  assign ev_msg_o = ev_msg_q;
+  assign ev_overflow_o = split && ovf;
+  assign ev_prefix_o = split && any_prefix;
+
+  logic unused;
+  assign unused = ^{own_id_i, win_sb, osize_q};  // osize_q: only LW bits are used with small rings
+
+endmodule

@@ -1,0 +1,243 @@
+// Configuration space of the vibe_PCIe6 Endpoint (Function 0), M7 contents.
+//   00h-3Fh  Type 0 Configuration Space Header       PCIe 6.0 §7.5.1
+//   40h      Power Management Capability             §7.5.2
+//   50h      PCI Express Capability                  §7.5.3
+// Generated into rtl/ctrl/cfg/gen/ with PeakRDL-regblock (make gen). Reads of offsets with no
+// register return 0. Values that depend on IP parameters or on link state are hardware inputs
+// (hw = w); p6_cfg drives them. BAR size masking is done in p6_cfg (§7.5.1.2.1).
+
+// Field templates
+field ro_hw  { sw = r;  hw = w; };                       // read-only, value from hardware
+field ro_0   { sw = r;  hw = na; reset = 0; };           // read-only zero
+field rw_f   { sw = rw; hw = r; reset = 0; };            // read-write, used by hardware
+field rw1c_f { sw = rw; hw = na; onwrite = woclr; hwset; reset = 0; };  // status, write 1 to clear
+
+addrmap p6_cfg_regs {
+    name = "p6 Endpoint configuration space";
+    default regwidth = 32;
+    default accesswidth = 32;
+
+    // ------------------------------------------------------------------ Type 0 header
+    reg {
+        name = "Vendor ID / Device ID";
+        ro_hw vendor_id[15:0];
+        ro_hw device_id[31:16];
+    } id @ 0x00;
+
+    reg {
+        name = "Command / Status";
+        ro_0  io_space[0:0];
+        rw_f  mem_space[1:1];                            // Memory Space Enable
+        rw_f  bus_master[2:2];                           // Bus Master Enable
+        ro_0  special_cycle[3:3];
+        ro_0  mwi_enable[4:4];
+        ro_0  vga_snoop[5:5];
+        rw_f  parity_err_resp[6:6];
+        ro_0  idsel_stepping[7:7];
+        rw_f  serr_en[8:8];
+        ro_0  fast_b2b_en[9:9];
+        rw_f  intx_disable[10:10];
+        ro_hw intx_status[19:19];
+        field { sw = r; hw = na; reset = 1; } cap_list[20:20];
+        ro_0  mhz66[21:21];
+        ro_0  fast_b2b[23:23];
+        rw1c_f master_data_parity_err[24:24];
+        ro_0  devsel_timing[26:25];
+        rw1c_f sig_target_abort[27:27];
+        rw1c_f rcv_target_abort[28:28];
+        rw1c_f rcv_master_abort[29:29];
+        rw1c_f sig_system_err[30:30];
+        rw1c_f detected_parity_err[31:31];
+    } cmd_sts @ 0x04;
+
+    reg {
+        name = "Revision ID / Class Code";
+        ro_hw revision_id[7:0];
+        ro_hw class_code[31:8];
+    } class_rev @ 0x08;
+
+    reg {
+        name = "Cache Line Size / Latency Timer / Header Type / BIST";
+        field { sw = rw; hw = na; reset = 0; } cache_line_size[7:0];
+        ro_0  latency_timer[15:8];
+        ro_0  header_type[22:16];                         // 00h: Type 0
+        ro_0  multi_function[23:23];
+        ro_0  bist[31:24];
+    } misc @ 0x0C;
+
+    reg {
+        name = "BAR0: 64-bit prefetchable memory, low DW";
+        ro_0  mem_io[0:0];
+        field { sw = r; hw = na; reset = 2; } mem_type[2:1];   // 10b: 64-bit
+        field { sw = r; hw = na; reset = 1; } prefetchable[3:3];
+        rw_f  base[31:4];                                 // p6_cfg forces the bits below the size to 0
+    } bar0 @ 0x10;
+
+    reg {
+        name = "BAR1: upper DW of BAR0";
+        rw_f  base[31:0];
+    } bar1 @ 0x14;
+
+    reg {
+        name = "BAR2: 32-bit memory";
+        ro_0  mem_io[0:0];
+        ro_0  mem_type[2:1];
+        ro_0  prefetchable[3:3];
+        rw_f  base[31:4];
+    } bar2 @ 0x18;
+
+    reg {
+        name = "Subsystem Vendor ID / Subsystem ID";
+        ro_hw subsys_vendor_id[15:0];
+        ro_hw subsys_id[31:16];
+    } subsys @ 0x2C;
+
+    reg {
+        name = "Capabilities Pointer";
+        field { sw = r; hw = na; reset = 0x40; } ptr[7:0];
+    } cap_ptr @ 0x34;
+
+    reg {
+        name = "Interrupt Line / Interrupt Pin / Min_Gnt / Max_Lat";
+        field { sw = rw; hw = na; reset = 0; } int_line[7:0];
+        ro_0  int_pin[15:8];                              // INTx not used (M9)
+        ro_0  min_gnt[23:16];
+        ro_0  max_lat[31:24];
+    } intr @ 0x3C;
+
+    // ------------------------------------------------------------------ PM Capability (40h)
+    reg {
+        name = "PM Capability header / Power Management Capabilities";
+        field { sw = r; hw = na; reset = 0x01; } cap_id[7:0];
+        field { sw = r; hw = na; reset = 0x50; } next_ptr[15:8];
+        field { sw = r; hw = na; reset = 3; } version[18:16];
+        ro_0  pme_clock[19:19];
+        ro_0  imm_readiness_d0[20:20];
+        ro_0  dsi[21:21];
+        ro_0  aux_current[24:22];
+        ro_0  d1_support[25:25];
+        ro_0  d2_support[26:26];
+        ro_0  pme_support[31:27];
+    } pm_cap @ 0x40;
+
+    reg {
+        name = "Power Management Control/Status";
+        rw_f  power_state[1:0];                           // D0 / D3hot; behaviour in M10
+        field { sw = r; hw = na; reset = 1; } no_soft_reset[3:3];
+        ro_0  pme_en[8:8];
+        ro_0  data_select[12:9];
+        ro_0  data_scale[14:13];
+        ro_0  pme_status[15:15];
+    } pmcsr @ 0x44;
+
+    // ------------------------------------------------------------------ PCI Express Capability (50h)
+    reg {
+        name = "PCI Express Capability List / PCI Express Capabilities";
+        field { sw = r; hw = na; reset = 0x10; } cap_id[7:0];
+        ro_0  next_ptr[15:8];
+        field { sw = r; hw = na; reset = 2; } version[19:16];
+        ro_0  port_type[23:20];                           // 0000b: PCI Express Endpoint
+        ro_0  slot_impl[24:24];
+        ro_0  int_msg_num[29:25];
+        field { sw = r; hw = na; reset = 1; } flit_mode_supported[31:31];
+    } pcie_cap @ 0x50;
+
+    reg {
+        name = "Device Capabilities";
+        ro_hw mps_supported[2:0];
+        ro_0  phantom[4:3];
+        field { sw = r; hw = na; reset = 1; } ext_tag[5:5];
+        ro_0  l0s_latency[8:6];
+        ro_0  l1_latency[11:9];
+        field { sw = r; hw = na; reset = 1; } rber[15:15]; // Role-Based Error Reporting: must be 1
+        ro_0  slot_power_value[25:18];
+        ro_0  slot_power_scale[27:26];
+        ro_0  flr[28:28];
+    } devcap @ 0x54;
+
+    reg {
+        name = "Device Control / Device Status";
+        rw_f  cor_err_en[0:0];
+        rw_f  nonfatal_err_en[1:1];
+        rw_f  fatal_err_en[2:2];
+        rw_f  ur_report_en[3:3];
+        rw_f  relaxed_ordering_en[4:4]   = 1;
+        rw_f  max_payload_size[7:5];
+        rw_f  ext_tag_en[8:8]            = 1;
+        ro_0  phantom_en[9:9];
+        ro_0  aux_power_pm_en[10:10];
+        rw_f  no_snoop_en[11:11]         = 1;
+        rw_f  max_read_req_size[14:12]   = 2;           // 512 bytes
+        ro_0  initiate_flr[15:15];
+        rw1c_f cor_err_det[16:16];
+        rw1c_f nonfatal_err_det[17:17];
+        rw1c_f fatal_err_det[18:18];
+        rw1c_f ur_det[19:19];
+        ro_0  aux_power_det[20:20];
+        ro_hw transactions_pending[21:21];
+        ro_0  emergency_power_reduction[22:22];
+    } devctl @ 0x58;
+
+    reg {
+        name = "Link Capabilities";
+        ro_hw max_link_speed[3:0];
+        ro_hw max_link_width[9:4];
+        ro_0  aspm_support[11:10];
+        ro_0  l0s_exit_latency[14:12];
+        ro_0  l1_exit_latency[17:15];
+        ro_0  clock_pm[18:18];
+        ro_0  surprise_down_err[19:19];
+        ro_0  dll_active_reporting[20:20];
+        ro_0  link_bw_notification[21:21];
+        field { sw = r; hw = na; reset = 1; } aspm_opt_compliance[22:22];
+        ro_0  port_number[31:24];
+    } linkcap @ 0x5C;
+
+    reg {
+        name = "Link Control / Link Status";
+        rw_f  aspm_control[1:0];
+        rw_f  rcb[3:3];
+        rw_f  common_clock[6:6];
+        rw_f  extended_synch[7:7];
+        ro_hw current_link_speed[19:16];
+        ro_hw negotiated_link_width[25:20];
+        ro_0  link_training[27:27];
+        ro_0  slot_clock[28:28];
+        ro_0  dll_link_active[29:29];                      // not capable (Link Capabilities bit 20)
+        ro_0  link_bw_mgmt_status[30:30];
+        ro_0  link_auto_bw_status[31:31];
+    } linkctl @ 0x60;
+
+    reg {
+        name = "Device Capabilities 2";
+        ro_0  cpl_timeout_ranges[3:0];
+        ro_0  cpl_timeout_disable[4:4];
+        field { sw = r; hw = na; reset = 1; } tag10_completer[16:16];
+        field { sw = r; hw = na; reset = 1; } tag10_requester[17:17];
+        field { sw = r; hw = na; reset = 1; } ext_fmt_field[20:20];
+    } devcap2 @ 0x74;
+
+    reg {
+        name = "Device Control 2 / Device Status 2";
+        rw_f  tag10_requester_en[12:12];
+    } devctl2 @ 0x78;
+
+    reg {
+        name = "Link Capabilities 2";
+        ro_hw supported_speeds[7:1];
+        ro_0  crosslink[8:8];
+        ro_0  drs_supported[31:31];                        // DRS comes with messages (M9)
+    } linkcap2 @ 0x7C;
+
+    reg {
+        name = "Link Control 2 / Link Status 2";
+        field { sw = rw; hw = r; reset = 1; } target_link_speed[3:0];
+        rw_f  enter_compliance[4:4];
+        rw_f  hw_autonomous_speed_dis[5:5];
+        rw_f  transmit_margin[9:7];
+        rw_f  enter_mod_compliance[10:10];
+        rw_f  compliance_sos[11:11];
+        rw_f  compliance_preset[15:12];
+        ro_hw flit_mode_status[26:26];                      // Link Status 2 bit 10
+    } linkctl2 @ 0x80;
+};

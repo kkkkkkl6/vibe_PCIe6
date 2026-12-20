@@ -171,8 +171,8 @@ I will also use formal on my own blocks as I build them, to catch bugs early. Ea
 The milestone that builds each block is shown in brackets.
 
 ```
-p6_core_top                    full controller, PIPE on one side, application on the other   (M7)
-├─ p6_tl                       Transaction Layer
+p6_core                        full controller, PIPE on one side, application on the other   (M7)
+├─ p6_tl                       Transaction Layer (M7 files: p6_tl_tx, p6_tl_fc_tx, p6_tl_rx, p6_tl_ring; tl_arch.md)
 │  ├─ tl_tx_arb                choose next TLP (Posted / Non-Posted / Completion), ordering rules   (M7)
 │  ├─ tl_tx_fc                 credit check before sending; shared credits                     (M7)
 │  ├─ tl_hdr_enc / tl_hdr_dec  Flit Mode TLP header + OHC encode/decode (generated fields)    (M7)
@@ -390,13 +390,13 @@ Each milestone ends with a pass/fail "done when" test. Status: ⬜ not started, 
 | M4 | VIP base: PIPE agent, PHY partner model (LTSSM), link channel model | VIP trains against **itself** (VIP ↔ VIP) to L0 at 2.5 GT/s, x1 to x16, with skew/reversal/polarity | ✅ |
 | M5 | RTL LTSSM (Detect, Polling, Configuration, L0) + Ordered Sets + lane handling at 2.5 GT/s | DUT trains with the VIP to L0 in Flit Mode, x1/x4/x16, with lane reversal, polarity and skew; FSM coverage of these states 100% | ✅ |
 | M6 | Flit layer + DLL: flit build/check, DLP, replay with Standard Nak, DL state machine, Feature Exchange, FC init | **DL_Up** reached; idle flits flow; injected CRC/FEC errors are recovered by replay; credit init values match | ✅ |
-| M7 | TL + basic config space: TLP packing into flits (NOP rules), headers, credits, UpdateFC, MemRd/MemWr/Cpl, Cfg Type 0, receive checks, ordering | **First light:** the VIP Root Complex enumerates the Endpoint (reads IDs, walks capabilities, sizes and assigns BARs) and runs 1,000 random reads/writes with a clean scoreboard | ⬜ |
+| M7 | TL + basic config space: TLP packing into flits (NOP rules), headers, credits, UpdateFC, MemRd/MemWr/Cpl, Cfg Type 0, receive checks, ordering | **First light:** the VIP Root Complex enumerates the Endpoint (reads IDs, walks capabilities, sizes and assigns BARs) and runs 1,000 random reads/writes with a clean scoreboard | ✅ |
 | M8 | 64 GT/s: Recovery and Hot Reset (RTL and VIP), speed change, equalization handshake, 1b/1b, precoding control, Selective Nak; 1b/1b TS1/TS2 and TS0 field tables (Tables 4-28, 4-29) | Link trains 2.5 → 64 GT/s; random traffic stays correct with errors at FBER up to 1e-4; Selective Nak paths covered | ⬜ |
 | M9 | Errors, AER, messages, MSI/MSI-X/INTx, Completion Timeout, 6.0 capabilities | Error-injection matrix: every error type sets the right AER bits and sends the right message; interrupts reach the VIP | ⬜ |
 | M10 | Power: L1, L0p, D3hot, PME | L1 and L0p entry/exit while traffic runs, with no lost or duplicated TLPs | ⬜ |
 | M11 | **v1.0 sign-off** | Coverage goals met (§7.8); all P0–P2 requirements mapped; Yosys synthesis clean; OpenSTA timing estimate on ASAP7 reported; user guide + integration guide written | ⬜ |
 | M12+ | Tier 2: 8/16/32 GT/s, Non-Flit Mode, Root Port, back-to-back RTL tests, FPGA demo | Defined when we get there | ⬜ |
-| VIP | Grows with each milestone: PIPE agent (M4), flit/DLL checkers (M6), TL agent + scoreboard + register model (M7), error and PM sequences (M9, M10) | Each checker has a test that injects the violation and sees it caught | 🚧 |
+| VIP | Grows with each milestone: PIPE agent (M4), flit/DLL checkers (M6), TL + Root Complex agent + scoreboard + Endpoint model (M7), error and PM sequences (M9, M10) | Each checker has a test that injects the violation and sees it caught | 🚧 |
 
 **Order explained:** this is the same order used to bring up real hardware. First get the link trained (M5), then make it reliable (M6), then send packets (M7), then go fast (M8). Each step can be tested on its own before the next one starts. The VIP is built one step ahead of the RTL (M4 before M5), so each RTL block has something to talk to.
 

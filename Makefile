@@ -35,7 +35,11 @@ UNITS := \
   p6_fec_enc:rtl/ctrl/flit/flit.f \
   p6_fec_dec:rtl/ctrl/flit/flit.f \
   p6_mac:rtl/ctrl/mac/p6_mac.f \
-  p6_link:rtl/ctrl/top/p6_link.f
+  p6_link:rtl/ctrl/top/p6_link.f \
+  p6_cfg:rtl/ctrl/cfg/cfg.f \
+  p6_tl_tx:rtl/ctrl/tl/tl.f \
+  p6_tl_rx:rtl/ctrl/tl/tl.f \
+  p6_core:rtl/ctrl/top/p6_core.f
 
 # Testbench-only modules: linted, not synthesized.
 TB_UNITS := \
@@ -50,8 +54,11 @@ FORMAL_JOBS := \
   dv/formal/p6_fifo_sync.sby \
   dv/formal/p6_fifo_async.sby
 
-# All SystemVerilog files checked by Verible.
-SV_FILES = $(shell find rtl simmodel dv -name '*.sv' -o -name '*.svh' 2>/dev/null)
+# All SystemVerilog files checked by Verible (generated register blocks excepted).
+SV_FILES = $(shell find rtl simmodel dv \( -name '*.sv' -o -name '*.svh' \) -not -path '*/cfg/gen/*' 2>/dev/null)
+
+# Configuration space registers: SystemRDL -> PeakRDL-regblock
+RDL_GEN = peakrdl regblock $(ROOT)/defs/regs/p6_cfg.rdl --cpuif passthrough --default-reset arst_n --addr-width 12 --hwif-report
 
 unit_top  = $(word 1,$(subst :, ,$(1)))
 unit_list = $(word 2,$(subst :, ,$(1)))
@@ -66,9 +73,15 @@ setup:
 
 gen:
 	$(PY) $(ROOT)/scripts/gen_fields.py
+	$(RDL_GEN) -o $(ROOT)/rtl/ctrl/cfg/gen
 
 gen-check:
 	$(PY) $(ROOT)/scripts/gen_fields.py --check
+	@rm -rf $(BUILD)/gen_check && mkdir -p $(BUILD)/gen_check
+	@$(RDL_GEN) -o $(BUILD)/gen_check
+	@diff -r $(BUILD)/gen_check $(ROOT)/rtl/ctrl/cfg/gen > /dev/null || \
+	  { echo "rtl/ctrl/cfg/gen is out of date: run make gen"; exit 1; }
+	@echo "[gen-check] register block up to date"
 
 reqs:
 	$(PY) $(ROOT)/scripts/extract_reqs.py
@@ -83,7 +96,7 @@ lint-verilator:
 	@for u in $(UNITS) $(TB_UNITS); do \
 	  top=$${u%%:*}; fl=$${u#*:}; \
 	  echo "[lint] verilator $$top"; \
-	  verilator --lint-only -Wall --top-module $$top -f $$fl; \
+	  verilator --lint-only -Wall $(ROOT)/rtl/lint_waivers.vlt --top-module $$top -f $$fl; \
 	done
 
 lint-verible:

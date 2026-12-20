@@ -42,6 +42,7 @@ module p6_flit_link
     input  logic              dl_active_i,     // TLPs may be sent
     output logic              rx_dllp_valid_o,
     output logic [31:0]       rx_dllp_o,
+    output logic              rx_ofc_valid_o,  // rx_dllp_o holds an Optimized_Update_FC
     output logic              rx_fi2_o,        // Optimized_Update_FC or Payload Flit received
     // status
     output logic [1:0]        phase_o,         // 0 IDLE Flit, 1 Sequence Number, 2 Normal Flit Exchange
@@ -179,7 +180,7 @@ module p6_flit_link
   logic [9:0] NEXT_EXP_d, IMPLICIT_d;
   logic NAK_SCHED_d, NWA_d, NIE_d;
   // outputs of this clock
-  logic deliver, dllp_v, fi2, push, build, b_payload, ev_replay, ev_timeout, ev_perr, ev_roll;
+  logic deliver, dllp_v, ofc_v, fi2, push, build, b_payload, ev_replay, ev_timeout, ev_perr, ev_roll;
   logic [1:0] b_cmd;
   logic [9:0] b_seq;
   logic [AW-1:0] b_idx;
@@ -225,6 +226,7 @@ module p6_flit_link
     NIE_d = NIE_q;
     deliver = 1'b0;
     dllp_v = 1'b0;
+    ofc_v = 1'b0;
     fi2 = 1'b0;
     push = 1'b0;
     build = 1'b0;
@@ -314,7 +316,10 @@ module p6_flit_link
       // --- DLLP and FI2
       if (valid && !idle) begin
         if (!r_dlp_q.dllp_payload_type) dllp_v = 1'b1;
-        else if (!r_dlp_q.dllp_payload[31]) fi2 = 1'b1;  // Optimized_Update_FC
+        else if (!r_dlp_q.dllp_payload[31]) begin  // Optimized_Update_FC
+          fi2 = 1'b1;
+          ofc_v = 1'b1;
+        end
         if (payload) fi2 = 1'b1;
       end
       // --- Ack, Nak, and Discard Rules (§4.2.3.4.2.1.5), Standard Nak only
@@ -492,6 +497,7 @@ module p6_flit_link
       NIE_d = 1'b0;
       deliver = 1'b0;
       dllp_v = 1'b0;
+      ofc_v = 1'b0;
       fi2 = 1'b0;
       push = 1'b0;
       build = 1'b0;
@@ -579,6 +585,7 @@ module p6_flit_link
       rx_tlp_valid_o  <= 1'b0;
       rx_tlp_o        <= '0;
       rx_dllp_valid_o <= 1'b0;
+      rx_ofc_valid_o  <= 1'b0;
       rx_dllp_o       <= '0;
       rx_fi2_o        <= 1'b0;
     end else begin
@@ -627,9 +634,10 @@ module p6_flit_link
       else if (bld_q) tx_flit_o <= bld_idle_q ? {idle_tail_i, 1936'b0} : {ecc_tx, crc_tx, body};
       rx_tlp_valid_o  <= deliver;
       rx_dllp_valid_o <= dllp_v;
+      rx_ofc_valid_o  <= ofc_v;
       rx_fi2_o        <= fi2;
       if (deliver) rx_tlp_o <= r_tlp_q;
-      if (dllp_v) rx_dllp_o <= r_dlp_q.dllp_payload;
+      if (dllp_v || ofc_v) rx_dllp_o <= r_dlp_q.dllp_payload;
     end
   end
 

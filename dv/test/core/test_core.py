@@ -1,0 +1,212 @@
+"""M7 first light: the Endpoint core (p6_core) against the VIP Root Complex over PIPE.
+
+    VIP Root Complex + TL + FlitLink + link partner ── link channel ── PIPE PHY agent ──PIPE── p6_core ── app agent
+
+Cases:
+  enum_rw    enumeration (IDs, capability walk, BAR sizing and assignment, MSE/BME), then random reads
+             and writes to both BARs, checked against the Root Complex's shadow memory
+  errors     UR completions (read outside the BARs, Cfg to Function 1, MSE Clear), a malformed TLP
+             (MWr longer than Max_Payload_Size) dropped and flagged, and traffic still fine after
+  backpressure  the application is slow and often refuses Non-Posted requests; small VIP credits
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+
+import cocotb
+import pytest
+import pyuvm
+from cocotb.clock import Clock
+from cocotb.triggers import ClockCycles, RisingEdge
+from pyuvm import ConfigDB, uvm_env, uvm_test
+
+from dv.common.runner import run_cocotb
+from dv.test.core.app_agent import AppMemory
+from dv.vip.link.channel import ChannelConfig, LinkChannel
+from dv.vip.link.config import LinkConfig, Role
+from dv.vip.link.flitlink import DL_ACTIVE, FlitLink, FlitLinkConfig
+from dv.vip.pipe.agents import LinkPartnerComp, PipePhyAgent
+from dv.vip.pipe.pipe_if import PipeIf
+from dv.vip.tl.completer import Memory
+from dv.vip.tl.rc import Request, RcConfig, RootComplex
+from dv.vip.tl.tl import TlConfig, TransactionLayer
+from refmodel import tlp as tlpmod
+
+PCLK_NS = 16
+VENDOR_ID, DEVICE_ID = 0x1234, 0x0006
+BAR_BITS = {0: 20, 2: 12}
+
+
+class CoreEnv(uvm_env):
+    def build_phase(self):
+        c = ConfigDB().get(self, "", "test_cfg")
+        rng = random.Random(c["seed"])
+        self.channel = LinkChannel(ChannelConfig.random(c["lanes"], c["lanes"], rng, reversal=True,
+                                                        polarity=True, max_skew_ui=50))
+        self.pif = PipeIf(cocotb.top, c["lanes"])
+        ConfigDB().set(self, "*", "pipe_if", self.pif)
+        ConfigDB().set(self, "*", "channel", self.channel)
+        ConfigDB().set(self, "vip", "link_cfg", LinkConfig(Role.DOWNSTREAM, c["lanes"], name="vip"))
+        self.phy_agent = PipePhyAgent("phy_agent", self)
+        self.vip = LinkPartnerComp("vip", self)
+
+
+@pyuvm.test()
+class CoreTest(uvm_test):
+    def build_phase(self):
+        self.cfg = json.loads(os.environ["CORE_TEST_CFG"])
+        ConfigDB().set(None, "*", "test_cfg", self.cfg)
+        self.env = CoreEnv("env", self)
+        self.rng = random.Random(self.cfg["seed"] + 1)
+
+    def connect_phase(self):
+        c = self.cfg
+        adv = c.get("rc_adv") or {"P": [32, 256], "NP": [32, 4], "CPL": [0, 0]}   # Root Port: infinite Cpl
+        adv = {k: tuple(v) for k, v in adv.items()}
+        self.fl = FlitLink(FlitLinkConfig(shared_fc=adv), name="vip")
+        self.env.vip.partner.flit_link = self.fl
+        self.tl = TransactionLayer(self.fl, TlConfig(adv=adv, idle_prob=c.get("idle_prob", 0.2),
+                                                     seed=c["seed"]), "rc")
+        self.rc = RootComplex(self.tl, RcConfig(timeout=200_000))
+        self.rc.ep_init = lambda i: Memory()
+        self.app = AppMemory(cocotb.top, random.Random(c["seed"] + 2), BAR_BITS,
+                             ready_prob=c.get("ready_prob", 1.0), np_ok_prob=c.get("np_ok_prob", 1.0))
+        self.ev = dict(malformed=0, ur=0, msg=0, rx_overflow=0, prefix=0, fc_err=0, protocol_err=0, rollover=0,
+                       replay=0, rx_invalid=0)
+
+    async def _ticker(self):
+        dut = cocotb.top
+        while True:
+            await ClockCycles(dut.pclk, 4)
+            self.rc.tick()
+
+    async def _watch(self):
+        dut = cocotb.top
+        while True:
+            await RisingEdge(dut.pclk)
+            for k in self.ev:
+                self.ev[k] += int(getattr(dut, "ev_" + k).value)
+
+    async def _run_seq(self, gen, limit: int) -> None:
+        dut = cocotb.top
+        self.rc.start(gen)
+        for _ in range(limit // 100):
+            await ClockCycles(dut.pclk, 100)
+            if not self.rc.busy:
+                return
+        dut = cocotb.top
+        raise AssertionError(f"sequence did not finish in time: outstanding {list(self.rc.outstanding)} "
+                             f"tl {self.tl.stats} q {[len(q) for q in self.tl.q.values()]} app {self.app.stats} "
+                             f"ev {self.ev} dut tx count {int(dut.tx_tlp_count.value)}")
+
+    async def run_phase(self):
+        self.raise_objection()
+        dut = cocotb.top
+        c = self.cfg
+        cocotb.start_soon(Clock(dut.pclk, PCLK_NS, unit="ns").start())
+        dut.rst_n.value = 0
+        await ClockCycles(dut.pclk, 5)
+        dut.rst_n.value = 1
+        cocotb.start_soon(self._watch())
+        cocotb.start_soon(self._ticker())
+        cocotb.start_soon(self.app.rx())
+        cocotb.start_soon(self.app.tx())
+        for _ in range(2000):
+            await ClockCycles(dut.pclk, 100)
+            if self.fl.dl == DL_ACTIVE and int(dut.dl_state.value) == 4:
+                break
+        assert self.fl.dl == DL_ACTIVE and int(dut.dl_state.value) == 4, "no DL_Active"
+        await self._run_seq(self.rc.enumerate_ep(), 400_000)
+        self.res = {}
+        if c["case"] == "errors":
+            await self._run_seq(self._errors(), 400_000)
+        await self._run_seq(self.rc.random_rw(c["n"], self.rng, max_reads=c.get("max_reads", 16),
+                                              results=self.res), c.get("cycles", 3_000_000))
+        await ClockCycles(dut.pclk, 500)
+        self.logger.info("enum %s", {k: v for k, v in self.rc.enum.items() if k != "bars"})
+        self.logger.info("bars %s", self.rc.enum.get("bars"))
+        self.logger.info("results %s rc %s tl %s app %s ev %s", self.res, self.rc.stats, self.tl.stats,
+                         self.app.stats, self.ev)
+        self.drop_objection()
+
+    def _errors(self):
+        rc = self.rc
+        bar2 = rc.enum["bars"][1]
+        self.err = {}
+        r = yield Request("mrd", bar2["base"] + bar2["size"], 1)            # just past BAR2
+        self.err["mrd_outside"] = r.status
+        r = yield rc.cfg_rd(0x00, fn=1)                                     # Function 1: not there
+        self.err["cfg_fn1"] = r.status
+        cmd = (yield rc.cfg_rd(0x04)).dw & 0xFFFF
+        yield rc.cfg_wr(0x04, cmd & ~0x2, be=0x3)                          # Memory Space Enable off
+        r = yield Request("mrd", bar2["base"], 1)
+        self.err["mrd_mse_off"] = r.status
+        yield rc.cfg_wr(0x04, cmd, be=0x3)
+        # malformed: a MWr with more payload than Max_Payload_Size (512 B): dropped, no completion
+        mps = rc.enum["mps"]
+        rc.tl.send(tlpmod.mem_write(bar2["base"], bytes(mps + 64)))
+        # a posted write outside the BARs: UR, dropped silently (no completion)
+        rc.tl.send(tlpmod.mem_write(bar2["base"] + bar2["size"], bytes(8)))
+        # the link still works: a read after them must complete
+        r = yield Request("mrd", bar2["base"], 2, last_be=0xF)
+        self.err["mrd_after"] = r.status
+
+    def check_phase(self):
+        dut = cocotb.top
+        c = self.cfg
+        mon = self.env.phy_agent.monitor.mon
+        assert not mon.errors, mon.errors[:5]
+        errs = self.rc.errors + self.tl.errors + self.fl.errors + self.app.errors
+        assert not errs, errs[:10]
+        e = self.rc.enum
+        assert e.get("done"), e
+        assert e["vid"] == VENDOR_ID and e["did"] == DEVICE_ID and e["class"] == 0xFF0000 and e["rev"] == 1
+        assert e["hdr_type"] == 0 and not e["multi_fn"]
+        assert e["cap_order"] == [0x01, 0x10], e["cap_order"]
+        assert e["ext_caps"] == {}
+        assert e["pcie_ver"] == 2 and e["port_type"] == 0 and e["flit_mode_supported"]
+        assert e["devcap"] & 0x7 == 2 and e["devcap"] >> 15 & 1, hex(e["devcap"])      # MPS 512, RBER
+        assert (e["linksts"] >> 4) & 0x3F == c["lanes"] and e["linksts"] & 0xF == 1, hex(e["linksts"])
+        assert e["linksts2"] >> 10 & 1, "Flit Mode Status"
+        assert [(b["index"], b["size"], b["is64"], b["pref"]) for b in e["bars"]] == \
+            [(0, 1 << 20, True, True), (2, 1 << 12, False, False)], e["bars"]
+        assert int(dut.cfg_own_id.value) == 0x0100 and int(dut.cfg_mse.value) and int(dut.cfg_bme.value)
+        assert int(dut.cfg_mps.value) == 2 and int(dut.cfg_mrrs.value) == 2
+        r = self.res
+        assert r["reads"] + r["writes"] == c["n"] and r["reads"] > c["n"] // 4 and r["writes"] > c["n"] // 4, r
+        assert self.app.stats["mrd"] >= r["reads"] and self.app.stats["mwr"] >= r["writes"], self.app.stats
+        ev = self.ev
+        assert ev["rx_overflow"] == 0 and ev["fc_err"] == 0 and ev["protocol_err"] == 0 and ev["rollover"] == 0, ev
+        assert self.tl.stats["rx_overflow"] == 0
+        if c["case"] == "errors":
+            assert self.err == dict(mrd_outside=1, cfg_fn1=1, mrd_mse_off=1, mrd_after=0), self.err
+            assert ev["ur"] == 4 and ev["malformed"] == 1, ev
+        else:
+            assert ev["ur"] == 0 and ev["malformed"] == 0, ev
+        if c["case"] == "backpressure":
+            assert self.tl.stats["credit_stalls"] > 0, self.tl.stats
+
+
+# ---------------------------------------------------------------------------- pytest
+CASES = {
+    "x4_enum_rw": dict(lanes=4, case="enum_rw", n=1000),
+    "x1_enum_rw": dict(lanes=1, case="enum_rw", n=300),
+    "x16_enum_rw": dict(lanes=16, case="enum_rw", n=1000),
+    "x4_errors": dict(lanes=4, case="errors", n=200),
+    "x4_backpressure": dict(lanes=4, case="backpressure", n=400, ready_prob=0.4, np_ok_prob=0.5,
+                            idle_prob=0.5, rc_adv={"P": [8, 40], "NP": [4, 4], "CPL": [8, 40]},
+                            dut_fc=dict(P_HDR=8, P_DATA=40, NP_HDR=4, NP_DATA=4, CPL_HDR=8, CPL_DATA=40)),
+}
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_core(name):
+    c = dict(CASES[name], seed=int(os.environ.get("SEED", "7")) * 1000 + len(name))
+    params = {"NUM_LANES": c["lanes"], "FAST_SIM": 1, **c.get("dut_fc", {})}
+    build = f"p6_core_x{c['lanes']}" + ("_smallfc" if "dut_fc" in c else "")
+    run_cocotb(filelist="rtl/ctrl/top/p6_core.f", toplevel="p6_core", test_module="dv.test.core.test_core",
+               parameters=params, build_name=build, testcase="CoreTest",
+               extra_env={"CORE_TEST_CFG": json.dumps(c)})

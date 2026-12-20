@@ -1,0 +1,283 @@
+"""p6_tl_tx on its own: random application TLPs (MRd / MWr 32- and 64-bit, Cpl / CplD) and core
+completions go in; the TLP areas of the flits that come out are checked with the Python model:
+
+  bytes      each TLP is exactly what refmodel.tlp builds for the same header (Header Base + OHC)
+  packing    NOP rule (once a NOP is sent, NOPs to the next 4-DW boundary) and at most 8 TLPs per
+             flit half (§4.2.3.4.1)
+  ordering   per queue in order; a Non-Posted request or a completion never passes an older Posted
+             request (§2.4.1)
+  credits    a receiver model (refmodel.fc.SharedRx) never sees more than it advertised; it frees
+             space at random and sends UpdateFC back (scale 01b); infinite credits work too
+"""
+
+from __future__ import annotations
+
+import os
+import random
+from collections import deque
+
+import cocotb
+import pytest
+from cocotb.clock import Clock
+from cocotb.triggers import ClockCycles, ReadOnly, RisingEdge
+
+from dv.common.runner import run_cocotb
+from dv.test.core.app_agent import BEAT_DW, K_CPL, K_CPLD, K_MRD, K_MWR, hdr_pack
+from dv.vip.tl.tl import fc_class, tlp_credits
+from refmodel import fields
+from refmodel import flit as flitmodel
+from refmodel import tlp as tlpmod
+from refmodel.fc import SharedRx
+from refmodel.tlp import size_dw
+
+OWN = 0x0100
+
+
+class _Ports:
+    def __init__(self, dut) -> None:
+        self._dut = dut
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        for n in (name + "_i", name + "_o", name):
+            try:
+                return getattr(self._dut, n)
+            except AttributeError:
+                continue
+        raise AttributeError(name)
+
+
+def _app_tlp(rng: random.Random, i: int) -> tuple[dict, bytes, bytes]:
+    """(header fields for the app interface, payload, expected TLP bytes)."""
+    k = rng.choice(["mrd", "mwr", "mwr", "cpld", "cpl"])
+    tag = i & 0x3FFF
+    if k in ("mrd", "mwr"):
+        addr = rng.choice([rng.randrange(0, 1 << 32, 4), rng.randrange(1 << 32, 1 << 40, 4)])
+        n = rng.choice([1, 2, 4, rng.randint(1, 128)])
+        fbe, lbe = 0xF, (0 if n == 1 else 0xF)
+        if rng.random() < 0.3:
+            fbe = rng.randint(1, 15)
+            lbe = 0 if n == 1 else rng.randint(1, 15)
+        tc, attr = rng.randrange(8), rng.randrange(8)
+        if k == "mrd":
+            h = dict(kind=K_MRD, tc=tc, attr=attr, len=n & 0x3FF, addr=addr, first_be=fbe, last_be=lbe, tag=tag)
+            return h, b"", tlpmod.mem_read(addr, n, OWN, tag, tc, attr, fbe, lbe).to_bytes()
+        data = rng.randbytes(4 * n)
+        h = dict(kind=K_MWR, tc=tc, attr=attr, len=n & 0x3FF, addr=addr, first_be=fbe, last_be=lbe, tag=tag)
+        return h, data, tlpmod.mem_write(addr, data, OWN, tag, tc, attr, fbe, lbe).to_bytes()
+    n = rng.randint(1, 128) if k == "cpld" else 0
+    data = rng.randbytes(4 * n)
+    st = 0 if n else rng.choice([0, 1, 4])
+    la, bc, rid = rng.randrange(128), rng.randint(1, 4096), rng.randrange(1 << 16)
+    tc, attr = rng.randrange(8), rng.randrange(8)
+    h = dict(kind=K_CPLD if n else K_CPL, tc=tc, attr=attr, len=n, tag=tag, req_id=rid, byte_count=bc,
+             lower_addr=la, cpl_status=st)
+    return h, data, tlpmod.completion(OWN, rid, tag, bc, la, data, st, tc, attr).to_bytes()
+
+
+def _check_packing(area: bytes, rem: int, errs: list) -> int:
+    """NOP rule and 8 TLPs per half over one TLP area; `rem` = DW of a TLP still to come from the
+    previous flit. Returns the new `rem`."""
+    dws = [area[4 * k:4 * k + 4] for k in range(59)]
+    counts = [0, 0]
+    k = 0
+    if rem:
+        counts[0] += 1                 # the TLP continuing from the previous flit
+    while k < 59:
+        if rem:
+            take = min(rem, 59 - k)
+            if k < 32 < k + take:
+                counts[1] += 1         # ... and it runs on into the second half
+            k += take
+            rem -= take
+            continue
+        if dws[k] == bytes(4):
+            # a NOP: NOPs to the next 4-DW boundary (or the end)
+            end = min((k // 4 + 1) * 4, 59)
+            if any(dws[j] != bytes(4) for j in range(k, end)):
+                errs.append(f"NOP rule broken at DW {k}")
+            k = end
+            continue
+        counts[0 if k < 32 else 1] += 1
+        rem = size_dw(dws[k])
+    if counts[0] > 8 or counts[1] > 8:
+        errs.append(f"more than 8 TLPs in a flit half: {counts}")
+    return rem
+
+
+@cocotb.test()
+async def tl_tx_random(dut):
+    d = _Ports(dut)
+    seed = int(os.environ.get("TX_SEED", "5"))
+    rng = random.Random(seed)
+    n_app = int(os.environ.get("N_TLPS", "800"))
+    infinite_cpl = rng.random() < 0.5
+    adv = {"P": (rng.choice([4, 8, 32]), rng.choice([32, 64, 128])), "NP": (rng.choice([4, 8]), 4),
+           "CPL": (0, 0) if infinite_cpl else (8, 64)}
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    dut.rst_n.value = 0
+    for s in ("app_valid", "app_sop", "app_eop", "app_hdr", "app_data", "ic_valid", "ic_hdr", "ic_data", "fc_init",
+              "fc_init_val", "fc_upd_valid", "fc_upd", "fc_opt_valid", "fc_opt", "tx_tlp_ready", "bme"):
+        getattr(d, s).value = 0
+    d.dl_up.value = 1
+    d.own_id.value = OWN
+    d.bme.value = 1
+    await ClockCycles(dut.clk, 3)
+    dut.rst_n.value = 1
+    # InitFC (shared, scale 01b): P, NP, Cpl
+    iv = 0
+    for c, k in enumerate(("P", "NP", "CPL")):
+        h, dd = adv[k]
+        b = fields.pack("dllp_fc", fc_kind=0xC + c, shared=1, vc=0, hdr_scale=1, hdr_fc=h, data_scale=1, data_fc=dd)
+        iv |= b << (32 * c)
+    d.fc_init_val.value = iv
+    d.fc_init.value = 1
+
+    app = [_app_tlp(rng, i) for i in range(n_app)]
+    ics = []
+    for i in range(n_app // 4):
+        st = rng.choice([0, 0, 1])
+        data = rng.getrandbits(32) if st == 0 and rng.random() < 0.5 else None
+        rid, tag = rng.randrange(1 << 16), rng.randrange(1 << 14)
+        h = dict(kind=K_CPLD if data is not None else K_CPL, len=1 if data is not None else 0, tag=tag, req_id=rid,
+                 byte_count=4, cpl_status=st)
+        exp = tlpmod.completion(OWN, rid, tag, 4, 0, (data or 0).to_bytes(4, "little") if data is not None else b"",
+                                status=st).to_bytes()
+        ics.append((h, data or 0, exp))
+    rx = {}
+    for k in ("P", "NP", "CPL"):
+        rx[(k, "H")], rx[(k, "D")] = SharedRx(8), SharedRx(12)
+        rx[(k, "H")].init(adv[k][0])
+        rx[(k, "D")].init(adv[k][1])
+    errs: list[str] = []
+    got: list[bytes] = []
+    buffered: deque = deque()          # received TLPs not yet freed (receiver buffer)
+    sent_order: list[tuple[str, int]] = []
+    done = {"app": False, "ic": False}
+
+    async def drive_app():
+        for i, (h, data, _) in enumerate(app):
+            nb = max(1, -(-len(data) // (4 * BEAT_DW)))
+            for b in range(nb):
+                d.app_hdr.value = hdr_pack(**h)
+                d.app_data.value = int.from_bytes(data[64 * b:64 * (b + 1)].ljust(64, b"\0"), "little")
+                d.app_sop.value = int(b == 0)
+                d.app_eop.value = int(b == nb - 1)
+                d.app_valid.value = 1
+                while True:
+                    await ReadOnly()
+                    ok = int(d.app_ready.value)
+                    await RisingEdge(dut.clk)
+                    if ok:
+                        break
+                d.app_valid.value = 0
+                if rng.random() < 0.3:
+                    await ClockCycles(dut.clk, rng.randint(1, 5))
+        done["app"] = True
+
+    async def drive_ic():
+        for h, data, _ in ics:
+            await ClockCycles(dut.clk, rng.randint(0, 20))
+            d.ic_hdr.value = hdr_pack(**h)
+            d.ic_data.value = data
+            d.ic_valid.value = 1
+            while True:
+                await ReadOnly()
+                ok = int(d.ic_ready.value)
+                await RisingEdge(dut.clk)
+                if ok:
+                    break
+            d.ic_valid.value = 0
+        done["ic"] = True
+
+    async def take_flits():
+        ext = flitmodel.TlpExtractor()
+        rem = 0
+        upd_rr = 0
+        while True:
+            d.tx_tlp_ready.value = 0
+            d.fc_upd_valid.value = 0
+            # the receiver frees some buffered TLPs and sends an UpdateFC now and then
+            if buffered and rng.random() < 0.3:
+                t = buffered.popleft()
+                k = fc_class(t)
+                h, dd = tlp_credits(t)
+                if adv[k][0]:
+                    rx[(k, "H")].free(h)
+                if adv[k][1]:
+                    rx[(k, "D")].free(dd)
+            if rng.random() < 0.3:
+                c = upd_rr % 3
+                upd_rr += 1
+                k = ("P", "NP", "CPL")[c]
+                if adv[k][0]:
+                    v = fields.pack("dllp_fc", fc_kind=0x8 + c, shared=1, vc=0, hdr_scale=1,
+                                    hdr_fc=rx[(k, "H")].allocated, data_scale=1, data_fc=rx[(k, "D")].allocated)
+                    d.fc_upd.value = v
+                    d.fc_upd_valid.value = 1
+            await ReadOnly()
+            take = int(d.tx_tlp_valid.value) and rng.random() < 0.5
+            area = int(d.tx_tlp.value).to_bytes(236, "little") if take else None
+            await RisingEdge(dut.clk)
+            if take:
+                d.tx_tlp_ready.value = 1
+                rem = _check_packing(area, rem, errs)
+                for t in ext.feed(area):
+                    got.append(t)
+                    k = fc_class(t)
+                    h, dd = tlp_credits(t)
+                    okh = rx[(k, "H")].receive(h) if adv[k][0] else True
+                    okd = rx[(k, "D")].receive(dd) if adv[k][1] else True
+                    if not (okh and okd):
+                        errs.append(f"credit overflow on {k} at TLP {len(got)}")
+                    buffered.append(t)
+                await RisingEdge(dut.clk)
+
+    cocotb.start_soon(take_flits())
+    cocotb.start_soon(drive_ic())
+    await drive_app()
+    for _ in range(400):
+        await ClockCycles(dut.clk, 100)
+        if done["ic"] and len(got) == len(app) + len(ics):
+            break
+    assert not errs, errs[:5]
+    assert len(got) == len(app) + len(ics), (len(got), len(app) + len(ics))
+    # every application TLP, byte for byte, in order within its class; core completions likewise
+    exp_by = {"P": deque(), "NP": deque(), "CPL": deque()}
+    for _, _, e in app:
+        exp_by[fc_class(e)].append(e)
+    exp_ic = deque(e for _, _, e in ics)
+    app_cpl = exp_by["CPL"]
+    p_seen = 0
+    p_total_before = {}
+    # posted TLPs queued before each NP / Cpl application TLP
+    cnt = 0
+    for i, (_, _, e) in enumerate(app):
+        if fc_class(e) == "P":
+            cnt += 1
+        else:
+            p_total_before[e] = cnt
+    for t in got:
+        k = fc_class(t)
+        if k == "P":
+            assert t == exp_by["P"].popleft(), "Posted TLP differs or out of order"
+            p_seen += 1
+        elif k == "NP":
+            e = exp_by["NP"].popleft()
+            assert t == e, "Non-Posted TLP differs or out of order"
+            assert p_seen >= p_total_before[e], "a Non-Posted request passed an older Posted request"
+        else:
+            if app_cpl and t == app_cpl[0]:
+                app_cpl.popleft()
+                assert p_seen >= p_total_before[t], "a completion passed an older Posted request"
+            else:
+                assert exp_ic and t == exp_ic.popleft(), "completion differs or out of order"
+    dut._log.info("adv %s, %d TLPs checked", adv, len(got))
+
+
+@pytest.mark.parametrize("k", [1, 2, 3])
+def test_tl_tx(k):
+    seed = int(os.environ.get("SEED", "0")) * 10 + k
+    run_cocotb(filelist="rtl/ctrl/tl/tl.f", toplevel="p6_tl_tx", test_module="dv.test.tl.test_tl_tx",
+               build_name="p6_tl_tx", extra_env={"TX_SEED": str(seed)})

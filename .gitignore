@@ -32,3 +32,6 @@ tools/
 *.swp
 .DS_Store
 Thumbs.db
+
+# Local instructions for Claude Code sessions (not shared)
+CLAUDE.md

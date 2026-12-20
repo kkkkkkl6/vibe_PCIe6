@@ -9,7 +9,8 @@ An open-source PCIe 6.0 controller IP (Transaction Layer, Data Link Layer, logic
 - RTL conventions: [docs/design/rtl_conventions.md](docs/design/rtl_conventions.md)
 - Logical PHY (MAC) at 2.5 GT/s: LTSSM, lanes, PIPE: [docs/design/mac_arch.md](docs/design/mac_arch.md)
 - Flit layer (retry) and Data Link Layer: [docs/design/link_arch.md](docs/design/link_arch.md)
-- Verification IP (PIPE agent, link partner, link channel): [docs/design/vip_arch.md](docs/design/vip_arch.md)
+- Transaction Layer and configuration space: [docs/design/tl_arch.md](docs/design/tl_arch.md)
+- Verification IP (PIPE agent, link partner, link channel, Transaction Layer, Root Complex): [docs/design/vip_arch.md](docs/design/vip_arch.md)
 - Field reference (generated from `defs/fields/`): [docs/gen/fields.md](docs/gen/fields.md)
 - Requirement tracking: [dv/reqs/summary.md](dv/reqs/summary.md)
 - Short PCIe primer: [docs/explainers/pcie_layers.md](docs/explainers/pcie_layers.md)
@@ -38,4 +39,4 @@ make lint test formal syn  # run all checks
 
 ## Status
 
-M0 (setup), PH0 (PHY architecture), M1 (field definitions + requirement list), M2 (Python reference models), M3 (RTL primitives: 8b/10b, scramblers, flit CRC, FEC, FIFOs), M4 (VIP base: PIPE PHY agent, link partner with LTSSM, link channel), M5 (RTL MAC at 2.5 GT/s: LTSSM to L0, lane deskew, polarity, lane reversal) and M6 (flit retry with Standard Nak, Data Link Layer to DL_Active; Payload Flits survive injected errors) done. Next: M7 (Transaction Layer and config space). See the milestone table in the plan.
+M0 (setup), PH0 (PHY architecture), M1 (field definitions + requirement list), M2 (Python reference models), M3 (RTL primitives: 8b/10b, scramblers, flit CRC, FEC, FIFOs), M4 (VIP base: PIPE PHY agent, link partner with LTSSM, link channel), M5 (RTL MAC at 2.5 GT/s: LTSSM to L0, lane deskew, polarity, lane reversal) M6 (flit retry with Standard Nak, Data Link Layer to DL_Active; Payload Flits survive injected errors) and M7 (Transaction Layer and config space: the VIP Root Complex enumerates the Endpoint and runs 1,000 random reads and writes with a clean scoreboard) done. Next: M8 (64 GT/s, Recovery, Selective Nak). See the milestone table in the plan.

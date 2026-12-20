@@ -7,6 +7,7 @@ How a feature goes from the spec to checked RTL, where every kind of file lives,
 | Folder | Contents | Language |
 |---|---|---|
 | `defs/fields/` | Bit-field tables from the spec (TLP headers, DLP, TS1/TS2): the single source for the generated code | YAML |
+| `defs/regs/` | Configuration registers; `make gen` turns them into `rtl/ctrl/cfg/gen/` with PeakRDL-regblock | SystemRDL |
 | `refmodel/` | Reference models: bit-exact behavior of 8b/10b, scramblers, flit CRC/FEC, flit packing, TLP codec, credits | Python |
 | `rtl/ctrl/` | Controller RTL by layer: `common`, `mac` (logical PHY), `flit`, `dll`, `tl`, `cfg`, `pm`, `err`, `top` | SystemVerilog (synthesizable) |
 | `rtl/phy/`, `simmodel/phy/`, `fw/phy/` | PHY RTL, PHY analog models, PHY firmware (PHY track) | SV, SV real-number models, C |
@@ -45,9 +46,11 @@ All tests are in `dv/test/`, one folder per block or area. Every file named `tes
 | `refmodel/` | The Python reference models against spec tables and examples (App. B, C, J, K, Table 4-15) and the PCI-SIG reference RTL | `refmodel/*.py` | Model tests (some local only, §5) |
 | `fields/` | Generated SV package vs. generated Python codec, bit for bit; hand-checked vectors from spec figures | `p6_fields_pkg` | Cross-check |
 | `enc8b10b/`, `scrambler/`, `flit/`, `fifo/`, `symalign/` | Each RTL block against the reference model | One RTL block | Block test |
-| `vip/` | The VIP against itself: link training x1–x16 with impairments, over PIPE, and the PIPE monitor checks | VIP | VIP self-test |
+| `vip/` | The VIP against itself: link training x1–x16 with impairments, over PIPE, the PIPE monitor checks, flit layer, and the Transaction Layer (Root Complex vs Endpoint model) | VIP | VIP self-test |
 | `mac/` | The RTL MAC trains with the VIP over PIPE (x1–x16, both roles, skew, polarity, lane reversal, failure cases) | `p6_mac` | Integration test |
 | `link/` | The RTL link core (MAC + flit retry + DLL) with the VIP over PIPE: DL_Active, Feature and FC values, Payload Flits both ways with FEC-corrected bytes, CRC errors (Nak + replay) and replay timeout | `p6_link` | Integration test |
+| `tl/` | The Transaction Layer blocks against the Python model: TX (header bytes, packing rules, ordering, credits) and RX (dense random TLP streams, routing, checks, ordering, credit return) | `p6_tl_tx`, `p6_tl_rx` | Block test |
+| `core/` | The Endpoint core with the VIP Root Complex over PIPE: enumeration, 1,000 random reads / writes with a scoreboard, error and back-pressure cases. `app_agent.py` plays the application (memory behind the BARs) | `p6_core` | Integration test |
 
 **What a test is made of**
 
