@@ -33,7 +33,8 @@ UNITS := \
   p6_scrambler:rtl/ctrl/mac/mac.f \
   p6_flit_crc:rtl/ctrl/flit/flit.f \
   p6_fec_enc:rtl/ctrl/flit/flit.f \
-  p6_fec_dec:rtl/ctrl/flit/flit.f
+  p6_fec_dec:rtl/ctrl/flit/flit.f \
+  p6_mac:rtl/ctrl/mac/p6_mac.f
 
 # Testbench-only modules: linted, not synthesized.
 TB_UNITS := \

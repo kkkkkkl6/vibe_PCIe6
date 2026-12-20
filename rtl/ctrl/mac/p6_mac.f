@@ -1,0 +1,16 @@
+// Logical Physical Layer (MAC) top and everything it uses
+-f rtl/ctrl/common/common.f
+-f rtl/ctrl/flit/flit.f
+-f rtl/ctrl/mac/mac.f
+rtl/ctrl/mac/p6_mac_pkg.sv
+rtl/ctrl/mac/p6_rx_align.sv
+rtl/ctrl/mac/p6_rx_symalign.sv
+rtl/ctrl/mac/p6_rx_ts_parse.sv
+rtl/ctrl/mac/p6_rx_lane.sv
+rtl/ctrl/mac/p6_rx_deskew.sv
+rtl/ctrl/mac/p6_rx_data.sv
+rtl/ctrl/mac/p6_idle_flit.sv
+rtl/ctrl/mac/p6_tx.sv
+rtl/ctrl/mac/p6_pipe_ctrl.sv
+rtl/ctrl/mac/p6_ltssm.sv
+rtl/ctrl/mac/p6_mac.sv

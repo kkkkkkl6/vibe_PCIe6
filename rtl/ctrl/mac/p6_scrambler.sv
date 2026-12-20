@@ -15,7 +15,9 @@ module p6_scrambler #(
 ) (
     input  logic                clk,
     input  logic                rst_n,
+    /* verilator lint_off UNUSEDSIGNAL */  // not used when GEN3 = 0 (fixed seed FFFFh)
     input  logic [        22:0] seed_i,
+    /* verilator lint_on UNUSEDSIGNAL */
     input  logic                load_i,
     input  logic                valid_i,
     input  logic [8*NBYTES-1:0] data_i,

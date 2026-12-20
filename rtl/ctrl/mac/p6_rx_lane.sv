@@ -1,0 +1,193 @@
+// Receive path of one lane at 2.5 GT/s (PIPE SerDes architecture, phy_arch.md §2):
+//   RxData (RxCLK) -> async FIFO (elastic buffer) -> PCLK
+//   -> polarity + comma lock (p6_rx_align) -> 8b/10b decode (p6_dec_8b10b)
+//   -> Ordered Set alignment + SKP removal (p6_rx_symalign) -> TS1/TS2 parse (p6_rx_ts_parse)
+// No clock offset is modeled yet (both ends share the reference clock), so the elastic buffer only
+// crosses clock domains; SKP Ordered Sets are removed in p6_rx_symalign.
+module p6_rx_lane
+  import p6_mac_pkg::*;
+(
+    input  logic        clk,          // PCLK
+    input  logic        rst_n,        // PCLK domain, synchronized
+    input  logic        arst_n,       // raw asynchronous reset (synchronized here for RxCLK)
+    // PIPE receive (RxCLK domain)
+    input  logic        rx_clk,
+    input  logic [79:0] rx_data,
+    input  logic        rx_idle,      // RxElecIdle or !RxValid for this word
+    // control from the LTSSM
+    input  logic        pol_en_i,     // polarity may be changed (LinkUp = 0)
+    input  logic        pol_clr_i,    // back to normal polarity (Detect)
+    // status
+    output logic        idle_o,       // the last word was Electrical Idle
+    output logic        locked_o,
+    output logic        inverted_o,
+    output logic        code_err_o,   // pulse: 8b/10b code error(s) in a word
+    // TS1 / TS2
+    output logic        ts_valid_o,
+    output ts_t         ts_o,
+    // aligned words to the deskew logic
+    output logic        word_valid_o,
+    output sym_t  [7:0] word_o,
+    output logic [ 3:0] stamp_o,
+    output logic        skp_o,
+    output logic        marker_o      // first word of a TS
+);
+
+  // ---- elastic buffer (clock crossing)
+  logic rx_rst_n;
+  logic f_valid;
+  logic [80:0] f_data;
+  logic [3:0] stamp_q;
+  logic idle_q;
+
+  p6_rst_sync u_rx_rst (
+      .clk    (rx_clk),
+      .rst_n_i(arst_n),
+      .rst_n_o(rx_rst_n)
+  );
+
+  /* verilator lint_off PINCONNECTEMPTY */
+  p6_fifo_async #(
+      .WIDTH(81),
+      .DEPTH(8)
+  ) u_ebuf (
+      .wr_clk    (rx_clk),
+      .wr_rst_n  (rx_rst_n),
+      .wr_valid_i(1'b1),
+      .wr_ready_o(),
+      .wr_data_i ({rx_idle, rx_data}),
+      .rd_clk    (clk),
+      .rd_rst_n  (rst_n),
+      .rd_valid_o(f_valid),
+      .rd_ready_i(1'b1),
+      .rd_data_o (f_data)
+  );
+  /* verilator lint_on PINCONNECTEMPTY */
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      stamp_q <= '0;
+      idle_q  <= 1'b1;
+    end else if (f_valid) begin
+      stamp_q <= stamp_q + 4'd1;
+      idle_q  <= f_data[80];
+    end
+  end
+  assign idle_o = idle_q;
+
+  // ---- polarity and symbol lock
+  logic pol_q, pol_flip, unlock;
+  logic a_valid;
+  logic [79:0] a_code;
+  logic [3:0] a_stamp, d_stamp;
+  logic [1:0] bad_run_q;
+
+  p6_rx_align u_align (
+      .clk     (clk),
+      .rst_n   (rst_n),
+      .valid_i (f_valid),
+      .idle_i  (f_data[80]),
+      .bits_i  (f_data[79:0]),
+      .invert_i(pol_q),
+      .unlock_i(unlock),
+      .valid_o (a_valid),
+      .code_o  (a_code),
+      .locked_o(locked_o)
+  );
+
+  // ---- 8b/10b decode
+  logic d_valid;
+  logic [63:0] d_data;
+  logic [7:0] d_k, d_cerr;
+
+  /* verilator lint_off PINCONNECTEMPTY */
+  p6_dec_8b10b #(
+      .NSYM(8)
+  ) u_dec (
+      .clk       (clk),
+      .rst_n     (rst_n),
+      .valid_i   (a_valid),
+      .code_i    (a_code),
+      .rd_set_i  (1'b0),
+      .rd_val_i  (1'b0),
+      .valid_o   (d_valid),
+      .data_o    (d_data),
+      .k_o       (d_k),
+      .code_err_o(d_cerr),
+      .disp_err_o(),
+      .rd_o      ()
+  );
+  /* verilator lint_on PINCONNECTEMPTY */
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      a_stamp <= '0;
+      d_stamp <= '0;
+    end else begin
+      if (f_valid) a_stamp <= stamp_q;
+      if (a_valid) d_stamp <= a_stamp;
+    end
+  end
+
+  sym_t [7:0] d_syms;
+  always_comb begin
+    for (int i = 0; i < 8; i++) d_syms[i] = '{err: d_cerr[i], k: d_k[i], d: d_data[8*i+:8]};
+  end
+
+  // Two words in a row with code errors: lock is lost (realign)
+  assign code_err_o = d_valid && |d_cerr;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) bad_run_q <= '0;
+    else if (unlock) bad_run_q <= '0;
+    else if (d_valid) bad_run_q <= |d_cerr ? (bad_run_q == 2'd3 ? bad_run_q : bad_run_q + 2'd1) : 2'd0;
+  end
+  assign unlock = pol_flip || (d_valid && |d_cerr && bad_run_q != 2'd0);
+
+  // ---- Ordered Set alignment, SKP removal
+  logic s_valid, s_skp;
+  sym_t [7:0] s_syms;
+  logic [3:0] s_stamp;
+
+  /* verilator lint_off PINCONNECTEMPTY */
+  p6_rx_symalign u_symalign (
+      .clk       (clk),
+      .rst_n     (rst_n),
+      .flush_i   (unlock || f_valid && f_data[80]),
+      .valid_i   (d_valid),
+      .syms_i    (d_syms),
+      .stamp_i   (d_stamp),
+      .valid_o   (s_valid),
+      .syms_o    (s_syms),
+      .stamp_o   (s_stamp),
+      .skp_o     (s_skp),
+      .overflow_o()
+  );
+  /* verilator lint_on PINCONNECTEMPTY */
+
+  // ---- TS1 / TS2
+  logic pol_req;
+  p6_rx_ts_parse u_ts (
+      .clk       (clk),
+      .rst_n     (rst_n),
+      .valid_i   (s_valid),
+      .syms_i    (s_syms),
+      .ts0_o     (marker_o),
+      .ts_valid_o(ts_valid_o),
+      .ts_o      (ts_o),
+      .pol_o     (pol_req)
+  );
+
+  assign pol_flip = pol_req && pol_en_i;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) pol_q <= 1'b0;
+    else if (pol_clr_i) pol_q <= 1'b0;
+    else if (pol_flip) pol_q <= !pol_q;
+  end
+  assign inverted_o = pol_q;
+
+  assign word_valid_o = s_valid;
+  assign word_o = s_syms;
+  assign stamp_o = s_stamp;
+  assign skp_o = s_skp;
+
+endmodule

@@ -1,0 +1,244 @@
+// Transmit path at 2.5 GT/s: 8 symbols per lane per word, one word every other PCLK (tick_i),
+// TxDataValid high on the PCLK after each tick (PIPE Table 3-1, 80-bit width).
+// Units, chosen at unit boundaries from mode_i and sent whole:
+//   EI    1 word, Electrical Idle (TxElecIdle = 1111)
+//   SKP   1 word: two SKP Ordered Sets back to back (COM SKP SKP SKP x2), every SKP_INTERVAL
+//         symbol times (§4.2.8.4). Two keep the word boundary; back-to-back SKP OS are allowed.
+//   TS    2 words: TS1 or TS2 with per-lane Link / Lane numbers (§4.2.5.1)
+//   FLIT  (32 >> wlog2) words: one IDLE Flit striped over the configured lanes (§4.2.3)
+//   IDLE  1 word of Idle data 00h (Non-Flit Mode)
+// Data symbols are scrambled (§4.2.1.3): COM resets the LFSR, SKP does not advance it.
+module p6_tx
+  import p6_mac_pkg::*;
+#(
+    parameter int unsigned NL = 4
+) (
+    input  logic                    clk,
+    input  logic                    rst_n,
+    input  logic                    tick_i,
+    input  tx_mode_t                mode_i,
+    input  logic [NL-1:0]           lane_on_i,
+    input  logic [NL-1:0]           link_pad_i,
+    input  logic [7:0]              link_i,
+    input  logic [NL-1:0]           lane_pad_i,
+    input  logic [NL-1:0][7:0]      lane_num_i,
+    input  logic [7:0]              rate_id_i,
+    input  logic [7:0]              ctrl_i,
+    input  logic [NL-1:0][3:0]      logical_i,
+    input  logic [2:0]              wlog2_i,
+    input  logic [8*14-1:0]         idle_tail_i,
+    // PIPE
+    output logic [NL*80-1:0]        tx_data_o,
+    output logic [NL*4-1:0]         tx_elec_idle_o,
+    output logic                    tx_data_valid_o,
+    // to the LTSSM (pulses on the tick a unit starts)
+    output logic                    ts_sent_o,
+    output logic                    ts2_sent_o,
+    output logic                    flit_sent_o,
+    output logic                    idle_sent_o
+);
+
+  typedef enum logic [2:0] {
+    U_EI   = 3'd0,
+    U_SKP  = 3'd1,
+    U_TS   = 3'd2,
+    U_FLIT = 3'd3,
+    U_IDLE = 3'd4
+  } unit_t;
+
+  unit_t unit_q, unit;
+  logic [4:0] widx_q, widx, ulen_q, ulen;
+  logic [10:0] since_skp_q;
+  // fields latched at the start of a unit
+  tx_mode_t mode_q, mode;
+  logic [NL-1:0] on_q, on;
+  logic [NL-1:0] link_pad_q, link_pad;
+  logic [7:0] link_q, link;
+  logic [NL-1:0] lpad_q, lpad;
+  logic [NL-1:0][7:0] lnum_q, lnum;
+  logic start;
+
+  // ---- unit sequencing
+  always_comb begin
+    start = widx_q == ulen_q - 5'd1;
+    unit = unit_q;
+    widx = widx_q + 5'd1;
+    ulen = ulen_q;
+    mode = mode_q;
+    on = on_q;
+    link_pad = link_pad_q;
+    link = link_q;
+    lpad = lpad_q;
+    lnum = lnum_q;
+    if (start) begin
+      widx = '0;
+      mode = mode_i;
+      on = lane_on_i;
+      link_pad = link_pad_i;
+      link = link_i;
+      lpad = lane_pad_i;
+      lnum = lane_num_i;
+      if (mode_i == TX_EI) begin
+        unit = U_EI;
+        ulen = 5'd1;
+      end else if (32'(since_skp_q) >= SKP_INTERVAL) begin
+        unit = U_SKP;
+        ulen = 5'd1;
+      end else if (mode_i == TX_TS1 || mode_i == TX_TS2) begin
+        unit = U_TS;
+        ulen = 5'd2;
+      end else if (mode_i == TX_FLIT) begin
+        unit = U_FLIT;
+        ulen = 5'(6'd32 >> wlog2_i);
+      end else begin
+        unit = U_IDLE;
+        ulen = 5'd1;
+      end
+    end
+  end
+
+  // ---- symbols of this word
+  logic [7:0] ks_init, ks_adv, ks_scr;
+  logic [NL-1:0][63:0] bytes;
+  logic [NL-1:0][7:0] kflag;
+  logic [63:0] ks;
+
+  function automatic logic [7:0] idle_byte(input logic [7:0] k, input logic [8*14-1:0] tail);
+    idle_byte = (k >= 8'd242) ? tail[8*(k-8'd242)+:8] : 8'h00;
+  endfunction
+
+  always_comb begin
+    logic [7:0] id;
+    logic [7:0] k;
+    id = (mode == TX_TS2) ? TS2_ID : TS1_ID;
+    k = '0;
+    ks_init = '0;
+    ks_adv = '1;
+    ks_scr = '0;
+    bytes = '0;
+    kflag = '0;
+    case (unit)
+      U_SKP: begin
+        ks_init = 8'b0001_0001;
+        ks_adv  = '0;
+        for (int l = 0; l < int'(NL); l++) begin
+          bytes[l] = {K_SKP, K_SKP, K_SKP, K_COM, K_SKP, K_SKP, K_SKP, K_COM};
+          kflag[l] = '1;
+        end
+      end
+      U_TS: begin
+        ks_init = (widx == 0) ? 8'b0000_0001 : 8'b0;
+        for (int l = 0; l < int'(NL); l++) begin
+          if (widx == 0) begin
+            bytes[l] = {id, id, ctrl_i, rate_id_i, 8'h00, lpad[l] ? K_PAD : lnum[l], link_pad[l] ? K_PAD : link, K_COM};
+            kflag[l] = {5'b0, lpad[l], link_pad[l], 1'b1};
+          end else begin
+            bytes[l] = {8{id}};
+          end
+        end
+      end
+      U_FLIT: begin
+        ks_scr = '1;
+        for (int l = 0; l < int'(NL); l++) begin
+          for (int b = 0; b < 8; b++) begin
+            k = 8'((((32'(widx) << 3) + b) << wlog2_i) + 32'(logical_i[l]));
+            bytes[l][8*b+:8] = idle_byte(k, idle_tail_i);
+          end
+        end
+      end
+      U_IDLE: ks_scr = '1;
+      default: ;
+    endcase
+  end
+
+  p6_scrambler #(
+      .NBYTES(8),
+      .GEN3  (1'b0)
+  ) u_lfsr (
+      .clk       (clk),
+      .rst_n     (rst_n),
+      .seed_i    ('0),
+      .load_i    (1'b0),
+      .valid_i   (tick_i && unit != U_EI),
+      .data_i    ('0),
+      .scramble_i('1),
+      .advance_i (ks_adv),
+      .init_i    (ks_init),
+      .data_o    (ks)
+  );
+
+  // ---- 8b/10b per lane
+  /* verilator lint_off UNUSEDSIGNAL */  // all lanes share one valid; lane 0's is used
+  logic [NL-1:0] enc_valid;
+  /* verilator lint_on UNUSEDSIGNAL */
+  for (genvar l = 0; l < int'(NL); l++) begin : g_lane
+    logic [63:0] d;
+    always_comb begin
+      for (int b = 0; b < 8; b++) d[8*b+:8] = bytes[l][8*b+:8] ^ (ks_scr[b] ? ks[8*b+:8] : 8'h00);
+    end
+    /* verilator lint_off PINCONNECTEMPTY */
+    p6_enc_8b10b #(
+        .NSYM(8)
+    ) u_enc (
+        .clk    (clk),
+        .rst_n  (rst_n),
+        .valid_i(tick_i),
+        .data_i (d),
+        .k_i    (kflag[l]),
+        .valid_o(enc_valid[l]),
+        .code_o (tx_data_o[80*l+:80]),
+        .rd_o   ()
+    );
+    /* verilator lint_on PINCONNECTEMPTY */
+  end
+
+  assign tx_data_valid_o = enc_valid[0];
+
+  // ---- registers
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      unit_q         <= U_EI;
+      widx_q         <= '0;
+      ulen_q         <= 5'd1;
+      since_skp_q    <= '0;
+      mode_q         <= TX_EI;
+      on_q           <= '0;
+      link_pad_q     <= '1;
+      link_q         <= '0;
+      lpad_q         <= '1;
+      lnum_q         <= '0;
+      tx_elec_idle_o <= '1;
+      ts_sent_o      <= 1'b0;
+      ts2_sent_o     <= 1'b0;
+      flit_sent_o    <= 1'b0;
+      idle_sent_o    <= 1'b0;
+    end else begin
+      ts_sent_o   <= 1'b0;
+      ts2_sent_o  <= 1'b0;
+      flit_sent_o <= 1'b0;
+      idle_sent_o <= 1'b0;
+      if (tick_i) begin
+        unit_q     <= unit;
+        widx_q     <= widx;
+        ulen_q     <= ulen;
+        mode_q     <= mode;
+        on_q       <= on;
+        link_pad_q <= link_pad;
+        link_q     <= link;
+        lpad_q     <= lpad;
+        lnum_q     <= lnum;
+        if (unit == U_EI) since_skp_q <= '0;
+        else if (unit == U_SKP) since_skp_q <= '0;
+        else if (since_skp_q < 11'd2040) since_skp_q <= since_skp_q + 11'd8;
+        for (int l = 0; l < int'(NL); l++) tx_elec_idle_o[4*l+:4] <= (unit == U_EI || !on[l]) ? 4'hF : 4'h0;
+        if (start) begin
+          ts_sent_o   <= unit == U_TS;
+          ts2_sent_o  <= unit == U_TS && mode == TX_TS2;
+          flit_sent_o <= unit == U_FLIT;
+          idle_sent_o <= unit == U_IDLE;
+        end
+      end
+    end
+  end
+
+endmodule

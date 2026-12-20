@@ -5,7 +5,11 @@ module p6_rst_sync (
     output logic rst_n_o   // reset for logic in clk's domain
 );
 
+  // q[1] is the reset of other flops (async) and also flopped here (sync): that is what a reset
+  // synchronizer is.
+  /* verilator lint_off SYNCASYNCNET */
   logic [1:0] q;
+  /* verilator lint_on SYNCASYNCNET */
 
   always_ff @(posedge clk or negedge rst_n_i) begin
     if (!rst_n_i) q <= 2'b00;
