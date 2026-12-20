@@ -178,6 +178,6 @@ def test_mac_train(name):
     params = {"NUM_LANES": c["lanes"], "IS_DSP": int(c["dut_dsp"]), "LANE_REVERSAL": int(c["dut_reversal"]),
               "FAST_SIM": 1}
     build = "p6_mac_x{}_{}{}".format(c["lanes"], "dsp" if c["dut_dsp"] else "usp", "" if c["dut_reversal"] else "_norev")
-    run_cocotb(filelist="rtl/ctrl/mac/p6_mac.f", toplevel="p6_mac", test_module="dv.mac.test_mac_train",
+    run_cocotb(filelist="rtl/ctrl/mac/p6_mac.f", toplevel="p6_mac", test_module="dv.test.mac.test_mac_train",
                parameters=params, build_name=build, testcase="MacTrain",
                extra_env={"MAC_TEST_CFG": json.dumps(c)})

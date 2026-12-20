@@ -17,7 +17,7 @@
 
 | Check | Where |
 |---|---|
-| Compare with the Python reference model (random and, where possible, exhaustive inputs) | `dv/unit/<block>/test_*.py` (cocotb) |
+| Compare with the Python reference model (random and, where possible, exhaustive inputs) | `dv/test/<block>/test_*.py` (cocotb) |
 | Formal proof (k-induction) of key properties | `dv/formal/<block>.sby`, `make formal` |
 | Equivalence with PCI-SIG reference RTL attached to the spec (local only) | `make formal-ref` |
 | Lint and synthesis | `make lint`, `make syn` (add the block to `UNITS` in the Makefile) |

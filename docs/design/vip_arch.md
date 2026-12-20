@@ -23,7 +23,7 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 |---|---|---|
 | `dv/vip/link/` | Link partner (LTSSM, lanes, deskew, flits), channel model, configuration | No: runs in plain Python too |
 | `dv/vip/pipe/` | PIPE signal bundle, PIPE PHY model, PIPE MAC adapter, PIPE monitor, pyuvm components | Yes (cocotb) |
-| `dv/vip_selftest/` | VIP-against-VIP tests and the PIPE testbench top `tb_vip_pipe.sv` | Partly |
+| `dv/test/vip/` | VIP-against-VIP tests and the PIPE testbench top `tb_vip_pipe.sv` | Partly |
 
 ## 2. Components
 
@@ -101,7 +101,7 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 | Receive | §6.2.1, Table 6-8 | RxData every 2 PCLKs with RxCLK; raw bits, not symbol-aligned (the MAC aligns); RxElecIdle when the whole word is idle; RxValid = 1 in P0 |
 | Rate / width | phy_arch.md §4 | Only 2.5 GT/s, 80-bit width, 62.5 MHz PCLK in M4 (anything else is reported) |
 
-**PIPE monitor checks** (each one is broken on purpose in `dv/vip_selftest/test_pipe_monitor.py`)
+**PIPE monitor checks** (each one is broken on purpose in `dv/test/vip/test_pipe_monitor.py`)
 
 | ID | Rule | PIPE |
 |---|---|---|
@@ -148,4 +148,4 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 | `test_pipe_selftrain` | `test_pipe_selftrain.py` | Over PIPE in Verilator: x1, x4, x8, x16; near end as Endpoint or Root Port; PIPE handshakes seen by the monitor, no monitor errors |
 | `test_pipe_monitor` | `test_pipe_monitor.py` | Clean PIPE sequence passes; each PIPE check fires when broken |
 
-Run them with `make test TEST=dv/vip_selftest`. `SEED=n` changes the channel's random skew and polarity.
+Run them with `make test TEST=dv/test/vip`. `SEED=n` changes the channel's random skew and polarity.

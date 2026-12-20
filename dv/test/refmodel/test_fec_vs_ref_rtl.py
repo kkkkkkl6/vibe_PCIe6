@@ -98,9 +98,9 @@ def test_fec_vs_reference_rtl():
     srcs = [ATT_DIR / f for f in ("ecc_84to86_encoder.sv", "ecc_86to84_decoder.sv",
                                   "ecc_250to256_encoder.sv", "ecc_256to250_decoder.sv")]
     run_cocotb(
-        filelist="dv/unit/refmodel/ref_fec.f",
+        filelist="dv/test/refmodel/ref_fec.f",
         toplevel="ref_fec_wrap",
-        test_module="dv.unit.refmodel.test_fec_vs_ref_rtl",
+        test_module="dv.test.refmodel.test_fec_vs_ref_rtl",
         extra_sources=srcs,
         build_args=[f"-I{ATT_DIR}", "-Wno-lint", "-Wno-style"],
     )

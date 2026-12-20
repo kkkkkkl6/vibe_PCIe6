@@ -35,7 +35,7 @@ On WSL, keep the tools in the Linux home folder (the default), not under `/mnt/c
 | Command | What it does |
 |---|---|
 | `make lint` | Verilator `--lint-only -Wall` on each unit + Verible lint on all `.sv` files |
-| `make test` | All cocotb tests through pytest. `TEST=dv/smoke` runs one folder, `SEED=123` fixes the seed, `WAVES=1` writes `build/sim/<top>/dump.fst` |
+| `make test` | All cocotb tests through pytest. `TEST=dv/test/smoke` runs one folder, `SEED=123` fixes the seed, `WAVES=1` writes `build/sim/<top>/dump.fst` |
 | `make formal` | All SymbiYosys jobs; logs and counterexample traces in `build/formal/` |
 | `make formal-ref` | Flit CRC / FEC equivalence with the PCI-SIG reference RTL attached to the spec (needs the local `pcie6_base_spec/attachments/`) |
 | `make syn` | Yosys synthesis per unit; cell counts in `build/syn/<top>.stat` |
@@ -48,5 +48,5 @@ Open waveforms with `gtkwave build/sim/<top>/dump.fst` (needs WSLg on Windows 11
 
 1. Write the RTL and a `.f` filelist (paths relative to the repo root).
 2. Add `<top>:<filelist>` to `UNITS` in the `Makefile` (it then gets linted and synthesized).
-3. Add a `test_<block>.py` under `dv/` that calls `dv.common.runner.run_cocotb(...)`.
+3. Add `dv/test/<block>/test_<block>.py` that calls `dv.common.runner.run_cocotb(...)` (see [FLOW.md](FLOW.md)).
 4. If it has formal properties, add its `.sby` file to `FORMAL_JOBS`.

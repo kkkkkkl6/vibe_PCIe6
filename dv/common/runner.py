@@ -4,7 +4,7 @@ Usage inside a test file:
 
     def test_my_block():
         run_cocotb(filelist="rtl/ctrl/common/my_block.f", toplevel="my_block",
-                   test_module="dv.unit.my_block.test_my_block")
+                   test_module="dv.test.my_block.test_my_block")
 
 Environment variables:
     WAVES=1     dump an FST waveform (build/sim/<toplevel>/dump.fst)

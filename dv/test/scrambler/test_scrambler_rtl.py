@@ -67,7 +67,7 @@ async def random_controls(dut):
 
 def _run(gen3: int):
     os.environ["SCR_GEN3"] = str(gen3)
-    run_cocotb("dv/unit/scrambler/tb.f", "p6_scrambler", "dv.unit.scrambler.test_scrambler_rtl",
+    run_cocotb("dv/test/scrambler/tb.f", "p6_scrambler", "dv.test.scrambler.test_scrambler_rtl",
                parameters={"NBYTES": NBYTES, "GEN3": gen3}, build_name=f"p6_scrambler_gen3_{gen3}")
 
 

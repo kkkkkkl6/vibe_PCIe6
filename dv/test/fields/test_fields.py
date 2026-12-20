@@ -1,6 +1,6 @@
 """M1 cross-check: the generated SystemVerilog package and the Python codec must agree bit for bit.
 
-The SV side is dv/unit/fields/p6_fields_xcheck.sv (generated): for every struct it unpacks an
+The SV side is dv/test/fields/p6_fields_xcheck.sv (generated): for every struct it unpacks an
 input vector into fields, and packs input fields into an output vector, using p6_fields_pkg.
 
 Checks, for every struct:
@@ -93,7 +93,7 @@ async def tlp_type_table_matches_python(dut):
 
 def test_fields_xcheck():
     run_cocotb(
-        filelist="dv/unit/fields/fields.f",
+        filelist="dv/test/fields/fields.f",
         toplevel="p6_fields_xcheck",
-        test_module="dv.unit.fields.test_fields",
+        test_module="dv.test.fields.test_fields",
     )

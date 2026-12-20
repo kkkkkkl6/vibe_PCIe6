@@ -1,7 +1,7 @@
 """Passive PIPE monitor: watches both directions of the PIPE interface, reports handshake
 events as transactions and checks the PIPE rules the controller and PHY must follow.
 
-Checks (each has a test in dv/vip_selftest/test_pipe_monitor.py that breaks it on purpose):
+Checks (each has a test in dv/test/vip/test_pipe_monitor.py that breaks it on purpose):
   PIPE-RST   PhyStatus must deassert within RESET_TIMEOUT PCLKs after Reset# deasserts   (PIPE §8.2)
   PIPE-PD    PowerDown must not change again before the PhyStatus of the last change     (PIPE §8.3)
   PIPE-DET   TxDetectRx only in P1, held until PhyStatus                                (PIPE §8.7)

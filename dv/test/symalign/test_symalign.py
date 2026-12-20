@@ -94,5 +94,5 @@ async def symalign_random(dut):
 
 
 def test_symalign():
-    run_cocotb(filelist="dv/unit/symalign/tb.f", toplevel="p6_rx_symalign",
-               test_module="dv.unit.symalign.test_symalign")
+    run_cocotb(filelist="dv/test/symalign/tb.f", toplevel="p6_rx_symalign",
+               test_module="dv.test.symalign.test_symalign")

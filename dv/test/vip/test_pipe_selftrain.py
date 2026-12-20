@@ -131,7 +131,7 @@ CASES = [
 def test_pipe_selftrain(lanes, near, impaired, reversal):
     cfg = dict(lanes=lanes, near=near, impaired=impaired, reversal=reversal,
                seed=int(os.environ.get("SEED", "7")) * 100 + lanes)
-    run_cocotb(filelist="dv/vip_selftest/tb.f", toplevel="tb_vip_pipe",
-               test_module="dv.vip_selftest.test_pipe_selftrain", parameters={"NUM_LANES": lanes},
+    run_cocotb(filelist="dv/test/vip/tb.f", toplevel="tb_vip_pipe",
+               test_module="dv.test.vip.test_pipe_selftrain", parameters={"NUM_LANES": lanes},
                build_name=f"tb_vip_pipe_x{lanes}", testcase="VipPipeSelfTrain",
                extra_env={"VIP_PIPE_CFG": json.dumps(cfg)})

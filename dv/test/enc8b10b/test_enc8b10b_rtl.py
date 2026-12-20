@@ -118,5 +118,5 @@ async def encode_decode_stream(dut):
 
 
 def test_8b10b_rtl():
-    run_cocotb("dv/unit/enc8b10b/tb.f", "tb_8b10b", "dv.unit.enc8b10b.test_enc8b10b_rtl",
+    run_cocotb("dv/test/enc8b10b/tb.f", "tb_8b10b", "dv.test.enc8b10b.test_enc8b10b_rtl",
                parameters={"NSYM": NSYM})

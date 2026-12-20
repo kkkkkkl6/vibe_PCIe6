@@ -2,4 +2,4 @@
 rtl/ctrl/flit/p6_gf256_pkg.sv
 rtl/ctrl/flit/p6_fec_pkg.sv
 rtl/ctrl/flit/p6_fec_dec.sv
-dv/unit/refmodel/ref_fec_wrap.sv
+dv/test/refmodel/ref_fec_wrap.sv

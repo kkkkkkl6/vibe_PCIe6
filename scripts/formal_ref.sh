@@ -39,5 +39,5 @@ check "flit CRC"              ref_crc     p6_flit_crc
 check "FEC encoder"           ref_fec_enc p6_fec_enc
 # The decoder is not linear as a whole (log tables, index math). Its syndromes are linear and are
 # proven here; the rest is a function of the syndromes alone and is checked exhaustively over all
-# 65536 syndrome pairs against the reference RTL (dv/unit/refmodel/test_fec_vs_ref_rtl.py).
+# 65536 syndrome pairs against the reference RTL (dv/test/refmodel/test_fec_vs_ref_rtl.py).
 check "FEC decoder syndromes" ref_fec_dec our_fec_dec synd_check_o synd_parity_o

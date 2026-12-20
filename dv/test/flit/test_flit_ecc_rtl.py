@@ -71,4 +71,4 @@ async def fec_decoder_matches_model(dut):
 
 
 def test_flit_ecc_rtl():
-    run_cocotb("dv/unit/flit/tb.f", "tb_flit_ecc", "dv.unit.flit.test_flit_ecc_rtl")
+    run_cocotb("dv/test/flit/tb.f", "tb_flit_ecc", "dv.test.flit.test_flit_ecc_rtl")

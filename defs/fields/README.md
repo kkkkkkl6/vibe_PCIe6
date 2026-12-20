@@ -6,7 +6,7 @@ Each YAML file here describes bit-field layouts from the PCIe 6.0 spec. `scripts
 |---|---|
 | `rtl/ctrl/common/p6_fields_pkg.sv` | RTL: packed structs, enums, get/set functions for split fields, TLP type table |
 | `refmodel/fields_gen.py` | Python reference models and testbenches: `pack()` / `unpack()`, enums, TLP type table |
-| `dv/unit/fields/p6_fields_xcheck.sv` | Cross-check test: SV and Python must agree bit for bit |
+| `dv/test/fields/p6_fields_xcheck.sv` | Cross-check test: SV and Python must agree bit for bit |
 | `docs/gen/fields.md` | Field reference tables |
 
 Generated files are committed. Never edit them by hand; CI fails if they are out of date.

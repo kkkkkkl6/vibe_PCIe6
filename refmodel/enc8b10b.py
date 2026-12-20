@@ -1,7 +1,7 @@
 """8b/10b encoder and decoder (PCIe 6.0 §4.2.1.1, Appendix B; same code as ANSI X3.230 / IEEE 802.3 clause 36).
 
 Built from the 5b/6b and 3b/4b sub-block tables and the running-disparity rule, not from the full
-Appendix B table, so the Appendix B table is an independent check (dv/unit/refmodel/test_enc8b10b.py).
+Appendix B table, so the Appendix B table is an independent check (dv/test/refmodel/test_enc8b10b.py).
 
 A 10-bit symbol is an int whose bits, from MSB to LSB, are a b c d e i f g h j (the spec's column
 order). Bit 'a' is sent first. Running disparity (rd) is -1 or +1.

@@ -3,7 +3,7 @@
 #   make gen       regenerate code from defs/ (gen-check: fail if out of date)
 #   make reqs      extract spec requirements into dv/reqs/ (needs the local spec text)
 #   make lint      Verilator lint + Verible lint
-#   make test      all cocotb/pytest tests      (TEST=dv/smoke to pick a folder, WAVES=1, SEED=n)
+#   make test      all cocotb/pytest tests      (TEST=dv/test/smoke to pick a folder, WAVES=1, SEED=n)
 #   make formal    all SymbiYosys jobs (formal-ref: CRC/FEC vs. the spec's reference RTL, local only)
 #   make syn       Yosys synthesis of each unit (area report)
 #   make format    format all SystemVerilog with Verible
@@ -23,7 +23,7 @@ BUILD    := $(ROOT)/build
 # Units: <top module>:<filelist>. Each unit is linted and synthesized.
 # Add new RTL blocks here as they are written.
 UNITS := \
-  smoke_counter:dv/smoke/smoke.f \
+  smoke_counter:dv/test/smoke/smoke.f \
   p6_sync_2ff:rtl/ctrl/common/common.f \
   p6_rst_sync:rtl/ctrl/common/common.f \
   p6_fifo_sync:rtl/ctrl/common/common.f \
@@ -38,14 +38,14 @@ UNITS := \
 
 # Testbench-only modules: linted, not synthesized.
 TB_UNITS := \
-  p6_fields_xcheck:dv/unit/fields/fields.f \
-  tb_8b10b:dv/unit/enc8b10b/tb.f \
-  tb_flit_ecc:dv/unit/flit/tb.f \
-  tb_vip_pipe:dv/vip_selftest/tb.f
+  p6_fields_xcheck:dv/test/fields/fields.f \
+  tb_8b10b:dv/test/enc8b10b/tb.f \
+  tb_flit_ecc:dv/test/flit/tb.f \
+  tb_vip_pipe:dv/test/vip/tb.f
 
 # SymbiYosys jobs (.sby files).
 FORMAL_JOBS := \
-  dv/smoke/smoke_counter.sby \
+  dv/test/smoke/smoke_counter.sby \
   dv/formal/p6_fifo_sync.sby \
   dv/formal/p6_fifo_async.sby
 

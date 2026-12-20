@@ -1,6 +1,6 @@
 # vibe_PCIe6 implementation plan
 
-Reference: PCI Express Base Specification Revision 6.0, Version 1.0 ("the spec"). Section numbers below refer to it. The PDF is kept locally in `pcie6_base_spec/` and is **not** in git (see §10).
+Reference: PCI Express Base Specification Revision 6.0, Version 1.0 ("the spec"). Section numbers below refer to it.
 
 New to the layers above the PHY? Read [explainers/pcie_layers.md](explainers/pcie_layers.md) first. It is a 5-minute overview.
 

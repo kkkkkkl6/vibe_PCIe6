@@ -66,5 +66,5 @@ async def async_fifo_random(dut):
 
 
 def test_fifo_async():
-    run_cocotb("dv/unit/fifo/fifo_async.f", "p6_fifo_async", "dv.unit.fifo.test_fifo_async",
+    run_cocotb("dv/test/fifo/fifo_async.f", "p6_fifo_async", "dv.test.fifo.test_fifo_async",
                parameters={"WIDTH": 8, "DEPTH": 8})

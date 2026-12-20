@@ -1,7 +1,7 @@
 """Scramblers (PCIe 6.0 §4.2.1.3 for 2.5/5 GT/s, §4.2.2.4 for 8 GT/s and above, also 1b/1b).
 
 Both are written as serial LFSRs straight from the polynomials in the spec. Appendix C's parallel
-C code and example tables are used only as test vectors (dv/unit/refmodel/test_scrambler.py).
+C code and example tables are used only as test vectors (dv/test/refmodel/test_scrambler.py).
 
 State is an int: bit i = LFSR stage D(i). Data bits are scrambled LSB first: each data bit is
 XORed with the top stage, then the LFSR advances one step (Galois form, feedback into the tap

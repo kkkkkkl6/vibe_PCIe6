@@ -143,6 +143,6 @@ async def txdatavalid_stuck(dut):
 
 
 def test_pipe_monitor():
-    run_cocotb(filelist="dv/vip_selftest/tb.f", toplevel="tb_vip_pipe",
-               test_module="dv.vip_selftest.test_pipe_monitor", parameters={"NUM_LANES": 1},
+    run_cocotb(filelist="dv/test/vip/tb.f", toplevel="tb_vip_pipe",
+               test_module="dv.test.vip.test_pipe_monitor", parameters={"NUM_LANES": 1},
                build_name="tb_vip_pipe_x1")

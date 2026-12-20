@@ -1,0 +1,118 @@
+# Development and test flow
+
+How a feature goes from the spec to checked RTL, where every kind of file lives, and how tests are run. Tool setup is in [ENV_SETUP.md](ENV_SETUP.md); the plan and milestones are in [PROJECT_PLAN.md](PROJECT_PLAN.md).
+
+## 1. Where things live
+
+| Folder | Contents | Language |
+|---|---|---|
+| `defs/fields/` | Bit-field tables from the spec (TLP headers, DLP, TS1/TS2): the single source for the generated code | YAML |
+| `refmodel/` | Reference models: bit-exact behavior of 8b/10b, scramblers, flit CRC/FEC, flit packing, TLP codec, credits | Python |
+| `rtl/ctrl/` | Controller RTL by layer: `common`, `mac` (logical PHY), `flit`, `dll`, `tl`, `cfg`, `pm`, `err`, `top` | SystemVerilog (synthesizable) |
+| `rtl/phy/`, `simmodel/phy/`, `fw/phy/` | PHY RTL, PHY analog models, PHY firmware (PHY track) | SV, SV real-number models, C |
+| `dv/test/` | **All tests**, one folder per block or area (§3) | Python (cocotb / pytest), small SV wrappers |
+| `dv/vip/` | Verification IP used by the tests: link partner, link channel, PIPE agents | Python (cocotb, pyuvm) |
+| `dv/formal/` | Formal proof setups (`.sby`) and wrappers | SymbiYosys config, SV |
+| `dv/common/` | Test helpers: `runner.py` builds and runs a cocotb test from pytest; `spec.py` finds the local spec | Python |
+| `dv/reqs/` | Requirement list from the spec (IDs and priorities) | CSV, YAML |
+| `scripts/` | Generators, spec extraction, tool setup, formal helpers | Python, Bash |
+| `docs/` | Plan, flow, design documents (`docs/design/`), generated reference (`docs/gen/`) | Markdown |
+| `build/` | Everything the tools write (not in git): `sim/<name>/`, `formal/`, `syn/` | — |
+
+## 2. Development flow for a feature
+
+| Step | What | Where | Checked by |
+|---|---|---|---|
+| 1. Read the spec | Find the sections, tables and figures; note requirement IDs | `pcie6_base_spec/` (local only), `dv/reqs/` | — |
+| 2. Field tables | Write the bit fields once in YAML; `make gen` writes the SV package, the Python codec and `docs/gen/fields.md` | `defs/fields/` | `make gen-check` (CI fails if generated files are stale); SV-vs-Python cross-check test |
+| 3. Reference model | Python model of the behavior, written from the spec | `refmodel/` | Tests against spec examples and tables (spec-vector tests), plus round-trip tests |
+| 4. RTL | Synthesizable SV, following [rtl_conventions.md](design/rtl_conventions.md); a `.f` filelist; the top added to `UNITS` in the `Makefile` | `rtl/ctrl/<layer>/` | `make lint`, `make syn` |
+| 5. Block test | cocotb test that drives the block and compares it with the reference model, random and corner-case inputs | `dv/test/<block>/` | `make test` |
+| 6. Formal (where it pays off) | Properties proven for all inputs: FIFOs, CRC/FEC equivalence, later counters and state machines | `dv/formal/`, inside the RTL under `` `ifdef FORMAL `` | `make formal`, `make formal-ref` |
+| 7. Integration test | The RTL in a larger test against the VIP (for example the MAC training with the VIP link partner over PIPE) | `dv/test/<area>/` | `make test` |
+| 8. Design doc | Blocks, interfaces, spec mapping, what is not built yet, tests | `docs/design/` | Review |
+| 9. Commit and push | All checks pass locally first | — | GitHub Actions CI (§6) |
+
+The VIP is built one milestone ahead of the RTL, so each RTL block has a partner to test against (M4 VIP before M5 MAC).
+
+## 3. Tests
+
+All tests are in `dv/test/`, one folder per block or area. Every file named `test_*.py` there is picked up by pytest.
+
+| Folder | What it tests | Device under test | Kind |
+|---|---|---|---|
+| `smoke/` | The toolchain itself: a counter through Verilator + cocotb and a formal proof | `smoke_counter` | Toolchain check |
+| `refmodel/` | The Python reference models against spec tables and examples (App. B, C, J, K, Table 4-15) and the PCI-SIG reference RTL | `refmodel/*.py` | Model tests (some local only, §5) |
+| `fields/` | Generated SV package vs. generated Python codec, bit for bit; hand-checked vectors from spec figures | `p6_fields_pkg` | Cross-check |
+| `enc8b10b/`, `scrambler/`, `flit/`, `fifo/`, `symalign/` | Each RTL block against the reference model | One RTL block | Block test |
+| `vip/` | The VIP against itself: link training x1–x16 with impairments, over PIPE, and the PIPE monitor checks | VIP | VIP self-test |
+| `mac/` | The RTL MAC trains with the VIP over PIPE (x1–x16, both roles, skew, polarity, lane reversal, failure cases) | `p6_mac` | Integration test |
+
+**What a test is made of**
+
+| Part | Language | Role | Synopsys / UVM equivalent |
+|---|---|---|---|
+| The design (RTL) | SystemVerilog | What is being tested | DUT |
+| Wrapper top `tb_*.sv` (only where needed) | SystemVerilog | Puts several modules together or exposes signals; no checking logic | Testbench top module |
+| `test_*.py`: `@cocotb.test()` functions or a `@pyuvm.test()` class | Python | Drives inputs, watches outputs, checks against the reference model or the VIP | UVM test + sequences + scoreboard |
+| `dv/vip/` components | Python (pyuvm) | Agents, drivers, monitors, link partner | UVM agents / Synopsys PCIe VIP |
+| The pytest function in the same file | Python | Builds the design with Verilator and runs the cocotb tests | `vcs` compile + `simv` run script |
+
+So the tests and testbenches are in Python; only the design and thin wrappers are SystemVerilog. The same Python tests can run on VCS later by changing the simulator name in `dv/common/runner.py`.
+
+**One test run, step by step**
+
+1. `pytest` imports `dv/test/<area>/test_x.py` and calls its `test_*` function.
+2. That function calls `run_cocotb(filelist, toplevel, test_module, parameters, ...)`.
+3. Verilator compiles the RTL from the filelist into `build/sim/<name>/` (only when sources changed).
+4. The simulator starts; cocotb runs the `@cocotb.test()` / `@pyuvm.test()` code from the same file.
+5. Results go to `build/sim/<name>/results.xml`; a failed check fails the pytest test.
+
+## 4. Running tests
+
+| Command | Runs |
+|---|---|
+| `make test` | Everything in `dv/test/` |
+| `make test TEST=dv/test/mac` | One folder |
+| `make test TEST="dv/test/mac -k x16"` | Tests whose name contains `x16` |
+| `SEED=7 make test ...` | Fixed random seed (otherwise picked and printed in the log) |
+| `WAVES=1 make test ...` | Also writes `build/sim/<name>/dump.fst` for GTKWave / Surfer |
+| `make lint`, `make formal`, `make syn` | Lint, formal proofs, synthesis (see [ENV_SETUP.md](ENV_SETUP.md)) |
+| `make formal-ref` | CRC/FEC equivalence with the PCI-SIG reference RTL (local only) |
+
+## 5. Local-only checks
+
+The spec PDF and the files attached to it are copyrighted and stay out of git (`pcie6_base_spec/`, git-ignored). Tests that need them are marked `requires_spec` / `requires_attachments` (`dv/common/spec.py`) and are skipped where the folder is missing, such as in CI.
+
+| Check | Needs |
+|---|---|
+| Spec-vector tests in `dv/test/refmodel/` (8b/10b tables, scrambler examples, CRC matrix, FEC reference) | `pcie6_base_spec/txt/`, `pcie6_base_spec/attachments/` |
+| `make formal-ref` | `pcie6_base_spec/attachments/` |
+| `make reqs` (requirement extraction) | `pcie6_base_spec/txt/` |
+
+## 6. Continuous integration
+
+Every push runs `.github/workflows/ci.yml` on GitHub Actions (Ubuntu 24.04):
+
+| Step | Command |
+|---|---|
+| Install the pinned toolchain (cached) | `scripts/setup_oss_tools.sh` |
+| Generated files up to date | `make gen-check` |
+| Lint | `make lint` |
+| All tests (spec-vector tests skipped) | `make test` |
+| Formal proofs | `make formal` |
+| Synthesis | `make syn` |
+
+On failure, `build/` is uploaded as a CI artifact (logs, waveforms if enabled).
+
+## 7. Adding a block: checklist
+
+| # | Item |
+|---|---|
+| 1 | RTL in `rtl/ctrl/<layer>/`, filelist `.f`, top added to `UNITS` in the `Makefile` |
+| 2 | Bit fields in `defs/fields/` (if any), then `make gen` |
+| 3 | Reference model in `refmodel/` with tests in `dv/test/refmodel/` |
+| 4 | Block test in `dv/test/<block>/test_<block>.py` using `run_cocotb` |
+| 5 | Formal job in `dv/formal/` and `FORMAL_JOBS` (if it has properties) |
+| 6 | `make lint test formal syn` all pass |
+| 7 | Design doc in `docs/design/` updated |

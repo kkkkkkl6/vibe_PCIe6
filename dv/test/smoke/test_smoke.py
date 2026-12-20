@@ -56,8 +56,8 @@ async def wrap_pulses_once_per_period(dut):
 
 def test_smoke_counter():
     run_cocotb(
-        filelist="dv/smoke/smoke.f",
+        filelist="dv/test/smoke/smoke.f",
         toplevel="smoke_counter",
-        test_module="dv.smoke.test_smoke",
+        test_module="dv.test.smoke.test_smoke",
         parameters={"WIDTH": WIDTH, "MAX": MAX},
     )
