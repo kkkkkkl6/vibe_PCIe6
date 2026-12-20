@@ -37,6 +37,7 @@ On WSL, keep the tools in the Linux home folder (the default), not under `/mnt/c
 | `make lint` | Verilator `--lint-only -Wall` on each unit + Verible lint on all `.sv` files |
 | `make test` | All cocotb tests through pytest. `TEST=dv/smoke` runs one folder, `SEED=123` fixes the seed, `WAVES=1` writes `build/sim/<top>/dump.fst` |
 | `make formal` | All SymbiYosys jobs; logs and counterexample traces in `build/formal/` |
+| `make formal-ref` | Flit CRC / FEC equivalence with the PCI-SIG reference RTL attached to the spec (needs the local `pcie6_base_spec/attachments/`) |
 | `make syn` | Yosys synthesis per unit; cell counts in `build/syn/<top>.stat` |
 | `make format` | Format all SystemVerilog with Verible |
 | `make clean` | Delete `build/` |

@@ -11,8 +11,27 @@ module ref_fec_wrap (
     output logic [      2:0] unc_error,
     output logic [      6:0] err_byte0,
     output logic [      6:0] err_byte1,
-    output logic [      6:0] err_byte2
+    output logic [      6:0] err_byte2,
+    // Our decoder (rtl/ctrl/flit/p6_fec_dec.sv) on the same dec_in, for side-by-side comparison.
+    output logic [8*250-1:0] our_dec_out,
+    output logic [      2:0] our_no_error,
+    output logic [      2:0] our_single_error,
+    output logic [      2:0] our_unc_error,
+    output logic [     20:0] our_err_idx
 );
+
+  logic [23:0] our_sc, our_sp;
+
+  p6_fec_dec u_ours (
+      .flit_i       (dec_in),
+      .data_o       (our_dec_out),
+      .no_err_o     (our_no_error),
+      .single_err_o (our_single_error),
+      .unc_err_o    (our_unc_error),
+      .err_idx_o    (our_err_idx),
+      .synd_check_o (our_sc),
+      .synd_parity_o(our_sp)
+  );
 
   // The reference RTL declares its ports as [N-1:0]; these arrays must match it.
   // verilog_lint: waive-start unpacked-dimensions-range-ordering

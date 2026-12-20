@@ -47,11 +47,13 @@ def run_cocotb(
     defines: Mapping[str, object] | None = None,
     extra_sources: Sequence[Path] = (),
     build_args: Sequence[str] = (),
+    testcase: str | None = None,
+    build_name: str | None = None,
 ) -> None:
     """Build `toplevel` with Verilator and run the cocotb tests in `test_module`."""
     waves = os.environ.get("WAVES", "0") == "1"
     seed = os.environ.get("SEED")
-    build_dir = REPO_ROOT / "build" / "sim" / toplevel
+    build_dir = REPO_ROOT / "build" / "sim" / (build_name or toplevel)
 
     runner = get_runner("verilator")
     runner.build(
@@ -70,6 +72,7 @@ def run_cocotb(
     runner.test(
         test_module=test_module,
         hdl_toplevel=toplevel,
+        test_filter=testcase,
         build_dir=build_dir,
         test_dir=build_dir,  # sim outputs (dump.fst, logs) stay in build/sim/<top>/
         seed=seed,

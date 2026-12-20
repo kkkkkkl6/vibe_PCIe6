@@ -62,6 +62,37 @@ async def decoder_matches(dut):
     assert cases == N + 256
 
 
+@cocotb.test()
+async def our_decoder_all_syndromes(dut):
+    """Our decoder RTL vs. the reference decoder for every (check, parity) syndrome pair.
+
+    Both decoders depend on the data only through the syndromes (the syndromes themselves are
+    proven equal by scripts/formal_ref.sh) plus the final XOR correction. The received check and
+    parity bytes are free, so each of the 65536 syndrome pairs can be produced on purpose:
+    received ECC byte = correct ECC byte XOR wanted syndrome. Each group gets a different pair in
+    every step, so all three groups see all 65536 pairs."""
+    rng = random.Random(4)
+    data = bytes(rng.getrandbits(8) for _ in range(250))
+    good = flit_fec.encode(data)
+    for n in range(65536):
+        flit = bytearray(good)
+        for g in range(3):
+            pair = (n + 21845 * g) & 0xFFFF
+            sc, sp = pair >> 8, pair & 0xFF
+            flit[flit_fec.CHECK_POS[g]] ^= sc
+            flit[flit_fec.PARITY_POS[g]] ^= sp
+        dut.dec_in.value = _le(bytes(flit))
+        await Timer(1, unit="ns")
+        assert int(dut.our_dec_out.value) == int(dut.dec_out.value), f"pair {n}: data"
+        for name in ("no_error", "single_error", "unc_error"):
+            assert int(getattr(dut, f"our_{name}").value) == int(getattr(dut, name).value), f"pair {n}: {name}"
+        single = int(dut.single_error.value)
+        for g in range(3):
+            if (single >> g) & 1:
+                ref_idx = int(getattr(dut, f"err_byte{g}").value)
+                assert (int(dut.our_err_idx.value) >> (7 * g)) & 0x7F == ref_idx, f"pair {n} group {g}: index"
+
+
 @requires_attachments
 def test_fec_vs_reference_rtl():
     srcs = [ATT_DIR / f for f in ("ecc_84to86_encoder.sv", "ecc_86to84_decoder.sv",

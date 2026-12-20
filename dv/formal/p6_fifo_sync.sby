@@ -1,0 +1,18 @@
+# Sync FIFO: occupancy bounds and data integrity (one arbitrary item tracked), full proof by k-induction.
+[tasks]
+prove
+
+[options]
+prove: mode prove
+prove: depth 12
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+read -formal p6_fifo_sync.sv
+chparam -set WIDTH 4 -set DEPTH 4 p6_fifo_sync
+prep -top p6_fifo_sync
+
+[files]
+../../rtl/ctrl/common/p6_fifo_sync.sv

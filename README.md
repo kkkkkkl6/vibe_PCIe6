@@ -5,6 +5,7 @@ An open-source PCIe 6.0 controller IP (Transaction Layer, Data Link Layer, logic
 - Plan, scope, tools and milestones: [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md)
 - Tool setup: [docs/ENV_SETUP.md](docs/ENV_SETUP.md)
 - PHY architecture and PIPE interface: [docs/design/phy_arch.md](docs/design/phy_arch.md)
+- RTL conventions: [docs/design/rtl_conventions.md](docs/design/rtl_conventions.md)
 - Field reference (generated from `defs/fields/`): [docs/gen/fields.md](docs/gen/fields.md)
 - Requirement tracking: [dv/reqs/summary.md](dv/reqs/summary.md)
 - Short PCIe primer: [docs/explainers/pcie_layers.md](docs/explainers/pcie_layers.md)
@@ -33,7 +34,7 @@ make lint test formal syn  # run all checks
 
 ## Status
 
-M0 (setup), PH0 (PHY architecture), M1 (field definitions + requirement list) and M2 (Python reference models) done. Next: M3 (RTL primitives). See the milestone table in the plan.
+M0 (setup), PH0 (PHY architecture), M1 (field definitions + requirement list), M2 (Python reference models) and M3 (RTL primitives: 8b/10b, scramblers, flit CRC, FEC, FIFOs) done. Next: M4 (VIP base: PIPE agent, PHY partner model, link channel). See the milestone table in the plan.
 
 ## Spec
 

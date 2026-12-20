@@ -1,0 +1,21 @@
+# Async FIFO: with any ratio of the two clocks, it never overflows or underflows, and each side's
+# synchronized view of the other pointer is never ahead of reality. Proof by k-induction.
+[tasks]
+prove
+
+[options]
+prove: mode prove
+prove: depth 20
+multiclock on
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+read -formal p6_sync_2ff.sv p6_fifo_async.sv
+chparam -set WIDTH 2 -set DEPTH 4 p6_fifo_async
+prep -top p6_fifo_async
+
+[files]
+../../rtl/ctrl/common/p6_sync_2ff.sv
+../../rtl/ctrl/common/p6_fifo_async.sv

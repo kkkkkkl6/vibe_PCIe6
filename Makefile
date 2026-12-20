@@ -4,7 +4,7 @@
 #   make reqs      extract spec requirements into dv/reqs/ (needs the local spec text)
 #   make lint      Verilator lint + Verible lint
 #   make test      all cocotb/pytest tests      (TEST=dv/smoke to pick a folder, WAVES=1, SEED=n)
-#   make formal    all SymbiYosys jobs
+#   make formal    all SymbiYosys jobs (formal-ref: CRC/FEC vs. the spec's reference RTL, local only)
 #   make syn       Yosys synthesis of each unit (area report)
 #   make format    format all SystemVerilog with Verible
 #   make clean     remove build/
@@ -23,15 +23,29 @@ BUILD    := $(ROOT)/build
 # Units: <top module>:<filelist>. Each unit is linted and synthesized.
 # Add new RTL blocks here as they are written.
 UNITS := \
-  smoke_counter:dv/smoke/smoke.f
+  smoke_counter:dv/smoke/smoke.f \
+  p6_sync_2ff:rtl/ctrl/common/common.f \
+  p6_rst_sync:rtl/ctrl/common/common.f \
+  p6_fifo_sync:rtl/ctrl/common/common.f \
+  p6_fifo_async:rtl/ctrl/common/common.f \
+  p6_enc_8b10b:rtl/ctrl/mac/mac.f \
+  p6_dec_8b10b:rtl/ctrl/mac/mac.f \
+  p6_scrambler:rtl/ctrl/mac/mac.f \
+  p6_flit_crc:rtl/ctrl/flit/flit.f \
+  p6_fec_enc:rtl/ctrl/flit/flit.f \
+  p6_fec_dec:rtl/ctrl/flit/flit.f
 
 # Testbench-only modules: linted, not synthesized.
 TB_UNITS := \
-  p6_fields_xcheck:dv/unit/fields/fields.f
+  p6_fields_xcheck:dv/unit/fields/fields.f \
+  tb_8b10b:dv/unit/enc8b10b/tb.f \
+  tb_flit_ecc:dv/unit/flit/tb.f
 
 # SymbiYosys jobs (.sby files).
 FORMAL_JOBS := \
-  dv/smoke/smoke_counter.sby
+  dv/smoke/smoke_counter.sby \
+  dv/formal/p6_fifo_sync.sby \
+  dv/formal/p6_fifo_async.sby
 
 # All SystemVerilog files checked by Verible.
 SV_FILES = $(shell find rtl simmodel dv -name '*.sv' -o -name '*.svh' 2>/dev/null)
@@ -39,7 +53,7 @@ SV_FILES = $(shell find rtl simmodel dv -name '*.sv' -o -name '*.svh' 2>/dev/nul
 unit_top  = $(word 1,$(subst :, ,$(1)))
 unit_list = $(word 2,$(subst :, ,$(1)))
 
-.PHONY: help setup gen gen-check reqs lint lint-verilator lint-verible test formal syn format clean
+.PHONY: help setup gen gen-check reqs formal-ref lint lint-verilator lint-verible test formal syn format clean
 
 help:
 	@sed -n '2,11p' $(ROOT)/Makefile | sed 's/^# //'
@@ -55,6 +69,10 @@ gen-check:
 
 reqs:
 	$(PY) $(ROOT)/scripts/extract_reqs.py
+
+# Equivalence of flit CRC / FEC RTL with the PCI-SIG reference RTL (needs the local spec attachments).
+formal-ref:
+	PY=$(PY) bash $(ROOT)/scripts/formal_ref.sh
 
 lint: lint-verilator lint-verible
 
@@ -86,7 +104,7 @@ syn:
 	@for u in $(UNITS); do \
 	  top=$${u%%:*}; fl=$${u#*:}; \
 	  echo "[syn] yosys $$top"; \
-	  yosys -q -l $(BUILD)/syn/$$top.log -p "plugin -i slang; read_slang -f $$fl --top $$top; synth -top $$top; tee -o $(BUILD)/syn/$$top.stat stat; check -assert"; \
+	  yosys -q -l $(BUILD)/syn/$$top.log -p "plugin -i slang; read_slang --max-constexpr-steps 200000000 -f $$fl --top $$top; synth -top $$top; tee -o $(BUILD)/syn/$$top.stat stat; check -assert"; \
 	  grep -E "cells$$|Chip area" $(BUILD)/syn/$$top.stat | head -3; \
 	done
 
