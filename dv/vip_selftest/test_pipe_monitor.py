@@ -1,0 +1,148 @@
+"""PIPE monitor checks: a clean handshake sequence gives no errors, and each rule, broken on
+purpose, is reported. The PIPE signals are driven by hand here (no PHY model, no partner)."""
+
+from __future__ import annotations
+
+import cocotb
+from cocotb.clock import Clock
+from cocotb.triggers import ClockCycles, RisingEdge
+
+from dv.common.runner import run_cocotb
+from dv.vip.pipe.monitor import RESET_TIMEOUT, PipeMonitor
+from dv.vip.pipe.pipe_if import PD_CODE, RXSTATUS_DETECTED, PipeIf
+
+P0, P1 = PD_CODE["P0"], PD_CODE["P1"]
+
+
+async def _setup(dut):
+    """Clock, all inputs at rest, monitor running, Reset# released, PhyStatus dropped (in P1)."""
+    cocotb.start_soon(Clock(dut.pclk, 16, unit="ns").start())
+    for name in ("tx_detect_rx", "tx_data", "tx_data_valid", "rx_standby", "rx_data", "rx_clk", "rx_valid",
+                 "rx_elec_idle", "rx_status", "pclk_change_ok", "rate", "pclk_rate", "tx_elec_idle"):
+        getattr(dut, name).value = 0
+    dut.width.value = 3
+    dut.power_down.value = P1
+    dut.reset_n.value = 0
+    dut.phy_status.value = 1
+    mon = PipeMonitor(PipeIf(dut, 1))
+    cocotb.start_soon(mon.run())
+    await ClockCycles(dut.pclk, 3)
+    dut.reset_n.value = 1
+    await ClockCycles(dut.pclk, 5)
+    dut.phy_status.value = 0
+    await ClockCycles(dut.pclk, 2)
+    return mon
+
+
+async def _pulse_phy_status(dut, rx_status: int = 0):
+    dut.phy_status.value = 1
+    dut.rx_status.value = rx_status
+    await RisingEdge(dut.pclk)
+    dut.phy_status.value = 0
+    dut.rx_status.value = 0
+
+
+async def _power(dut, pd: int):
+    dut.power_down.value = pd
+    await ClockCycles(dut.pclk, 3)
+    await _pulse_phy_status(dut)
+    await ClockCycles(dut.pclk, 2)
+
+
+async def _detect(dut):
+    dut.tx_detect_rx.value = 1
+    await ClockCycles(dut.pclk, 4)
+    await _pulse_phy_status(dut, RXSTATUS_DETECTED)
+    dut.tx_detect_rx.value = 0
+    await ClockCycles(dut.pclk, 2)
+
+
+async def _toggle_txv(dut, cycles: int, stuck: bool = False):
+    for k in range(cycles):
+        dut.tx_data_valid.value = 1 if stuck else k % 2
+        await RisingEdge(dut.pclk)
+
+
+def _has(mon: PipeMonitor, rule: str) -> bool:
+    return any(rule in e for e in mon.errors)
+
+
+@cocotb.test()
+async def clean_sequence(dut):
+    mon = await _setup(dut)
+    await _detect(dut)
+    strobe = cocotb.start_soon(_toggle_txv(dut, 1000))   # TxDataValid runs every other PCLK, always
+    await _power(dut, P0)
+    await ClockCycles(dut.pclk, 20)
+    await _power(dut, P1)
+    strobe.cancel()
+    await _detect(dut)
+    assert not mon.errors, mon.errors
+    kinds = [e.kind for e in mon.events]
+    assert kinds.count("detect_done") == 2 and kinds.count("power_done") == 2 and "phy_ready" in kinds
+    assert mon.tx_words > 0
+
+
+@cocotb.test()
+async def rst_phystatus_stuck(dut):
+    cocotb.start_soon(Clock(dut.pclk, 16, unit="ns").start())
+    dut.reset_n.value = 0
+    dut.phy_status.value = 1
+    dut.power_down.value = P1
+    mon = PipeMonitor(PipeIf(dut, 1))
+    cocotb.start_soon(mon.run())
+    await ClockCycles(dut.pclk, 3)
+    dut.reset_n.value = 1
+    await ClockCycles(dut.pclk, RESET_TIMEOUT + 10)
+    assert _has(mon, "PIPE-RST"), mon.errors
+
+
+@cocotb.test()
+async def pd_change_before_phystatus(dut):
+    mon = await _setup(dut)
+    dut.power_down.value = P0
+    await ClockCycles(dut.pclk, 2)
+    dut.power_down.value = P1          # second change, no PhyStatus yet
+    await ClockCycles(dut.pclk, 3)
+    assert _has(mon, "PIPE-PD"), mon.errors
+
+
+@cocotb.test()
+async def detect_outside_p1(dut):
+    mon = await _setup(dut)
+    await _power(dut, P0)
+    dut.tx_detect_rx.value = 1
+    await ClockCycles(dut.pclk, 3)
+    assert _has(mon, "PIPE-DET"), mon.errors
+
+
+@cocotb.test()
+async def detect_dropped_early(dut):
+    mon = await _setup(dut)
+    dut.tx_detect_rx.value = 1
+    await ClockCycles(dut.pclk, 2)
+    dut.tx_detect_rx.value = 0         # no PhyStatus yet
+    await ClockCycles(dut.pclk, 3)
+    assert _has(mon, "PIPE-DET"), mon.errors
+
+
+@cocotb.test()
+async def rxstatus_without_phystatus(dut):
+    mon = await _setup(dut)
+    dut.rx_status.value = RXSTATUS_DETECTED
+    await ClockCycles(dut.pclk, 2)
+    assert _has(mon, "PIPE-RXST"), mon.errors
+
+
+@cocotb.test()
+async def txdatavalid_stuck(dut):
+    mon = await _setup(dut)
+    await _power(dut, P0)
+    await _toggle_txv(dut, 10, stuck=True)
+    assert _has(mon, "PIPE-TXV"), mon.errors
+
+
+def test_pipe_monitor():
+    run_cocotb(filelist="dv/vip_selftest/tb.f", toplevel="tb_vip_pipe",
+               test_module="dv.vip_selftest.test_pipe_monitor", parameters={"NUM_LANES": 1},
+               build_name="tb_vip_pipe_x1")

@@ -387,7 +387,7 @@ Each milestone ends with a pass/fail "done when" test. Status: ⬜ not started, 
 | M1 | Spec extraction: TLP header, DLP, TS1/TS2 field tables in YAML + generator; PIPE boundary decision; requirement list (`requirements.csv`) | Generated SV package and Python codec agree bit for bit in a cocotb cross-check; P0 requirements tagged | ✅ |
 | M2 | Python reference models: 8b/10b, scramblers, flit CRC, FEC, flit pack/unpack, TLP encode/decode, credit math | All spec examples/tables (App. B, C, J, K, Table 4-15) pass as pytest tests; random pack → unpack round trips pass | ✅ |
 | M3 | RTL primitives: 8b/10b, scrambler, flit CRC, FEC enc/dec, FIFOs, sync cells | Each matches the model on random input; formal equivalence passes for CRC and FEC (vs. the PCI-SIG reference RTL, `make formal-ref`); FIFOs proven with k-induction | ✅ |
-| M4 | VIP base: PIPE agent, PHY partner model (LTSSM), link channel model | VIP trains against **itself** (VIP ↔ VIP) to L0 at 2.5 GT/s, x1 to x16, with skew/reversal/polarity | ⬜ |
+| M4 | VIP base: PIPE agent, PHY partner model (LTSSM), link channel model | VIP trains against **itself** (VIP ↔ VIP) to L0 at 2.5 GT/s, x1 to x16, with skew/reversal/polarity | ✅ |
 | M5 | RTL LTSSM + Ordered Sets + lane handling at 2.5 GT/s | DUT trains with the VIP to L0 in Flit Mode, x1/x4/x16, with lane reversal, polarity and skew; FSM coverage of the P0 states 100% | ⬜ |
 | M6 | Flit layer + DLL: pack/unpack, DLP, replay with Standard Nak, DL state machine, Feature Exchange, FC init | **DL_Up** reached; idle flits flow; injected CRC/FEC errors are recovered by replay; credit init values match | ⬜ |
 | M7 | TL + basic config space: headers, credits, MemRd/MemWr/Cpl, Cfg Type 0, receive checks, ordering | **First light:** the VIP Root Complex enumerates the Endpoint (reads IDs, walks capabilities, sizes and assigns BARs) and runs 1,000 random reads/writes with a clean scoreboard | ⬜ |
@@ -396,7 +396,7 @@ Each milestone ends with a pass/fail "done when" test. Status: ⬜ not started, 
 | M10 | Power: L1, L0p, D3hot, PME | L1 and L0p entry/exit while traffic runs, with no lost or duplicated TLPs | ⬜ |
 | M11 | **v1.0 sign-off** | Coverage goals met (§7.8); all P0–P2 requirements mapped; Yosys synthesis clean; OpenSTA timing estimate on ASAP7 reported; user guide + integration guide written | ⬜ |
 | M12+ | Tier 2: 8/16/32 GT/s, Non-Flit Mode, Root Port, back-to-back RTL tests, FPGA demo | Defined when we get there | ⬜ |
-| VIP | Grows with each milestone: PIPE agent (M4), flit/DLL checkers (M6), TL agent + scoreboard + register model (M7), error and PM sequences (M9, M10) | Each checker has a test that injects the violation and sees it caught | ⬜ |
+| VIP | Grows with each milestone: PIPE agent (M4), flit/DLL checkers (M6), TL agent + scoreboard + register model (M7), error and PM sequences (M9, M10) | Each checker has a test that injects the violation and sees it caught | 🚧 |
 
 **Order explained:** this is the same order used to bring up real hardware. First get the link trained (M5), then make it reliable (M6), then send packets (M7), then go fast (M8). Each step can be tested on its own before the next one starts. The VIP is built one step ahead of the RTL (M4 before M5), so each RTL block has something to talk to.
 

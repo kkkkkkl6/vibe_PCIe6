@@ -39,7 +39,8 @@ UNITS := \
 TB_UNITS := \
   p6_fields_xcheck:dv/unit/fields/fields.f \
   tb_8b10b:dv/unit/enc8b10b/tb.f \
-  tb_flit_ecc:dv/unit/flit/tb.f
+  tb_flit_ecc:dv/unit/flit/tb.f \
+  tb_vip_pipe:dv/vip_selftest/tb.f
 
 # SymbiYosys jobs (.sby files).
 FORMAL_JOBS := \

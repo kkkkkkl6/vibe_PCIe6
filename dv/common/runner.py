@@ -49,6 +49,7 @@ def run_cocotb(
     build_args: Sequence[str] = (),
     testcase: str | None = None,
     build_name: str | None = None,
+    extra_env: Mapping[str, str] | None = None,
 ) -> None:
     """Build `toplevel` with Verilator and run the cocotb tests in `test_module`."""
     waves = os.environ.get("WAVES", "0") == "1"
@@ -78,7 +79,8 @@ def run_cocotb(
         seed=seed,
         waves=waves,
         results_xml=str(results_xml),
-        extra_env={"PYTHONPATH": os.pathsep.join(filter(None, [str(REPO_ROOT), os.environ.get("PYTHONPATH")]))},
+        extra_env={"PYTHONPATH": os.pathsep.join(filter(None, [str(REPO_ROOT), os.environ.get("PYTHONPATH")])),
+                   **(extra_env or {})},
     )
     # The runner does not raise on failing cocotb tests, so check the results here.
     num_tests, num_failed = get_results(results_xml)

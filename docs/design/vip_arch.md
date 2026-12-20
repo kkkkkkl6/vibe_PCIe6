@@ -1,0 +1,151 @@
+# VIP architecture (M4: PIPE agent, link partner, link channel)
+
+The VIP is the controller's test partner. It is written in Python (cocotb + pyuvm) and shares no code with the RTL. It uses the Python reference models (`refmodel/`) for 8b/10b, the scrambler, flits and the generated field definitions.
+
+## 1. Structure
+
+```
+            ┌──────────── tb_vip_pipe (Verilator) ────────────┐
+ MAC side   │                     PIPE                        │   PHY side
+ M4: VIP partner (PipeMacComp) ──▶ signals ◀── PIPE PHY agent (PipePhyAgent)
+ M5: RTL controller (DUT)          │            driver = PipePhyModel, monitor = PipeMonitor
+            └─────────────────────────────────────────────────┘        │
+                                                                 link channel (side a)
+                                                                       │  skew, polarity,
+                                                                       │  lane reversal, BER
+                                                                 link channel (side b)
+                                                                       │
+                                                         far link partner (LinkPartnerComp)
+                                                         LTSSM + 8b/10b + flits, Root Port or Endpoint
+```
+
+| Folder | Contents | Needs a simulator |
+|---|---|---|
+| `dv/vip/link/` | Link partner (LTSSM, lanes, deskew, flits), channel model, configuration | No: runs in plain Python too |
+| `dv/vip/pipe/` | PIPE signal bundle, PIPE PHY model, PIPE MAC adapter, PIPE monitor, pyuvm components | Yes (cocotb) |
+| `dv/vip_selftest/` | VIP-against-VIP tests and the PIPE testbench top `tb_vip_pipe.sv` | Partly |
+
+## 2. Components
+
+| Component | File | UVM role | Synopsys VIP equivalent | What it does |
+|---|---|---|---|---|
+| `LinkPartner` | `link/partner.py` | Behavioral model | PCIe VIP device (link partner) | A full logical PHY at 2.5 GT/s: LTSSM, TS1/TS2, SKP, lane deskew, polarity, lane reversal, IDLE Flits / Idle data. Root Port (`Role.DOWNSTREAM`) or Endpoint (`Role.UPSTREAM`) |
+| `LaneRx`, `LaneParser`, `LaneTx` | `link/lane.py` | — | Serial/PIPE receiver of the VIP | Comma alignment, polarity inversion, 8b/10b decode with disparity check, Ordered Set parsing, descrambling |
+| `LinkChannel` | `link/channel.py` | — | Serial link / interconnect model | Bit streams per lane with skew, polarity, lane reversal, missing lanes, random bit errors |
+| `DirectPort` | `link/channel.py` | — | Serial interface of the VIP | Connects a partner straight to the channel |
+| `PipePhyModel` | `pipe/phy_model.py` | Driver of `PipePhyAgent` | PIPE PHY model of the VIP ("PHY mode") | Plays the PHY for a MAC: reset, PowerDown, receiver detection, TxData → channel, channel → RxData / RxCLK |
+| `PipeMacAdapter` + `PipeMacPort` | `pipe/mac_adapter.py` | Driver of `PipeMacComp` | PIPE MAC model of the VIP ("MAC mode") | Lets a `LinkPartner` drive the MAC side of PIPE. M4 stand-in for the controller; PH4 PIPE MAC agent for the PHY |
+| `PipeMonitor` | `pipe/monitor.py` | Monitor (analysis port `ap`) | PIPE monitor / protocol checker | Reports PIPE handshakes as `PipeEvent`s and checks the PIPE rules in §5 |
+| `PipePhyAgent` | `pipe/agents.py` | Agent (active / passive) | PIPE agent | Monitor always; PHY driver when active (`is_active` in ConfigDB) |
+| `LinkPartnerComp`, `PipeMacComp` | `pipe/agents.py` | Components | — | pyuvm wrappers of the far and near partners |
+
+**Time base.** One partner tick is one Symbol time (4 ns at 2.5 GT/s). The PIPE PHY model owns line time: every 2 PCLKs it moves 80 bits per lane in each direction and calls `channel.advance(80)`, which runs the far partner for 8 ticks. The PIPE MAC adapter runs the near partner for 8 ticks per TxDataValid.
+
+## 3. Link partner LTSSM (2.5 GT/s)
+
+| State | Spec | Sends | Leaves when | Status |
+|---|---|---|---|---|
+| Detect.Quiet | 4.2.7.1.1 | Electrical Idle | 12 ms or Electrical Idle exit on any lane | ✅ |
+| Detect.Active | 4.2.7.1.2 | Receiver detection | All lanes found → Polling; none → Quiet; some → wait 12 ms, detect again, same lanes → Polling | ✅ |
+| Polling.Active | 4.2.7.2.1 | TS1, PAD/PAD | ≥ 1024 TS1 sent and 8 consecutive TS1/TS2 (PAD) on all lanes; 24 ms timeout path | ✅ (Compliance path → Detect, logged) |
+| Polling.Configuration | 4.2.7.2.3 | TS2, PAD/PAD | 8 consecutive TS2 on any lane and 16 TS2 sent after the first one received; records the partner's Flit Mode bit | ✅ |
+| Configuration.Linkwidth.Start | 4.2.7.3.1 | DSP: TS1 Link N / PAD. USP: TS1 PAD / PAD, then echoes N | DSP: 2 TS1 with its Link number; USP: 2 TS1 with a Link number on its lanes | ✅ |
+| Configuration.Linkwidth.Accept | 4.2.7.3.2 | DSP: Lane numbers 0..w-1 (widest group with lane 0, or the top lane with reversal). USP: received numbers, or its own when it cannot reverse | Link formed → Lanenum.Wait; Flit_Mode_Enabled set here | ✅ |
+| Configuration.Lanenum.Wait | 4.2.7.3.4 | TS1 with Link and Lane numbers | Lane numbers changed (DSP, USP), or TS2 received (USP) | ✅ |
+| Configuration.Lanenum.Accept | 4.2.7.3.3 | TS1 | DSP: numbers match, or are reversed and it can reverse → Complete; subset → narrower Link. USP: 2 TS2 that match → Complete | ✅ |
+| Configuration.Complete | 4.2.7.3.5 | TS2 with the agreed numbers; unused lanes go idle | 8 TS2 with matching numbers and same rate ID on all lanes, 16 TS2 sent, deskew done | ✅ |
+| Configuration.Idle | 4.2.7.3.6 | IDLE Flits (Flit Mode) or Idle data | Flit Mode: 2 IDLE Flits received and 4 sent after the first; Non-Flit: 8 Idle symbol times and 16 sent | ✅ |
+| L0 | 4.2.7.5 | IDLE Flits / Idle data, SKP every 1180 Symbol times at a flit boundary | — | ✅ |
+
+**Lane rules used by the partner**
+
+| Rule | Spec | How |
+|---|---|---|
+| Polarity inversion | 4.2.5.5 | TS identifiers decode as D21.5 (TS1) or the inverted D5.2 (TS2) → flip that lane, re-lock |
+| Lane-to-lane deskew | 4.2.5.12 | Arrival time of each lane's TS2 COM (before the deskew FIFO) → delay the early lanes; checked on the next TS2. Limit `max_deskew` = 8 Symbols (spec: 20 ns = 5) |
+| Lane reversal | 4.2.5.11, 4.2.7.3 | Optional on each side (`lane_reversal`). Logical lane of a physical lane = the Lane number agreed in Configuration.Complete |
+| Skew settling | 4.2.7.3.1 | When some lanes meet a Configuration condition, wait `settle_ticks` for the others before picking the width |
+| Flit striping | 4.2.3 | Flit byte k on logical lane k mod width; flits start after the last TS2 / SKP Ordered Set |
+| SKP | 4.2.8.1, 4.2.8.4 | COM + 3 SKP every `skp_interval` Symbol times; received SKP Ordered Sets may have 1–5 SKPs |
+
+**Not modeled yet**
+
+| Feature | Spec | Planned |
+|---|---|---|
+| Recovery, speed change, equalization, 1b/1b, 64 GT/s | 4.2.7.4, 4.2.3.1 | M8 |
+| Hot Reset, Disabled, Loopback, Polling.Compliance | 4.2.7.2.2, 4.2.7.9–4.2.7.11 | With the RTL features that need them |
+| Modified TS1/TS2, Alternate Protocols, upconfigure, crosslinks | 4.2.5.1, 4.2.5.2 | Not in v1.0 |
+| Clock offset (ppm) and SKP removal by an elastic buffer | 4.2.8 | With the RTL elastic buffer (M5) |
+| DLL / flit retry / TLP traffic | Ch. 3, 4.2.3.4 | M6, M7 |
+
+## 4. Link channel
+
+| Knob (`ChannelConfig`) | Meaning | Default |
+|---|---|---|
+| `lanes_a`, `lanes_b` | Lanes on each side; wires = the smaller number. Lanes without a wire see no receiver | — |
+| `reversal` | Side-a lane i ↔ side-b lane n-1-i | off |
+| `skew_ab`, `skew_ba` | Extra delay per wire and direction, in UI | 0 |
+| `invert_ab`, `invert_ba` | D+/D- swapped per wire and direction | off |
+| `ber` | Random bit error rate on every wire | 0 |
+| `base_delay_ui` | Flight time common to all lanes | 40 UI |
+| `ChannelConfig.random(...)` | Random skew 0–50 UI (20 ns, Table 8-11 LRX-SKEW at 2.5 GT/s) and random polarity | — |
+
+## 5. PIPE PHY agent
+
+| Handshake | PIPE | VIP PHY model behavior |
+|---|---|---|
+| Reset | §8.2 | PhyStatus = 1 while Reset# is low, drops 8 PCLKs after Reset# rises |
+| PowerDown change | §8.3 | New state after 4 PCLKs, then one PhyStatus pulse. P0, P1, P2 accepted |
+| Receiver detection | §8.7 | TxDetectRx in P1 → after 6 PCLKs one PhyStatus pulse with RxStatus = 011b on lanes the channel connects |
+| Transmit | Tables 3-1, 6-1 | In P0, TxData sent when TxDataValid = 1; each TxElecIdle bit idles 2 symbols |
+| Receive | §6.2.1, Table 6-8 | RxData every 2 PCLKs with RxCLK; raw bits, not symbol-aligned (the MAC aligns); RxElecIdle when the whole word is idle; RxValid = 1 in P0 |
+| Rate / width | phy_arch.md §4 | Only 2.5 GT/s, 80-bit width, 62.5 MHz PCLK in M4 (anything else is reported) |
+
+**PIPE monitor checks** (each one is broken on purpose in `dv/vip_selftest/test_pipe_monitor.py`)
+
+| ID | Rule | PIPE |
+|---|---|---|
+| PIPE-RST | PhyStatus deasserts within 1000 PCLKs after Reset# | §8.2 |
+| PIPE-PD | PowerDown does not change again before the PhyStatus of the last change | §8.3 |
+| PIPE-DET | TxDetectRx only in P1 and held until PhyStatus | §8.7 |
+| PIPE-RXST | RxStatus "receiver detected" only with PhyStatus | §8.7 |
+| PIPE-TXV | TxDataValid toggles every PCLK in P0 (2.5 GT/s, 80 bits) | Table 3-1 |
+
+**Link partner checks** (counters in `LinkPartner.stats`; tests require them to stay 0 in L0)
+
+| Counter | Counts |
+|---|---|
+| `l0_errors` | In L0: bad flits, code errors, non-idle data, lanes out of step |
+| `flits_bad` | Flits that fail CRC after FEC correction (§4.2.3.4.2 valid flit) |
+| `lane_misaligned` | Symbol times where only some configured lanes had data (deskew wrong) |
+| `flit_cut` | An Ordered Set arrived in the middle of a flit |
+| `rx_os_errors` | Bad Ordered Sets, unexpected K symbols, 8b/10b code errors |
+
+## 6. Configuration (`LinkConfig`)
+
+| Field | Meaning | Default |
+|---|---|---|
+| `role` | `DOWNSTREAM` (Root Port) or `UPSTREAM` (Endpoint) | — |
+| `num_lanes` | Physical lanes of the port | 1 |
+| `flit_mode` | Advertise Flit Mode | on |
+| `link_speeds` | Advertised Supported Link Speeds | up to 64 GT/s |
+| `link_number` | Link number a Downstream Port sends | 0 |
+| `lane_reversal` | Lane reversal supported | on |
+| `fast_sim` | Short LTSSM timeouts (Detect.Quiet 2 µs, 2 ms timers 40 µs, ...) | on |
+| `ts1_polling` | TS1s sent in Polling.Active | 1024 (spec) |
+| `skp_interval` | Symbol times between SKP Ordered Sets | 1180 |
+| `settle_ticks`, `max_deskew` | Skew handling (§3) | 64, 8 |
+
+## 7. Tests
+
+| Test | File | Shows |
+|---|---|---|
+| `test_train_to_l0` | `test_link_train.py` | x1, x2, x4, x8, x16, clean and with skew + polarity + reversal: L0, Flit Mode, matching lane numbers, one polarity flip per inverted wire, 4000 Symbol times of error-free IDLE Flits |
+| `test_train_reversed_lanes`, `test_reversal_one_side` | `test_link_train.py` | Reversed board, reversal done by either end |
+| `test_width_mismatch` | `test_link_train.py` | x16↔x4, x4↔x16, x8↔x2, x16↔x1 train at the narrower width |
+| `test_no_flit_mode` | `test_link_train.py` | One side without Flit Mode: both train in Non-Flit Mode |
+| `test_reversal_unsupported_does_not_train`, `test_skew_too_large_is_flagged`, `test_bit_errors_in_l0_are_reported`, `test_detect_no_partner` | `test_link_train.py` | Cases that must fail are seen to fail |
+| `test_pipe_selftrain` | `test_pipe_selftrain.py` | Over PIPE in Verilator: x1, x4, x8, x16; near end as Endpoint or Root Port; PIPE handshakes seen by the monitor, no monitor errors |
+| `test_pipe_monitor` | `test_pipe_monitor.py` | Clean PIPE sequence passes; each PIPE check fires when broken |
+
+Run them with `make test TEST=dv/vip_selftest`. `SEED=n` changes the channel's random skew and polarity.
