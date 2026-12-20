@@ -1,0 +1,129 @@
+# Maps spec sections to project priority (see docs/PROJECT_PLAN.md §1.1).
+# Used by scripts/extract_reqs.py. The longest matching section prefix wins:
+# "2.3" matches 2.3, 2.3.1, 2.3.1.1 ... but not 2.30.
+#
+#   P0, P1, P2  controller v1.0 priorities      P3     Tier 2 (Non-Flit Mode, 8-32 GT/s, Root Port)
+#   later       Tier 3 features                 PHY    covered by the PHY track
+#   out         not applicable to this IP (Switch-only, Retimer, ...)
+# Anything not matched is "unassigned" and listed in dv/reqs/summary.md for review.
+# A per-requirement override goes in the priority_override column of dv/reqs/requirements.csv.
+
+default: unassigned
+
+rules:
+  # Chapter 1 is an overview
+  "1": out
+
+  # Chapter 2 Transaction Layer
+  "2.1": P0
+  "2.2": P0
+  "2.2.1.1": P3          # Non-Flit Mode header fields
+  "2.2.3": P3            # TLP Digest (Non-Flit Mode only)
+  "2.2.5.1": P3          # Byte Enables, Non-Flit Mode
+  "2.2.6.2": P1          # Transaction ID / tags
+  "2.2.7.1": P3          # Requests, Non-Flit Mode
+  "2.2.8": P1            # Messages
+  "2.2.8.4": out         # Locked transactions (Endpoint does not support Lock)
+  "2.2.8.5": later       # Slot Power Limit
+  "2.2.8.7": P1
+  "2.2.8.8": later       # LTR
+  "2.2.8.9": later       # OBFF
+  "2.2.8.10": later      # PTM
+  "2.2.8.11": later      # IDE
+  "2.2.9.1": P3          # Completions, Non-Flit Mode
+  "2.2.10": P1           # TLP Prefixes (Flit Mode local prefix)
+  "2.2.10.1": P3
+  "2.2.10.4": P3
+  "2.3": P0
+  "2.3.2": P1            # Completion handling
+  "2.4": P0
+  "2.5": P1              # VC/TC rules (VC0 only in v1)
+  "2.6": P0
+  "2.7": P2
+  "2.7.1": P3            # ECRC
+  "2.8": P1              # Completion Timeout
+  "2.9": P0
+
+  # Chapter 3 Data Link Layer
+  "3": P0
+  "3.6.2.1": P3          # LCRC / sequence numbers, Non-Flit Mode
+  "3.6.2.2": P3
+  "3.6.3": P3
+
+  # Chapter 4 Physical Layer, logical
+  "4.1": P0
+  "4.2": P0
+  "4.2.2": P3            # 128b/130b (8-32 GT/s)
+  "4.2.2.5": P1          # Precoding rules (also used at 64 GT/s)
+  "4.2.3.1": P1          # 1b/1b, PAM4, Gray coding, precoding at 64 GT/s
+  "4.2.4": P1            # Equalization
+  "4.2.5.2": later       # Alternate Protocol Negotiation
+  "4.2.5.6": out         # FTS (L0s; not used in Flit Mode)
+  "4.2.6.6": out         # L0s
+  "4.2.6.7": P2          # L0p
+  "4.2.6.8": P2          # L1
+  "4.2.6.9": P2          # L2
+  "4.2.6.11": P1         # Loopback
+  "4.2.7.4.2": P1        # Recovery.Equalization
+  "4.2.7.4.3": P1        # Recovery.Speed
+  "4.2.7.6": out         # L0s
+  "4.2.7.7": P2          # L1
+  "4.2.7.8": P2          # L2
+  "4.2.7.9": P1          # Disabled
+  "4.2.7.10": P1         # Loopback
+  "4.2.9": P3            # Compliance patterns
+  "4.2.10": P3
+  "4.2.11": P3
+  "4.2.12": P3
+  "4.2.13": P3
+  "4.2.14": P3
+  "4.2.15": P3
+  "4.2.16": P3
+  "4.2.17": P3
+  "4.2.18": later        # Lane Margining at the Receiver
+  "4.3": out             # Retimers
+
+  # Chapter 5 Power Management
+  "5": P2
+  "5.10": later          # SR-IOV PM
+  "5.11": out            # PCI bridges
+
+  # Chapter 6 System Architecture
+  "6": later
+  "6.1": P1              # Interrupts, PME
+  "6.2": P1              # Errors, AER
+  "6.5": out             # Locked transactions
+  "6.6": P0              # Reset rules
+  "6.7": out             # Hot-Plug (Downstream Port feature)
+  "6.10": out            # Root Complex topology discovery
+  "6.11": P1             # Link speed management
+  "6.15": P2             # AtomicOps
+  "6.26": out            # Flattening Portal Bridge
+
+  # Chapter 7 Configuration
+  "7": later
+  "7.1": P0
+  "7.2": P0
+  "7.3": P0
+  "7.4": P0
+  "7.5.1": P0
+  "7.5.1.3": P3          # Type 1 header (Root Port)
+  "7.5.2": P2            # PCI Power Management Capability
+  "7.5.3": P0            # PCI Express Capability
+  "7.6": P0              # Extended capability structure
+  "7.7.1": P1            # MSI
+  "7.7.2": P1            # MSI-X
+  "7.7.3": P1            # Secondary PCIe
+  "7.7.4": P1            # Data Link Feature
+  "7.7.5": P1            # Physical Layer 16.0 GT/s
+  "7.7.6": P1            # Physical Layer 32.0 GT/s
+  "7.7.7": P1            # Physical Layer 64.0 GT/s
+  "7.7.8": P1            # Flit Logging
+  "7.8.4": P1            # AER
+  "7.8.13": P1           # Flit Error Injection
+  "7.9.3": P1            # Device Serial Number
+
+  # Chapters 8-10
+  "8": PHY
+  "9": later             # SR-IOV
+  "10": later            # ATS

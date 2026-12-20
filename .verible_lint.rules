@@ -3,3 +3,5 @@
 +line-length=length:120
 # Explicit storage type on parameters ("parameter int unsigned X") is required.
 +explicit-parameter-storage-type
+# Parameters and localparams are ALL_CAPS (e.g. FLIT_BYTES).
++parameter-name-style=localparam_style:ALL_CAPS;parameter_style:ALL_CAPS

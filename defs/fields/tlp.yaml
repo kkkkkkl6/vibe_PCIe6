@@ -1,0 +1,282 @@
+# Flit Mode TLP header formats. PCIe 6.0 §2.2.1.2, §2.2.7.2, §2.2.8, §2.2.9.2, §2.2.10.3, §2.2.11.
+
+structs:
+  tlp_dw0:
+    bytes: 4
+    ref: "2.2.1.2, Figure 2-6"
+    fields:
+      - {name: tlp_type, loc: "B0[7:0]", desc: "TLP type, Table 2-5 (see tlp_type_info)"}
+      - {name: tc,       loc: "B1[7:5]", desc: "Traffic Class"}
+      - {name: ohc,      loc: "B1[4:0]", desc: "OHC present bits: [0] A, [1] B, [2] C, [4:3] E1/E2/E4"}
+      - {name: ts,       loc: "B2[7:5]", desc: "Trailer Size", enum: tlp_trailer}
+      - {name: attr,     loc: "B2[4:2]", desc: "Attr[2:0]: [2] IDO, [1] RO, [0] No Snoop"}
+      - {name: length,   loc: "B2[1:0] B3[7:0]", desc: "Payload length in DW (0 = 1024)"}
+
+  tlp_mem32:
+    bytes: 12
+    ref: "2.2.7.2, Figure 2-40"
+    include: [tlp_dw0]
+    fields:
+      - {name: requester_id, loc: "B4[7:0] B5[7:0]"}
+      - {name: ep,           loc: "B6[7]", desc: "Poisoned"}
+      - {name: tag,          loc: "B6[5:0] B7[7:0]", desc: "14-bit Tag"}
+      - {name: addr,         loc: "B8[7:0] B9[7:0] B10[7:0] B11[7:2]", desc: "Address[31:2]"}
+      - {name: at,           loc: "B11[1:0]", desc: "Address Type"}
+
+  tlp_mem64:
+    bytes: 16
+    ref: "2.2.7.2, Figure 2-39"
+    include: [tlp_dw0]
+    fields:
+      - {name: requester_id, loc: "B4[7:0] B5[7:0]"}
+      - {name: ep,           loc: "B6[7]"}
+      - {name: tag,          loc: "B6[5:0] B7[7:0]"}
+      - {name: addr_hi,      loc: "B8[7:0] B9[7:0] B10[7:0] B11[7:0]", desc: "Address[63:32]"}
+      - {name: addr_lo,      loc: "B12[7:0] B13[7:0] B14[7:0] B15[7:2]", desc: "Address[31:2]"}
+      - {name: at,           loc: "B15[1:0]"}
+
+  tlp_io:
+    bytes: 12
+    ref: "2.2.7.2, Figure 2-41"
+    include: [tlp_dw0]
+    fields:
+      - {name: requester_id, loc: "B4[7:0] B5[7:0]"}
+      - {name: ep,           loc: "B6[7]"}
+      - {name: tag,          loc: "B6[5:0] B7[7:0]"}
+      - {name: addr,         loc: "B8[7:0] B9[7:0] B10[7:0] B11[7:2]", desc: "Address[31:2]"}
+
+  tlp_cfg:
+    bytes: 12
+    ref: "2.2.7.2, Figure 2-42"
+    include: [tlp_dw0]
+    fields:
+      - {name: requester_id, loc: "B4[7:0] B5[7:0]"}
+      - {name: ep,           loc: "B6[7]"}
+      - {name: tag,          loc: "B6[5:0] B7[7:0]"}
+      - {name: dest_bdf,     loc: "B8[7:0] B9[7:0]", desc: "Destination BDF / BF (ARI)"}
+      - {name: reg_num,      loc: "B10[3:0] B11[7:2]", desc: "Register Number (DW index, incl. extended)"}
+
+  tlp_msg:
+    bytes: 16
+    ref: "2.2.8, Figure 2-44"
+    include: [tlp_dw0]
+    fields:
+      - {name: requester_id, loc: "B4[7:0] B5[7:0]"}
+      - {name: ep,           loc: "B6[7]"}
+      - {name: msg_code,     loc: "B7[7:0]"}
+      - {name: msg_dw2,      loc: "B8[7:0] B9[7:0] B10[7:0] B11[7:0]", desc: "Message-specific bytes 8-11"}
+      - {name: msg_dw3,      loc: "B12[7:0] B13[7:0] B14[7:0] B15[7:0]", desc: "Message-specific bytes 12-15"}
+
+  tlp_cpl:
+    bytes: 12
+    ref: "2.2.9.2, Figure 2-76"
+    include: [tlp_dw0]
+    fields:
+      - {name: completer_id, loc: "B4[7:0] B5[7:0]"}
+      - {name: ep,           loc: "B6[7]"}
+      - {name: lower_addr,   loc: "B6[6] B10[7:4]", desc: "Lower Address[6:2] (LA[1:0] is in OHC-A5)"}
+      - {name: tag,          loc: "B6[5:0] B7[7:0]"}
+      - {name: dest_bdf,     loc: "B8[7:0] B9[7:0]", desc: "Requester ID of the request"}
+      - {name: byte_count,   loc: "B10[3:0] B11[7:0]"}
+
+  flit_local_prefix:
+    bytes: 4
+    ref: "2.2.10.3, Figure 2-77"
+    fields:
+      - {name: prefix_type,      loc: "B0[7:0]", const: 0x8D}
+      - {name: dedicated_credit, loc: "B1[7]", desc: "TLP Uses Dedicated Credit"}
+
+  ohc_a1:
+    bytes: 4
+    ref: "2.2.1.2, Figure 2-7"
+    fields:
+      - {name: nw,       loc: "B0[7]", desc: "No Write (Translation Requests)"}
+      - {name: pv,       loc: "B0[6]", desc: "PASID Valid"}
+      - {name: pmr,      loc: "B0[5]", desc: "Privileged Mode Requested"}
+      - {name: er,       loc: "B0[4]", desc: "Execute Requested"}
+      - {name: pasid,    loc: "B0[3:0] B1[7:0] B2[7:0]"}
+      - {name: last_be,  loc: "B3[7:4]"}
+      - {name: first_be, loc: "B3[3:0]"}
+
+  ohc_a2:
+    bytes: 4
+    ref: "2.2.1.2, Figure 2-8"
+    fields:
+      - {name: last_be,  loc: "B3[7:4]"}
+      - {name: first_be, loc: "B3[3:0]"}
+
+  ohc_a3:
+    bytes: 4
+    ref: "2.2.1.2, Figure 2-9"
+    fields:
+      - {name: dest_seg, loc: "B0[7:0]", desc: "Destination Segment"}
+      - {name: dsv,      loc: "B2[7]", desc: "Destination Segment Valid"}
+      - {name: last_be,  loc: "B3[7:4]"}
+      - {name: first_be, loc: "B3[3:0]"}
+
+  ohc_a4:
+    bytes: 4
+    ref: "2.2.1.2, Figure 2-10"
+    fields:
+      - {name: dest_seg, loc: "B0[7:0]"}
+      - {name: pasid,    loc: "B2[3:0] B1[7:0] B3[7:0]", desc: "PASID[19:16] in B2, [15:8] in B1, [7:0] in B3"}
+      - {name: dsv,      loc: "B2[7]"}
+      - {name: pv,       loc: "B2[6]"}
+      - {name: pmr,      loc: "B2[5]"}
+
+  ohc_a5:
+    bytes: 4
+    ref: "2.2.1.2, Figure 2-11"
+    fields:
+      - {name: dest_seg,      loc: "B0[7:0]"}
+      - {name: cpl_seg,       loc: "B1[7:0]", desc: "Completer Segment"}
+      - {name: dsv,           loc: "B2[7]"}
+      - {name: lower_addr_lo, loc: "B3[4:3]", desc: "Lower Address[1:0]"}
+      - {name: cpl_status,    loc: "B3[2:0]", enum: cpl_status}
+
+  ohc_b:
+    bytes: 4
+    ref: "2.2.1.2, Figure 2-12"
+    fields:
+      - {name: st,  loc: "B1[7:0] B2[7:0]", desc: "Steering Tag ST[15:0]"}
+      - {name: ph,  loc: "B3[7:6]", desc: "Processing Hint"}
+      - {name: hv,  loc: "B3[5:4]", desc: "Hints Valid"}
+      - {name: ama, loc: "B3[3:1]"}
+      - {name: av,  loc: "B3[0]", desc: "AMA Valid"}
+
+  ohc_c:
+    bytes: 4
+    ref: "2.2.1.2, Figure 2-13"
+    fields:
+      - {name: req_seg,         loc: "B0[7:0]", desc: "Requester Segment"}
+      - {name: pr_sent_counter, loc: "B1[7:0]"}
+      - {name: stream_id,       loc: "B2[7:0]"}
+      - {name: sub_stream,      loc: "B3[7:4]"}
+      - {name: rsv,             loc: "B3[3]", desc: "Requester Segment Valid"}
+      - {name: k,               loc: "B3[1]"}
+      - {name: t,               loc: "B3[0]"}
+
+enums:
+  tlp_trailer:
+    width: 3
+    ref: "2.2.1.2"
+    values: {NONE: 0, ECRC: 1, RSVD_1DW: 2, RSVD_2DW_A: 3, RSVD_2DW_B: 4, IDE_MAC_3DW: 5, IDE_MAC_PCRC_4DW: 6, RSVD_5DW: 7}
+  cpl_status:
+    width: 3
+    ref: "2.2.9, Table 2-37"
+    values: {SC: 0, UR: 1, RRS: 2, CA: 4}
+
+# Table 2-5: every Type[7:0] code. Patterns use x for "don't care"; each code must match exactly one row.
+#   fc:    NONE | PR | NPR | CPL      data: y = payload size given by Length, n = no payload
+#   route: NONE | ADDR32 | ADDR64 | ID | MSG (Type[2:0] = r2r1r0) | LOCAL
+#   name:  given only for defined (non-reserved) types; it becomes the enum value name
+tlp_types:
+  - {code: "00000000", name: NOP,          fc: NONE, data: n, hdr_dw: 1, route: NONE}
+  - {code: "00000001", name: MRDLK32,      fc: NPR,  data: n, hdr_dw: 3, route: ADDR32}
+  - {code: "00000010", name: IORD,         fc: NPR,  data: n, hdr_dw: 3, route: ADDR32}
+  - {code: "00000011", name: MRD32,        fc: NPR,  data: n, hdr_dw: 3, route: ADDR32}
+  - {code: "00000100", name: CFGRD0,       fc: NPR,  data: n, hdr_dw: 3, route: ID}
+  - {code: "00000101", name: CFGRD1,       fc: NPR,  data: n, hdr_dw: 3, route: ID}
+  - {code: "0000011x",                     fc: CPL,  data: y, hdr_dw: 4, route: ID}
+  - {code: "0000100x",                     fc: PR,   data: n, hdr_dw: 3, route: ID}
+  - {code: "00001010", name: CPL,          fc: CPL,  data: n, hdr_dw: 3, route: ID}
+  - {code: "00001011", name: CPLLK,        fc: CPL,  data: n, hdr_dw: 3, route: ID}
+  - {code: "000011xx",                     fc: CPL,  data: n, hdr_dw: 3, route: ID}
+  - {code: "000100xx",                     fc: NPR,  data: y, hdr_dw: 5, route: ADDR64}
+  - {code: "0001010x",                     fc: NPR,  data: y, hdr_dw: 5, route: ADDR64}
+  - {code: "0001011x",                     fc: NPR,  data: y, hdr_dw: 7, route: ADDR64}
+  - {code: "0001100x",                     fc: CPL,  data: n, hdr_dw: 7, route: ID}
+  - {code: "0001101x",                     fc: CPL,  data: y, hdr_dw: 7, route: ID}
+  - {code: "0001110x",                     fc: NPR,  data: n, hdr_dw: 3, route: ID}
+  - {code: "0001111x",                     fc: NPR,  data: n, hdr_dw: 6, route: ID}
+  - {code: "00100000", name: MRD64,        fc: NPR,  data: n, hdr_dw: 4, route: ADDR64}
+  - {code: "00100001", name: MRDLK64,      fc: NPR,  data: n, hdr_dw: 4, route: ADDR64}
+  - {code: "0010001x",                     fc: NPR,  data: n, hdr_dw: 4, route: ADDR64}
+  - {code: "001001xx",                     fc: NPR,  data: n, hdr_dw: 4, route: ADDR64}
+  - {code: "001010xx",                     fc: CPL,  data: n, hdr_dw: 4, route: ID}
+  - {code: "0010110x",                     fc: PR,   data: n, hdr_dw: 4, route: ID}
+  - {code: "0010111x",                     fc: PR,   data: n, hdr_dw: 5, route: ID}
+  - {code: "00110000", name: MSG_RC,       fc: PR,   data: n, hdr_dw: 4, route: MSG}
+  - {code: "00110001", name: MSG_ADDR,     fc: PR,   data: n, hdr_dw: 4, route: MSG}
+  - {code: "00110010", name: MSG_ID,       fc: PR,   data: n, hdr_dw: 4, route: MSG}
+  - {code: "00110011", name: MSG_BCAST,    fc: PR,   data: n, hdr_dw: 4, route: MSG}
+  - {code: "00110100", name: MSG_LOCAL,    fc: PR,   data: n, hdr_dw: 4, route: MSG}
+  - {code: "00110101", name: MSG_GATHER,   fc: PR,   data: n, hdr_dw: 4, route: MSG}
+  - {code: "0011011x",                     fc: PR,   data: n, hdr_dw: 4, route: MSG}
+  - {code: "001110xx",                     fc: NPR,  data: n, hdr_dw: 4, route: ADDR64}
+  - {code: "0011110x",                     fc: NPR,  data: n, hdr_dw: 4, route: ID}
+  - {code: "0011111x",                     fc: NPR,  data: n, hdr_dw: 5, route: ID}
+  - {code: "01000000", name: MWR32,        fc: PR,   data: y, hdr_dw: 3, route: ADDR32}
+  - {code: "01000001",                     fc: PR,   data: y, hdr_dw: 6, route: ID}
+  - {code: "01000010", name: IOWR,         fc: NPR,  data: y, hdr_dw: 3, route: ADDR32}
+  - {code: "01000011",                     fc: PR,   data: y, hdr_dw: 6, route: ID}
+  - {code: "01000100", name: CFGWR0,       fc: NPR,  data: y, hdr_dw: 3, route: ID}
+  - {code: "01000101", name: CFGWR1,       fc: NPR,  data: y, hdr_dw: 3, route: ID}
+  - {code: "0100011x",                     fc: NPR,  data: y, hdr_dw: 3, route: ID}
+  - {code: "0100100x",                     fc: CPL,  data: y, hdr_dw: 3, route: ID}
+  - {code: "01001010", name: CPLD,         fc: CPL,  data: y, hdr_dw: 3, route: ID}
+  - {code: "01001011", name: CPLDLK,       fc: CPL,  data: y, hdr_dw: 3, route: ID}
+  - {code: "01001100", name: FETCHADD32,   fc: NPR,  data: y, hdr_dw: 3, route: ADDR32}
+  - {code: "01001101", name: SWAP32,       fc: NPR,  data: y, hdr_dw: 3, route: ADDR32}
+  - {code: "01001110", name: CAS32,        fc: NPR,  data: y, hdr_dw: 3, route: ADDR32}
+  - {code: "01001111",                     fc: PR,   data: n, hdr_dw: 4, route: ADDR64}
+  - {code: "010100xx",                     fc: NPR,  data: y, hdr_dw: 6, route: ADDR64}
+  - {code: "0101010x",                     fc: NPR,  data: y, hdr_dw: 6, route: ADDR64}
+  - {code: "0101011x",                     fc: NPR,  data: y, hdr_dw: 7, route: ADDR64}
+  - {code: "0101100x",                     fc: PR,   data: y, hdr_dw: 3, route: ID}
+  - {code: "01011010",                     fc: PR,   data: y, hdr_dw: 4, route: ADDR64}
+  - {code: "01011011", name: DMWR32,       fc: NPR,  data: y, hdr_dw: 3, route: ADDR32}
+  - {code: "0101110x",                     fc: PR,   data: y, hdr_dw: 4, route: ID}
+  - {code: "0101111x",                     fc: PR,   data: y, hdr_dw: 5, route: ID}
+  - {code: "01100000", name: MWR64,        fc: PR,   data: y, hdr_dw: 4, route: ADDR64}
+  - {code: "01100001",                     fc: PR,   data: y, hdr_dw: 4, route: ADDR64}
+  - {code: "0110001x",                     fc: PR,   data: y, hdr_dw: 4, route: ADDR64}
+  - {code: "011001xx",                     fc: PR,   data: y, hdr_dw: 4, route: ADDR64}
+  - {code: "011010xx",                     fc: PR,   data: y, hdr_dw: 4, route: ADDR64}
+  - {code: "01101100", name: FETCHADD64,   fc: NPR,  data: y, hdr_dw: 4, route: ADDR64}
+  - {code: "01101101", name: SWAP64,       fc: NPR,  data: y, hdr_dw: 4, route: ADDR64}
+  - {code: "01101110", name: CAS64,        fc: NPR,  data: y, hdr_dw: 4, route: ADDR64}
+  - {code: "01101111",                     fc: NPR,  data: y, hdr_dw: 4, route: ADDR64}
+  - {code: "01110000", name: MSGD_RC,      fc: PR,   data: y, hdr_dw: 4, route: MSG}
+  - {code: "01110001", name: MSGD_ADDR,    fc: PR,   data: y, hdr_dw: 4, route: MSG}
+  - {code: "01110010", name: MSGD_ID,      fc: PR,   data: y, hdr_dw: 4, route: MSG}
+  - {code: "01110011", name: MSGD_BCAST,   fc: PR,   data: y, hdr_dw: 4, route: MSG}
+  - {code: "01110100", name: MSGD_LOCAL,   fc: PR,   data: y, hdr_dw: 4, route: MSG}
+  - {code: "01110101", name: MSGD_GATHER,  fc: PR,   data: y, hdr_dw: 4, route: MSG}
+  - {code: "0111011x",                     fc: PR,   data: y, hdr_dw: 4, route: MSG}
+  - {code: "0111100x",                     fc: NPR,  data: y, hdr_dw: 4, route: ADDR64}
+  - {code: "01111010",                     fc: NPR,  data: y, hdr_dw: 4, route: ADDR64}
+  - {code: "01111011", name: DMWR64,       fc: NPR,  data: y, hdr_dw: 4, route: ADDR64}
+  - {code: "011111xx",                     fc: NPR,  data: y, hdr_dw: 4, route: ADDR64}
+  - {code: "10000xxx",                     fc: NONE, data: n, hdr_dw: 1, route: LOCAL}
+  - {code: "100010xx",                     fc: NONE, data: n, hdr_dw: 1, route: LOCAL}
+  - {code: "10001100",                     fc: NONE, data: n, hdr_dw: 1, route: LOCAL}
+  - {code: "10001101", name: FM_PREFIX,    fc: NONE, data: n, hdr_dw: 1, route: LOCAL}
+  - {code: "10001110", name: VEND_PREFIX_L0, fc: NONE, data: n, hdr_dw: 1, route: LOCAL}
+  - {code: "10001111", name: VEND_PREFIX_L1, fc: NONE, data: n, hdr_dw: 1, route: LOCAL}
+  - {code: "100100xx",                     fc: PR,   data: n, hdr_dw: 4, route: ADDR64}
+  - {code: "100101xx",                     fc: PR,   data: n, hdr_dw: 5, route: ADDR64}
+  - {code: "100110xx",                     fc: PR,   data: n, hdr_dw: 6, route: ADDR64}
+  - {code: "100111xx",                     fc: PR,   data: n, hdr_dw: 7, route: ADDR64}
+  - {code: "10100xxx",                     fc: NPR,  data: n, hdr_dw: 5, route: ADDR64}
+  - {code: "1010100x",                     fc: PR,   data: n, hdr_dw: 6, route: ID}
+  - {code: "1010101x",                     fc: PR,   data: n, hdr_dw: 7, route: ID}
+  - {code: "1010110x",                     fc: CPL,  data: n, hdr_dw: 5, route: ID}
+  - {code: "1010111x",                     fc: CPL,  data: n, hdr_dw: 6, route: ID}
+  - {code: "1011xxxx",                     fc: PR,   data: y, hdr_dw: 5, route: ADDR64}
+  - {code: "11000xxx",                     fc: NPR,  data: n, hdr_dw: 6, route: ADDR64}
+  - {code: "1100100x",                     fc: NPR,  data: n, hdr_dw: 7, route: ID}
+  - {code: "1100101x",                     fc: CPL,  data: y, hdr_dw: 5, route: ID}
+  - {code: "1100110x",                     fc: CPL,  data: y, hdr_dw: 6, route: ID}
+  - {code: "1100111x",                     fc: PR,   data: y, hdr_dw: 7, route: ID}
+  - {code: "1101xxxx",                     fc: PR,   data: y, hdr_dw: 6, route: ADDR64}
+  - {code: "1110000x",                     fc: NONE, data: n, hdr_dw: 4, route: LOCAL}
+  - {code: "1110001x",                     fc: NONE, data: n, hdr_dw: 6, route: LOCAL}
+  - {code: "1110010x",                     fc: NONE, data: y, hdr_dw: 4, route: LOCAL}
+  - {code: "1110011x",                     fc: NONE, data: y, hdr_dw: 6, route: LOCAL}
+  - {code: "11101xxx",                     fc: NPR,  data: n, hdr_dw: 7, route: ADDR64}
+  - {code: "1111000x",                     fc: NPR,  data: y, hdr_dw: 4, route: ID}
+  - {code: "1111001x",                     fc: NPR,  data: y, hdr_dw: 5, route: ID}
+  - {code: "1111010x",                     fc: NPR,  data: y, hdr_dw: 6, route: ID}
+  - {code: "1111011x",                     fc: NPR,  data: y, hdr_dw: 7, route: ID}
+  - {code: "11111xxx",                     fc: PR,   data: y, hdr_dw: 7, route: ADDR64}

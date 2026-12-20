@@ -1,0 +1,84 @@
+# TS1/TS2 Ordered Sets for 8b/10b and 128b/130b encoding (PCIe 6.0 §4.2.5.1, Tables 4-25 and 4-26).
+# Symbols 6-15 change meaning with data rate and LTSSM state, so they are kept raw in ts_common
+# and decoded with the small per-symbol structs below.
+# The 1b/1b (64 GT/s) TS1/TS2 and TS0 layouts (Tables 4-28, 4-29) are added in M8.
+
+structs:
+  ts_common:
+    bytes: 16
+    ref: "4.2.5.1, Tables 4-25 and 4-26"
+    fields:
+      - {name: ts_id,               loc: "B0[7:0]", desc: "COM (K28.5) at 2.5/5 GT/s; 1Eh (TS1) / 2Dh (TS2) at 8 GT/s+"}
+      - {name: link_num,            loc: "B1[7:0]", desc: "Link Number or PAD"}
+      - {name: lane_num,            loc: "B2[7:0]", desc: "Lane Number or PAD"}
+      - {name: n_fts,               loc: "B3[7:0]", desc: "Reserved when Flit Mode is negotiated"}
+      - {name: flit_mode_supported, loc: "B4[0]"}
+      - {name: link_speeds,         loc: "B4[5:1]", enum: link_speeds}
+      - {name: autonomous_change,   loc: "B4[6]", desc: "Autonomous Change / Selectable De-emphasis"}
+      - {name: speed_change,        loc: "B4[7]", desc: "speed_change / SRIS Clocking"}
+      - {name: hot_reset,           loc: "B5[0]"}
+      - {name: disable_link,        loc: "B5[1]"}
+      - {name: loopback,            loc: "B5[2]"}
+      - {name: disable_scrambling,  loc: "B5[3]", desc: "2.5 and 5.0 GT/s only"}
+      - {name: compliance_receive,  loc: "B5[4]"}
+      - {name: tx_mod_compliance,   loc: "B5[5]", desc: "Transmit Modified Compliance Pattern in Loopback"}
+      - {name: enh_link_ctrl,       loc: "B5[7:6]", enum: enh_link_ctrl}
+      - {name: sym6,                loc: "B6[7:0]"}
+      - {name: sym7,                loc: "B7[7:0]"}
+      - {name: sym8,                loc: "B8[7:0]"}
+      - {name: sym9,                loc: "B9[7:0]"}
+      - {name: sym10_15,            loc: "B10[7:0] B11[7:0] B12[7:0] B13[7:0] B14[7:0] B15[7:0]", desc: "TS identifiers / DC balance"}
+
+  ts1_eq:
+    bytes: 4
+    ref: "4.2.5.1, Table 4-25 symbols 6-9 at 8.0 GT/s and above"
+    fields:
+      - {name: ec,                loc: "B0[1:0]", desc: "Equalization Control"}
+      - {name: reset_eieos,       loc: "B0[2]", desc: "Reset EIEOS Interval Count"}
+      - {name: tx_preset,         loc: "B0[6:3]"}
+      - {name: use_preset,        loc: "B0[7]", desc: "Use Preset / Equalization Redo"}
+      - {name: fs_or_pre,         loc: "B1[5:0]", desc: "FS when EC = 01b, else Pre-cursor Coefficient"}
+      - {name: tx_precoding_on,   loc: "B1[6]"}
+      - {name: retimer_eq_extend, loc: "B1[7]"}
+      - {name: lf_or_cursor,      loc: "B2[5:0]", desc: "LF when EC = 01b, else Cursor Coefficient"}
+      - {name: post_cursor,       loc: "B3[5:0]"}
+      - {name: reject_coeff,      loc: "B3[6]", desc: "Reject Coefficient Values"}
+      - {name: parity,            loc: "B3[7]", desc: "Even parity over symbols 6-8 and symbol 9 bits 6:0"}
+
+  ts_eq_preset:
+    bytes: 1
+    ref: "4.2.5.1, Tables 4-25/4-26: EQ TS1/TS2 symbol 6 at 2.5/5 GT/s, 128b/130b EQ TS2 symbol 7"
+    fields:
+      - {name: low3,      loc: "B0[2:0]", desc: "Receiver Preset Hint (8 GT/s EQ) or [0] Transmitter Precode Request (32 GT/s+ EQ)"}
+      - {name: tx_preset, loc: "B0[6:3]"}
+      - {name: eq_ts,     loc: "B0[7]", const: 1}
+
+  ts2_eq_req:
+    bytes: 1
+    ref: "4.2.5.1, Table 4-26 symbol 6 at 8.0 GT/s and above"
+    fields:
+      - {name: eq_req_rate,       loc: "B0[5:4]", enum: eq_req_rate}
+      - {name: quiesce_guarantee, loc: "B0[6]"}
+      - {name: request_eq,        loc: "B0[7]"}
+
+enums:
+  link_speeds:
+    width: 5
+    ref: "Table 4-25 symbol 4 bits 5:1"
+    values: {UPTO_2G5: 0b00001, UPTO_5G: 0b00011, UPTO_8G: 0b00111, UPTO_16G: 0b01111,
+             UPTO_32G: 0b11111, UPTO_64G: 0b10111}
+  enh_link_ctrl:
+    width: 2
+    ref: "Table 4-25 symbol 5 bits 7:6"
+    values: {FULL_EQ_REQUIRED: 0, EQ_BYPASS_TO_NRZ: 1, NO_EQ_NEEDED: 2, MODIFIED_TS_SUPPORTED: 3}
+  eq_req_rate:
+    width: 2
+    ref: "Table 4-26 symbol 6 bits 5:4 (non-sequential on purpose)"
+    values: {R8G: 0b00, R32G: 0b01, R16G: 0b10, R64G: 0b11}
+
+constants:
+  TS1_ID_128B:  {value: 0x1E, width: 8, desc: "TS1 symbol 0 at 8 GT/s and above"}
+  TS2_ID_128B:  {value: 0x2D, width: 8, desc: "TS2 symbol 0 at 8 GT/s and above"}
+  TS1_ID_SYM:   {value: 0x4A, width: 8, desc: "TS1 identifier D10.2 / 4Ah"}
+  TS2_ID_SYM:   {value: 0x45, width: 8, desc: "TS2 identifier D5.2 / 45h"}
+  PAD_128B:     {value: 0xF7, width: 8, desc: "PAD at 8 GT/s and above"}

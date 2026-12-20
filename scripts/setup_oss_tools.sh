@@ -54,7 +54,7 @@ fi
 
 # --- Python packages ---------------------------------------------------------
 py="$oss_dir/py3bin/python3"
-req_hash="$(sha256sum "$ROOT/requirements.txt" | cut -c1-16)"
+req_hash="$(cat "$ROOT/requirements.txt" <(echo "pymupdf=$PYMUPDF_VERSION") | sha256sum | cut -c1-16)"
 if [[ "$(cat "$P6_TOOLS/.p6_requirements" 2>/dev/null)" != "$req_hash" ]]; then
   log "Installing Python packages from requirements.txt"
   rc=0
@@ -63,6 +63,8 @@ if [[ "$(cat "$P6_TOOLS/.p6_requirements" 2>/dev/null)" != "$req_hash" ]]; then
   # Hide known noise from packages bundled with OSS CAD Suite that we do not use.
   grep -v -E "^DEPRECATION: Loading egg|apycula|dependency resolver does not" "$P6_TOOLS/pip.log" || true
   [[ $rc -eq 0 ]] || { echo "pip install failed, see $P6_TOOLS/pip.log" >&2; exit 1; }
+  "$py" -m pip install --quiet --disable-pip-version-check --no-deps "pymupdf==$PYMUPDF_VERSION" \
+    > "$P6_TOOLS/pip_pymupdf.log" 2>&1 || { echo "pymupdf install failed, see $P6_TOOLS/pip_pymupdf.log" >&2; exit 1; }
   echo "$req_hash" > "$P6_TOOLS/.p6_requirements"
 else
   log "Python packages already installed"

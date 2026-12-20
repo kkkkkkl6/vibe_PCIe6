@@ -1,0 +1,105 @@
+# Flit Mode DLLPs (PCIe 6.0 §3.5) and the DLP bytes of a flit (§4.2.3.4.2).
+# A Flit Mode DLLP is 4 bytes; it travels in DLP bytes 2..5 when dllp_payload_type = 0.
+
+structs:
+  dllp:
+    bytes: 4
+    ref: "3.5, Figure 3-5"
+    fields:
+      - {name: dllp_type, loc: "B0[7:0]", enum: dllp_type}
+      - {name: info,      loc: "B1[7:0] B2[7:0] B3[7:0]", desc: "Type-specific information"}
+
+  dllp_fc:
+    bytes: 4
+    ref: "3.5, Figures 3-9 to 3-11"
+    fields:
+      - {name: fc_kind,    loc: "B0[7:4]", enum: dllp_fc_kind}
+      - {name: shared,     loc: "B0[3]", desc: "Flit Mode: 1 = Shared, 0 = Dedicated Flow Control"}
+      - {name: vc,         loc: "B0[2:0]"}
+      - {name: hdr_scale,  loc: "B1[7:6]", enum: fc_scale}
+      - {name: hdr_fc,     loc: "B1[5:0] B2[7:6]"}
+      - {name: data_scale, loc: "B2[5:4]", enum: fc_scale}
+      - {name: data_fc,    loc: "B2[3:0] B3[7:0]"}
+
+  dllp_feature:
+    bytes: 4
+    ref: "3.5, Figure 3-14"
+    fields:
+      - {name: dllp_type,       loc: "B0[7:0]", const: 0x02}
+      - {name: feature_ack,     loc: "B1[7]"}
+      - {name: feature_support, loc: "B1[6:0] B2[7:0] B3[7:0]", desc: "Table 3-1"}
+
+  dllp_link_mgmt:
+    bytes: 4
+    ref: "3.5, Figure 3-15; 4.2.6.7.1"
+    fields:
+      - {name: dllp_type,        loc: "B0[7:0]", const: 0x28}
+      - {name: lm_type,          loc: "B1[7:0]", desc: "Link Management Type (0 = L0p)"}
+      - {name: l0p_priority,     loc: "B2[4]"}
+      - {name: l0p_cmd,          loc: "B2[3:0]"}
+      - {name: response_payload, loc: "B3[7:4]"}
+      - {name: link_width,       loc: "B3[3:0]"}
+
+  dlp:
+    bytes: 6
+    ref: "4.2.3.4.2, Figure 4-30, Table 4-17"
+    fields:
+      - {name: flit_usage,         loc: "[47:46]", enum: flit_usage}
+      - {name: prior_flit_payload, loc: "[45]", desc: "Prior Flit was a Payload Flit"}
+      - {name: dllp_payload_type,  loc: "[44]", desc: "0 = DLLP, 1 = Optimized_Update_FC or Flit_Marker"}
+      - {name: replay_cmd,         loc: "[43:42]", enum: replay_cmd}
+      - {name: seq_num,            loc: "[41:32]", desc: "Flit Sequence Number[9:0]"}
+      - {name: dllp_payload,       loc: "[31:0]", desc: "DLP2 = [31:24] ... DLP5 = [7:0]"}
+
+  opt_update_fc:
+    bytes: 4
+    ref: "4.2.3.4.2, Figure 4-31, Table 4-18"
+    fields:
+      - {name: indicator,        loc: "[31]", const: 0}
+      - {name: vc,               loc: "[30:28]"}
+      - {name: shared_np_hdr_fc, loc: "[27:20]"}
+      - {name: shared_p_hdr_fc,  loc: "[19:12]"}
+      - {name: shared_p_data_fc, loc: "[11:0]"}
+
+  flit_marker:
+    bytes: 4
+    ref: "4.2.3.4.2, Figure 4-32, Table 4-19"
+    fields:
+      - {name: indicator,   loc: "[31]", const: 1}
+      - {name: flit_status, loc: "[30:29]", enum: flit_status}
+      - {name: ptm,         loc: "[28]", desc: "PTM Message contained in this Flit"}
+
+enums:
+  dllp_type:
+    width: 8
+    ref: "3.5, Table 3-4 (Flit Mode)"
+    values: {NOP2: 0x00, DL_FEATURE: 0x02, PM_ENTER_L1: 0x20, PM_ENTER_L23: 0x21,
+             PM_AS_REQUEST_L1: 0x23, PM_REQUEST_ACK: 0x24, LINK_MGMT: 0x28, VENDOR: 0x30, NOP: 0x31}
+  dllp_fc_kind:
+    width: 4
+    ref: "3.5, Table 3-4 (upper 4 bits of the DLLP type)"
+    values: {INITFC1_P: 0x4, INITFC1_NP: 0x5, INITFC1_CPL: 0x6, UPDATEFC_P: 0x8, UPDATEFC_NP: 0x9,
+             UPDATEFC_CPL: 0xA, INITFC2_P: 0xC, INITFC2_NP: 0xD, INITFC2_CPL: 0xE}
+  fc_scale:
+    width: 2
+    ref: "3.4.2, Table 3-5"
+    values: {NOT_SUPPORTED: 0, X1: 1, X4: 2, X16: 3}
+  flit_usage:
+    width: 2
+    ref: "Table 4-17"
+    values: {IDLE_OR_NOP: 0, PAYLOAD: 1}
+  replay_cmd:
+    width: 2
+    ref: "Table 4-17"
+    values: {EXPLICIT_SEQ: 0, ACK: 1, STD_NAK: 2, SEL_NAK: 3}
+  flit_status:
+    width: 2
+    ref: "Table 4-19"
+    values: {NONE: 0, NULLIFIED: 1, POISONED: 2}
+
+constants:
+  FLIT_BYTES:     {value: 256, width: 16, desc: "Flit size"}
+  FLIT_TLP_BYTES: {value: 236, width: 16, desc: "TLP bytes per flit"}
+  FLIT_DLP_BYTES: {value: 6,   width: 16, desc: "DLP bytes per flit"}
+  FLIT_CRC_BYTES: {value: 8,   width: 16, desc: "CRC bytes per flit"}
+  FLIT_ECC_BYTES: {value: 6,   width: 16, desc: "FEC bytes per flit (3 groups x 2)"}

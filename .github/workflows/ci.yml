@@ -20,6 +20,9 @@ jobs:
       - name: Install toolchain
         run: bash scripts/setup_oss_tools.sh
 
+      - name: Generated files up to date
+        run: make gen-check
+
       - name: Lint
         run: make lint
 

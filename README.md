@@ -4,6 +4,9 @@ An open-source PCIe 6.0 controller IP (Transaction Layer, Data Link Layer, logic
 
 - Plan, scope, tools and milestones: [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md)
 - Tool setup: [docs/ENV_SETUP.md](docs/ENV_SETUP.md)
+- PHY architecture and PIPE interface: [docs/design/phy_arch.md](docs/design/phy_arch.md)
+- Field reference (generated from `defs/fields/`): [docs/gen/fields.md](docs/gen/fields.md)
+- Requirement tracking: [dv/reqs/summary.md](dv/reqs/summary.md)
 - Short PCIe primer: [docs/explainers/pcie_layers.md](docs/explainers/pcie_layers.md)
 
 ## Quick start (Linux / WSL2)
@@ -30,7 +33,7 @@ make lint test formal syn  # run all checks
 
 ## Status
 
-M0 (setup) and PH0 (PHY architecture, PIPE interface frozen) done. Next: M1 (field definitions) and PH1 (PHY reference models). See the milestone table in the plan.
+M0 (setup), PH0 (PHY architecture) and M1 (field definitions + requirement list) done. Next: M2 (Python reference models). See the milestone table in the plan.
 
 ## Spec
 

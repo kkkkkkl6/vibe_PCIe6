@@ -1,5 +1,7 @@
 # vibe_PCIe6 top-level Makefile. Run from WSL / Linux.
 #   make setup     install the toolchain (scripts/setup_oss_tools.sh)
+#   make gen       regenerate code from defs/ (gen-check: fail if out of date)
+#   make reqs      extract spec requirements into dv/reqs/ (needs the local spec text)
 #   make lint      Verilator lint + Verible lint
 #   make test      all cocotb/pytest tests      (TEST=dv/smoke to pick a folder, WAVES=1, SEED=n)
 #   make formal    all SymbiYosys jobs
@@ -23,6 +25,10 @@ BUILD    := $(ROOT)/build
 UNITS := \
   smoke_counter:dv/smoke/smoke.f
 
+# Testbench-only modules: linted, not synthesized.
+TB_UNITS := \
+  p6_fields_xcheck:dv/unit/fields/fields.f
+
 # SymbiYosys jobs (.sby files).
 FORMAL_JOBS := \
   dv/smoke/smoke_counter.sby
@@ -33,18 +39,27 @@ SV_FILES = $(shell find rtl simmodel dv -name '*.sv' -o -name '*.svh' 2>/dev/nul
 unit_top  = $(word 1,$(subst :, ,$(1)))
 unit_list = $(word 2,$(subst :, ,$(1)))
 
-.PHONY: help setup lint lint-verilator lint-verible test formal syn format clean
+.PHONY: help setup gen gen-check reqs lint lint-verilator lint-verible test formal syn format clean
 
 help:
-	@sed -n '2,9p' $(ROOT)/Makefile | sed 's/^# //'
+	@sed -n '2,11p' $(ROOT)/Makefile | sed 's/^# //'
 
 setup:
 	bash $(ROOT)/scripts/setup_oss_tools.sh
 
+gen:
+	$(PY) $(ROOT)/scripts/gen_fields.py
+
+gen-check:
+	$(PY) $(ROOT)/scripts/gen_fields.py --check
+
+reqs:
+	$(PY) $(ROOT)/scripts/extract_reqs.py
+
 lint: lint-verilator lint-verible
 
 lint-verilator:
-	@for u in $(UNITS); do \
+	@for u in $(UNITS) $(TB_UNITS); do \
 	  top=$${u%%:*}; fl=$${u#*:}; \
 	  echo "[lint] verilator $$top"; \
 	  verilator --lint-only -Wall --top-module $$top -f $$fl; \
