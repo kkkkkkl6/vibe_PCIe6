@@ -33,7 +33,7 @@ make lint test formal syn  # run all checks
 
 ## Status
 
-M0 (setup), PH0 (PHY architecture) and M1 (field definitions + requirement list) done. Next: M2 (Python reference models). See the milestone table in the plan.
+M0 (setup), PH0 (PHY architecture), M1 (field definitions + requirement list) and M2 (Python reference models) done. Next: M3 (RTL primitives). See the milestone table in the plan.
 
 ## Spec
 

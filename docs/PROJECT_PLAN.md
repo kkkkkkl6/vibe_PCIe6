@@ -353,7 +353,7 @@ The PHY gets its own testbench in `dv/phy/`, built with the same tools as the co
 
 ## 7. Verification strategy
 
-1. **Reference model first.** The Python models are checked against spec data before any RTL is written: 8b/10b tables (App. B), scrambler examples (App. C.1, C.2), the CRC generator matrix (App. K), the FEC tables (App. J), and the flit placement example (Table 4-15).
+1. **Reference model first.** The Python models are checked against spec data before any RTL is written: 8b/10b tables (App. B), scrambler examples (App. C.1, C.2), the CRC generator matrix (App. K), the FEC tables (App. J), and the flit placement example (Table 4-15). These spec-vector tests read the local spec (and the reference files attached to the PDF: CRC generator matrix, FEC reference RTL), so they run locally and are skipped in CI.
 2. **Generated fields cross-check.** The SV package and the Python codec are both generated from YAML. A cocotb test packs random headers in RTL and decodes them in Python, and the reverse, bit for bit.
 3. **Unit tests per block.** Each RTL block is compared with the reference model, cycle by cycle or flit by flit, with random inputs.
 4. **Formal on small blocks** (§4): CRC/FEC equivalence, credit counters, replay/sequence math, FIFOs, LTSSM safety.
@@ -385,7 +385,7 @@ Each milestone ends with a pass/fail "done when" test. Status: ⬜ not started, 
 |---|---|---|---|
 | M0 | Repo, folder layout, environment setup script, plan, CI skeleton | `make lint test` runs a hello-world cocotb test on Verilator, locally in WSL and in GitHub Actions | ✅ |
 | M1 | Spec extraction: TLP header, DLP, TS1/TS2 field tables in YAML + generator; PIPE boundary decision; requirement list (`requirements.csv`) | Generated SV package and Python codec agree bit for bit in a cocotb cross-check; P0 requirements tagged | ✅ |
-| M2 | Python reference models: 8b/10b, scramblers, flit CRC, FEC, flit pack/unpack, TLP encode/decode, credit math | All spec examples/tables (App. B, C, J, K, Table 4-15) pass as pytest tests; random pack → unpack round trips pass | ⬜ |
+| M2 | Python reference models: 8b/10b, scramblers, flit CRC, FEC, flit pack/unpack, TLP encode/decode, credit math | All spec examples/tables (App. B, C, J, K, Table 4-15) pass as pytest tests; random pack → unpack round trips pass | ✅ |
 | M3 | RTL primitives: 8b/10b, scrambler, flit CRC, FEC enc/dec, FIFOs, sync cells | Each matches the model on random input; formal equivalence passes for CRC and FEC; FIFOs proven with k-induction | ⬜ |
 | M4 | VIP base: PIPE agent, PHY partner model (LTSSM), link channel model | VIP trains against **itself** (VIP ↔ VIP) to L0 at 2.5 GT/s, x1 to x16, with skew/reversal/polarity | ⬜ |
 | M5 | RTL LTSSM + Ordered Sets + lane handling at 2.5 GT/s | DUT trains with the VIP to L0 in Flit Mode, x1/x4/x16, with lane reversal, polarity and skew; FSM coverage of the P0 states 100% | ⬜ |
