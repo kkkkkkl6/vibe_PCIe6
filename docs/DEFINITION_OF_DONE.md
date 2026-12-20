@@ -99,7 +99,7 @@ Rules for proofs:
 
 | When | Do |
 |---|---|
-| Start | Read [CLAUDE.md](../CLAUDE.md), [PROJECT_PLAN.md](PROJECT_PLAN.md) (milestone table), [FLOW.md](FLOW.md), this page, and the design docs of the area you will touch. Run `git status` and `git log --oneline -5`. |
+| Start | Read [PROJECT_PLAN.md](PROJECT_PLAN.md) (milestone table), [FLOW.md](FLOW.md), this page, and the design docs of the area you will touch. Run `git status` and `git log --oneline -5`. |
 | Before editing | Changes you did not make may belong to another session working at the same time. Do not edit, revert, format or commit them. Work in files of your own area; if you must touch a shared file (Makefile, FLOW.md, PROJECT_PLAN.md), keep the edit small and re-read the file right before editing. |
 | While working | Follow §1 to §5. Run commands through `make` in WSL (see [ENV_SETUP.md](ENV_SETUP.md)). Keep generated files in sync (`make gen`). |
 | Commit | Stage only your own files by name (`git add <paths>`, never `git add -A` when other changes are present). The message says what was built, which checks ran, the deliberate-bug checks (A4), and any gaps. End with the co-author line. Never force-push. |
