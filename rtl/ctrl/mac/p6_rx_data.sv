@@ -1,9 +1,10 @@
-// Receive data checks after deskew, enough for Configuration.Idle -> L0 (§4.2.7.3.6):
+// Receive data after deskew:
 //   * descrambles data words (one LFSR for the Link: all lanes are in step after deskew);
-//   * Flit Mode: tracks flit boundaries (a flit starts after an Ordered Set; 256/width symbols per
-//     lane) and reports each flit as IDLE (all bytes as in an IDLE Flit) or not;
+//   * Flit Mode: puts the bytes of each word back in flit order (flit byte k comes from logical
+//     lane k mod width), collects 256 bytes and hands the flit up (flit_o, flit_valid_o). A flit
+//     starts after an Ordered Set; an Ordered Set in the middle of a flit is reported (cut_o).
+//     Flits are also classified as IDLE or not for the LTSSM (Configuration.Idle -> L0).
 //   * Non-Flit Mode: reports words of Idle data (00h on all lanes).
-// The full flit receiver (CRC/FEC, DLP, TLPs) replaces the IDLE check in M6.
 module p6_rx_data
   import p6_mac_pkg::*;
 #(
@@ -19,8 +20,11 @@ module p6_rx_data
     input  logic       [     2:0]    wlog2_i,     // Link width = 1 << wlog2_i
     input  logic                     flit_mode_i,
     input  logic       [8*14-1:0]    idle_tail_i,
-    output logic                     idle_flit_o, // pulse: an IDLE Flit was received
-    output logic                     bad_flit_o,  // pulse: a flit that is not an IDLE Flit, or a cut flit
+    output logic       [8*256-1:0]   flit_o,      // received flit (descrambled), byte k = bits [8k+7:8k]
+    output logic                     flit_valid_o,
+    output logic                     idle_flit_o, // pulse: the flit was an IDLE Flit
+    output logic                     bad_flit_o,  // pulse: a flit that is not an IDLE Flit
+    output logic                     cut_o,       // pulse: an Ordered Set cut a flit short
     output logic                     idle_word_o, // pulse: a word of Idle data (Non-Flit Mode)
     output logic                     data_err_o   // pulse: non-idle data in Non-Flit Mode
 );
@@ -67,64 +71,71 @@ module p6_rx_data
       .data_o    (ks)
   );
 
-  // ---- expected IDLE Flit bytes: flit byte k goes to logical lane k mod w, symbol k div w
-  function automatic logic [7:0] idle_byte(input logic [7:0] k, input logic [8*14-1:0] tail);
-    idle_byte = (k >= 8'd242) ? tail[8*(k-8'd242)+:8] : 8'h00;
-  endfunction
-
-  logic [4:0] fw_q;  // word index inside the current flit
-  logic flit_ok_q, idle_ok;
-  logic [5:0] flit_words;
+  // ---- this word's bytes in flit order: byte b * width + l comes from logical lane l, symbol b
+  logic [8*128-1:0] chunk;
   logic all_zero;
-
-  assign flit_words = 6'd32 >> wlog2_i;
-
   always_comb begin
-    idle_ok  = 1'b1;
+    chunk = '0;
     all_zero = 1'b1;
     for (int l = 0; l < int'(NL); l++) begin
       for (int b = 0; b < 8; b++) begin
-        logic [7:0] k, got;
-        k   = 8'((((32'(fw_q) << 3) + b) << wlog2_i) + 32'(logical_i[l]));
+        logic [7:0] got;
         got = word_i[l][b].d ^ ks[8*b+:8];
-        if (mask_i[l] && got != idle_byte(k, idle_tail_i)) idle_ok = 1'b0;
+        if (mask_i[l]) chunk[8*((b<<wlog2_i)+32'(logical_i[l]))+:8] = got;
         if (mask_i[l] && got != 8'h00) all_zero = 1'b0;
       end
     end
   end
 
+  // ---- flit assembly: shift down by one word, new bytes at the top
+  logic [4:0] fw_q;  // word index inside the current flit
+  logic [5:0] flit_words;
+  logic [8*256-1:0] asm_q, asm_d;
+  logic last;
+  assign flit_words = 6'd32 >> wlog2_i;
+  assign last = 6'(fw_q) == flit_words - 6'd1;
+  assign asm_d = (asm_q >> (64 << wlog2_i)) | ({chunk, 1024'b0} << (1024 - (64 << wlog2_i)));
+
+  logic is_idle;
+  assign is_idle = asm_d[0+:8*242] == '0 && asm_d[8*242+:8*14] == idle_tail_i;
+
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       prev_marker_q <= 1'b0;
       fw_q          <= '0;
-      flit_ok_q     <= 1'b1;
+      asm_q         <= '0;
+      flit_o        <= '0;
+      flit_valid_o  <= 1'b0;
       idle_flit_o   <= 1'b0;
       bad_flit_o    <= 1'b0;
+      cut_o         <= 1'b0;
       idle_word_o   <= 1'b0;
       data_err_o    <= 1'b0;
     end else begin
-      idle_flit_o <= 1'b0;
-      bad_flit_o  <= 1'b0;
-      idle_word_o <= 1'b0;
-      data_err_o  <= 1'b0;
+      flit_valid_o <= 1'b0;
+      idle_flit_o  <= 1'b0;
+      bad_flit_o   <= 1'b0;
+      cut_o        <= 1'b0;
+      idle_word_o  <= 1'b0;
+      data_err_o   <= 1'b0;
       if (valid_i) begin
         // first word of a TS1/TS2: COM followed by a Link number, not by SKP or IDL
         prev_marker_q <= is_k(w0[0], K_COM) && !is_k(w0[1], K_SKP) && !is_k(w0[1], K_IDL);
-        if (!data_word || skp_i) begin
-          if (fw_q != 0) bad_flit_o <= flit_mode_i;  // an Ordered Set cut a flit
-          fw_q      <= '0;
-          flit_ok_q <= 1'b1;
+        if ((!data_word || skp_i) && fw_q != 0) begin
+          cut_o <= flit_mode_i;  // an Ordered Set in the middle of a flit
+          fw_q  <= '0;
         end
         if (data_word) begin
           if (flit_mode_i) begin
-            if (6'(fw_q) == flit_words - 6'd1) begin
-              idle_flit_o <= flit_ok_q && idle_ok;
-              bad_flit_o  <= !(flit_ok_q && idle_ok);
-              fw_q        <= '0;
-              flit_ok_q   <= 1'b1;
+            asm_q <= asm_d;
+            if (!skp_i && last) begin
+              fw_q         <= '0;
+              flit_o       <= asm_d;
+              flit_valid_o <= 1'b1;
+              idle_flit_o  <= is_idle;
+              bad_flit_o   <= !is_idle;
             end else begin
-              fw_q      <= (skp_i ? 5'd0 : fw_q) + 5'd1;
-              flit_ok_q <= (skp_i ? 1'b1 : flit_ok_q) && idle_ok;
+              fw_q <= (skp_i ? 5'd0 : fw_q) + 5'd1;
             end
           end else begin
             idle_word_o <= all_zero;

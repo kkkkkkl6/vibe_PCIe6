@@ -47,6 +47,7 @@ All tests are in `dv/test/`, one folder per block or area. Every file named `tes
 | `enc8b10b/`, `scrambler/`, `flit/`, `fifo/`, `symalign/` | Each RTL block against the reference model | One RTL block | Block test |
 | `vip/` | The VIP against itself: link training x1–x16 with impairments, over PIPE, and the PIPE monitor checks | VIP | VIP self-test |
 | `mac/` | The RTL MAC trains with the VIP over PIPE (x1–x16, both roles, skew, polarity, lane reversal, failure cases) | `p6_mac` | Integration test |
+| `link/` | The RTL link core (MAC + flit retry + DLL) with the VIP over PIPE: DL_Active, Feature and FC values, Payload Flits both ways with FEC-corrected bytes, CRC errors (Nak + replay) and replay timeout | `p6_link` | Integration test |
 
 **What a test is made of**
 

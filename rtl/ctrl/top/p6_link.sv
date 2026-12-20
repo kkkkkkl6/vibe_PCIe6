@@ -1,0 +1,183 @@
+// Link core: logical Physical Layer (p6_mac) + flit layer with retry (p6_flit_link) + Data Link
+// Layer (p6_dll). PIPE on one side; on the other, the 236 TLP bytes of each Payload Flit (the
+// Transaction Layer that packs TLPs into them comes in M7).
+module p6_link
+  import p6_mac_pkg::*;
+  import p6_fields_pkg::*;
+#(
+    parameter int unsigned NUM_LANES      = 4,
+    parameter bit          IS_DSP         = 1'b0,
+    parameter logic [7:0]  LINK_NUM       = 8'd0,
+    parameter bit          LANE_REVERSAL  = 1'b1,
+    parameter bit          FAST_SIM       = 1'b0,
+    parameter int unsigned RETRY_DEPTH    = 16,
+    parameter int unsigned REPLAY_TIMEOUT = 1500
+) (
+    input  logic                     pclk,
+    input  logic                     rst_n,
+    // PIPE: MAC -> PHY
+    output logic                     reset_n,
+    output logic [3:0]               power_down,
+    output logic [3:0]               rate,
+    output logic [2:0]               width,
+    output logic [4:0]               pclk_rate,
+    output logic                     tx_detect_rx,
+    output logic [4*NUM_LANES-1:0]   tx_elec_idle,
+    output logic [80*NUM_LANES-1:0]  tx_data,
+    output logic [NUM_LANES-1:0]     tx_data_valid,
+    output logic [NUM_LANES-1:0]     rx_standby,
+    // PIPE: PHY -> MAC
+    input  logic                     phy_status,
+    input  logic [80*NUM_LANES-1:0]  rx_data,
+    input  logic [NUM_LANES-1:0]     rx_clk,
+    input  logic [NUM_LANES-1:0]     rx_valid,
+    input  logic [NUM_LANES-1:0]     rx_elec_idle,
+    input  logic [3*NUM_LANES-1:0]   rx_status,
+    input  logic                     pclk_change_ok,
+    // TLP bytes of Payload Flits
+    input  logic                     tx_tlp_valid,
+    input  logic [8*236-1:0]         tx_tlp,
+    output logic                     tx_tlp_ready,
+    output logic                     rx_tlp_valid,
+    output logic [8*236-1:0]         rx_tlp,
+    // status
+    output ltssm_t                   ltssm_state,
+    output logic                     link_up,
+    output logic [4:0]               link_width,
+    output logic                     flit_mode,
+    output logic [NUM_LANES-1:0]     lanes_configured,
+    output logic [4*NUM_LANES-1:0]   lane_logical,
+    output logic [NUM_LANES-1:0]     rx_inverted,
+    output logic [2:0]               dl_state,
+    output logic                     dl_up,
+    output logic [1:0]               flit_phase,
+    output logic                     remote_feature_valid,
+    output logic [22:0]              remote_feature,
+    output logic [6*32-1:0]          remote_fc,     // InitFC: P, NP, Cpl dedicated, P, NP, Cpl shared
+    output logic                     ev_replay,
+    output logic                     ev_timeout,
+    output logic                     ev_nak_tx,
+    output logic                     ev_rx_invalid,
+    output logic                     ev_protocol_err,
+    output logic                     ev_rollover,
+    output logic                     ev_flit_cut
+);
+
+  logic [8*256-1:0] tx_flit, rx_flit;
+  logic tx_take, rx_flit_valid;
+
+  /* verilator lint_off PINCONNECTEMPTY */
+  p6_mac #(
+      .NUM_LANES    (NUM_LANES),
+      .IS_DSP       (IS_DSP),
+      .LINK_NUM     (LINK_NUM),
+      .LANE_REVERSAL(LANE_REVERSAL),
+      .FLIT_MODE    (1'b1),
+      .FAST_SIM     (FAST_SIM)
+  ) u_mac (
+      .pclk            (pclk),
+      .rst_n           (rst_n),
+      .reset_n         (reset_n),
+      .power_down      (power_down),
+      .rate            (rate),
+      .width           (width),
+      .pclk_rate       (pclk_rate),
+      .tx_detect_rx    (tx_detect_rx),
+      .tx_elec_idle    (tx_elec_idle),
+      .tx_data         (tx_data),
+      .tx_data_valid   (tx_data_valid),
+      .rx_standby      (rx_standby),
+      .phy_status      (phy_status),
+      .rx_data         (rx_data),
+      .rx_clk          (rx_clk),
+      .rx_valid        (rx_valid),
+      .rx_elec_idle    (rx_elec_idle),
+      .rx_status       (rx_status),
+      .pclk_change_ok  (pclk_change_ok),
+      .tx_flit         (tx_flit),
+      .tx_flit_take    (tx_take),
+      .rx_flit         (rx_flit),
+      .rx_flit_valid   (rx_flit_valid),
+      .ltssm_state     (ltssm_state),
+      .link_up         (link_up),
+      .link_width      (link_width),
+      .flit_mode       (flit_mode),
+      .lanes_configured(lanes_configured),
+      .lane_logical    (lane_logical),
+      .rx_locked       (),
+      .rx_inverted     (rx_inverted),
+      .deskew_ok       (),
+      .to_detect       (),
+      .rx_code_err     (),
+      .rx_flit_cut     (ev_flit_cut),
+      .rx_misalign     ()
+  );
+  /* verilator lint_on PINCONNECTEMPTY */
+
+  // ---- reset synchronized like the MAC's
+  logic srst_n;
+  p6_rst_sync u_rst (
+      .clk    (pclk),
+      .rst_n_i(rst_n),
+      .rst_n_o(srst_n)
+  );
+
+  logic [8*14-1:0] idle_tail;
+  p6_idle_flit u_idle (.tail_o(idle_tail));
+
+  logic [31:0] dllp, rx_dllp;
+  logic dllp_take, rx_dllp_valid, rx_fi2, dl_active;
+
+  p6_flit_link #(
+      .DEPTH         (RETRY_DEPTH),
+      .REPLAY_TIMEOUT(REPLAY_TIMEOUT)
+  ) u_flit (
+      .clk              (pclk),
+      .rst_n            (srst_n),
+      .link_up_i        (link_up),
+      .in_l0_i          (ltssm_state == ST_L0),
+      .idle_tail_i      (idle_tail),
+      .tx_take_i        (tx_take),
+      .tx_flit_o        (tx_flit),
+      .rx_flit_valid_i  (rx_flit_valid),
+      .rx_flit_i        (rx_flit),
+      .tx_tlp_valid_i   (tx_tlp_valid),
+      .tx_tlp_i         (tx_tlp),
+      .tx_tlp_ready_o   (tx_tlp_ready),
+      .rx_tlp_valid_o   (rx_tlp_valid),
+      .rx_tlp_o         (rx_tlp),
+      .dllp_i           (dllp),
+      .dllp_take_o      (dllp_take),
+      .dl_active_i      (dl_active),
+      .rx_dllp_valid_o  (rx_dllp_valid),
+      .rx_dllp_o        (rx_dllp),
+      .rx_fi2_o         (rx_fi2),
+      .phase_o          (flit_phase),
+      .ev_replay_o      (ev_replay),
+      .ev_timeout_o     (ev_timeout),
+      .ev_nak_tx_o      (ev_nak_tx),
+      .ev_rx_invalid_o  (ev_rx_invalid),
+      .ev_protocol_err_o(ev_protocol_err),
+      .rollover_o       (ev_rollover)
+  );
+
+  dllp_fc_t [5:0] rfc;
+  p6_dll u_dll (
+      .clk                   (pclk),
+      .rst_n                 (srst_n),
+      .link_up_i             (link_up),
+      .dllp_o                (dllp),
+      .dllp_take_i           (dllp_take),
+      .rx_dllp_valid_i       (rx_dllp_valid),
+      .rx_dllp_i             (rx_dllp),
+      .rx_fi2_i              (rx_fi2),
+      .dl_state_o            (dl_state),
+      .dl_up_o               (dl_up),
+      .dl_active_o           (dl_active),
+      .remote_feature_valid_o(remote_feature_valid),
+      .remote_feature_o      (remote_feature),
+      .remote_fc_o           (rfc)
+  );
+  assign remote_fc = rfc;
+
+endmodule

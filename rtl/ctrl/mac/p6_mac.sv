@@ -1,14 +1,15 @@
 // Logical Physical Layer (MAC) at 2.5 GT/s with a PIPE 7.1 SerDes-architecture interface
-// (docs/design/phy_arch.md §4-5). Trains the Link to L0 and then sends IDLE Flits (Flit Mode) or
-// Idle data. The flit layer (M6) will take over the data stream in L0.
+// (docs/design/phy_arch.md §4-5). Trains the Link to L0. In Configuration.Idle and L0 it sends the
+// flits given on tx_flit (from the flit layer, p6_flit_link) and hands received flits up on rx_flit;
+// in Non-Flit Mode it sends Idle data.
 //
-//   PIPE RX ──▶ p6_rx_lane (x NUM_LANES) ──▶ p6_rx_deskew ──▶ p6_rx_data ──┐
-//                    │ TS1/TS2                                             │ IDLE Flits
+//   PIPE RX ──▶ p6_rx_lane (x NUM_LANES) ──▶ p6_rx_deskew ──▶ p6_rx_data ──┬─▶ rx_flit
+//                    │ TS1/TS2                                             │ IDLE Flit seen
 //                    ▼                                                     ▼
 //                 p6_ltssm ◀──────────── p6_pipe_ctrl (reset, power, receiver detect)
 //                    │ mode, Link / Lane numbers
 //                    ▼
-//   PIPE TX ◀── p6_tx
+//   PIPE TX ◀── p6_tx ◀── tx_flit
 module p6_mac
   import p6_mac_pkg::*;
 #(
@@ -40,6 +41,11 @@ module p6_mac
     input  logic [NUM_LANES-1:0]     rx_elec_idle,
     input  logic [3*NUM_LANES-1:0]   rx_status,
     input  logic                     pclk_change_ok,
+    // flits to / from the flit layer (one flit per FLIT unit; see p6_tx, p6_rx_data)
+    input  logic [8*256-1:0]         tx_flit,
+    output logic                     tx_flit_take,
+    output logic [8*256-1:0]         rx_flit,
+    output logic                     rx_flit_valid,
     // status
     output ltssm_t                   ltssm_state,
     output logic                     link_up,
@@ -52,7 +58,7 @@ module p6_mac
     output logic                     deskew_ok,
     output logic                     to_detect,
     output logic                     rx_code_err,
-    output logic                     rx_bad_flit,
+    output logic                     rx_flit_cut,
     output logic                     rx_misalign
 );
 
@@ -142,7 +148,7 @@ module p6_mac
   logic flit_en, deskew_clear;
   logic dk_valid, dk_skp;
   sym_t [NL-1:0][7:0] dk_word;
-  logic idle_flit, bad_flit, idle_word;
+  logic idle_flit, bad_flit, idle_word, flit_cut;
 
   /* verilator lint_off PINCONNECTEMPTY */
   p6_rx_deskew #(
@@ -184,6 +190,9 @@ module p6_mac
       .idle_flit_o(idle_flit),
       .bad_flit_o (bad_flit),
       .idle_word_o(idle_word),
+      .flit_o     (rx_flit),
+      .flit_valid_o(rx_flit_valid),
+      .cut_o      (flit_cut),
       .data_err_o ()
   );
   /* verilator lint_on PINCONNECTEMPTY */
@@ -259,7 +268,8 @@ module p6_mac
       .ctrl_i         (8'h00),
       .logical_i      (logical),
       .wlog2_i        (wlog2),
-      .idle_tail_i    (idle_tail),
+      .flit_i         (tx_flit),
+      .flit_take_o    (tx_flit_take),
       .tx_data_o      (tx_data),
       .tx_elec_idle_o (tx_elec_idle),
       .tx_data_valid_o(tx_valid),
@@ -284,6 +294,6 @@ module p6_mac
     assign lane_logical[4*l+:4] = logical[l];
   end
   assign rx_code_err = |ln_cerr;
-  assign rx_bad_flit = bad_flit && link_up;
+  assign rx_flit_cut = flit_cut && link_up;
 
 endmodule

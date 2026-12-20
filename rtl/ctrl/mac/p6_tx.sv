@@ -5,7 +5,8 @@
 //   SKP   1 word: two SKP Ordered Sets back to back (COM SKP SKP SKP x2), every SKP_INTERVAL
 //         symbol times (§4.2.8.4). Two keep the word boundary; back-to-back SKP OS are allowed.
 //   TS    2 words: TS1 or TS2 with per-lane Link / Lane numbers (§4.2.5.1)
-//   FLIT  (32 >> wlog2) words: one IDLE Flit striped over the configured lanes (§4.2.3)
+//   FLIT  (32 >> wlog2) words: one flit (flit_i, taken when the unit starts) striped over the
+//         configured lanes: flit byte k on logical lane k mod width (§4.2.3)
 //   IDLE  1 word of Idle data 00h (Non-Flit Mode)
 // Data symbols are scrambled (§4.2.1.3): COM resets the LFSR, SKP does not advance it.
 module p6_tx
@@ -26,7 +27,8 @@ module p6_tx
     input  logic [7:0]              ctrl_i,
     input  logic [NL-1:0][3:0]      logical_i,
     input  logic [2:0]              wlog2_i,
-    input  logic [8*14-1:0]         idle_tail_i,
+    input  logic [8*256-1:0]        flit_i,       // next flit to send (from the flit layer)
+    output logic                    flit_take_o,  // pulse: flit_i was taken (a FLIT unit started)
     // PIPE
     output logic [NL*80-1:0]        tx_data_o,
     output logic [NL*4-1:0]         tx_elec_idle_o,
@@ -103,15 +105,15 @@ module p6_tx
   logic [NL-1:0][7:0] kflag;
   logic [63:0] ks;
 
-  function automatic logic [7:0] idle_byte(input logic [7:0] k, input logic [8*14-1:0] tail);
-    idle_byte = (k >= 8'd242) ? tail[8*(k-8'd242)+:8] : 8'h00;
-  endfunction
+  // The flit being sent: loaded from flit_i when a FLIT unit starts, then shifted down by one word
+  // (8 x width bytes) per word, so the bytes of the current word are always at the bottom.
+  logic [8*256-1:0] flit_sr_q, flit_cur;
+  assign flit_cur = (start && unit == U_FLIT) ? flit_i : flit_sr_q;
+  assign flit_take_o = tick_i && start && unit == U_FLIT;
 
   always_comb begin
     logic [7:0] id;
-    logic [7:0] k;
     id = (mode == TX_TS2) ? TS2_ID : TS1_ID;
-    k = '0;
     ks_init = '0;
     ks_adv = '1;
     ks_scr = '0;
@@ -139,10 +141,10 @@ module p6_tx
       end
       U_FLIT: begin
         ks_scr = '1;
+        // symbol b of logical lane l is byte b * width + l of this word
         for (int l = 0; l < int'(NL); l++) begin
           for (int b = 0; b < 8; b++) begin
-            k = 8'((((32'(widx) << 3) + b) << wlog2_i) + 32'(logical_i[l]));
-            bytes[l][8*b+:8] = idle_byte(k, idle_tail_i);
+            bytes[l][8*b+:8] = flit_cur[8*((b<<wlog2_i)+32'(logical_i[l]))+:8];
           end
         end
       end
@@ -201,6 +203,7 @@ module p6_tx
       widx_q         <= '0;
       ulen_q         <= 5'd1;
       since_skp_q    <= '0;
+      flit_sr_q      <= '0;
       mode_q         <= TX_EI;
       on_q           <= '0;
       link_pad_q     <= '1;
@@ -224,6 +227,7 @@ module p6_tx
         mode_q     <= mode;
         on_q       <= on;
         link_pad_q <= link_pad;
+        if (unit == U_FLIT) flit_sr_q <= flit_cur >> (64 << wlog2_i);  // next word's bytes to the bottom
         link_q     <= link;
         lpad_q     <= lpad;
         lnum_q     <= lnum;

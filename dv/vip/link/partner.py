@@ -76,6 +76,7 @@ class LinkPartner:
         self.stats = dict(polarity_flips=0, rx_os_errors=0, flits_rx=0, flits_bad=0, idle_flits_rx=0,
                           flits_tx=0, lane_misaligned=0, flit_cut=0, l0_errors=0, deskews=0)
         self.on_state: list[Callable[[str, str], None]] = []
+        self.flit_link = None   # optional FlitLink (flit retry + Data Link Layer); None: IDLE Flits only
         self.state = ""
         self.unit_kind, self.unit_cols, self.unit_len, self.upos = "EI", [None] * n, 1, 1
         self.since_skp = 0
@@ -139,6 +140,8 @@ class LinkPartner:
         if new == DETECT_QUIET:
             self._reset_link()
             self.port.set_power("P1")
+            if self.flit_link is not None:
+                self.flit_link.set_link(False, False)
         elif new == DETECT_ACTIVE:
             self.port.start_detect()
         elif new == POLLING_ACTIVE:
@@ -242,7 +245,8 @@ class LinkPartner:
                 del self.flit_buf[:flitmodel.FLIT_BYTES]
         else:
             if any(data):
-                self.idle_rx_consec = 0
+                if self.idle_rx_consec < 8:
+                    self.idle_rx_consec = 0
                 if self.state == L0:
                     self.stats["l0_errors"] += 1
             else:
@@ -251,6 +255,9 @@ class LinkPartner:
 
     def _rx_flit(self, f: bytes) -> None:
         self.stats["flits_rx"] += 1
+        if self.flit_link is not None:
+            self.flit_link.set_link(self.link_up, self.state == L0)
+            self.flit_link.rx_flit(f)
         chk = flitmodel.check(f)
         idle = chk.valid and not any(chk.tlp_bytes) and not any(chk.dlp.values())
         if not chk.valid:
@@ -261,8 +268,8 @@ class LinkPartner:
             self.stats["idle_flits_rx"] += 1
             self.idle_rx_consec += 1
             self.idle_rx_any = True
-        else:
-            self.idle_rx_consec = 0
+        elif self.idle_rx_consec < 2:
+            self.idle_rx_consec = 0   # once 2 IDLE Flits in a row were seen, that part of the L0 rule is met
 
     def _consec(self, i: int, n: int, pred: Callable[[TrainingSet], bool]) -> bool:
         h = self.hist[i]
@@ -640,8 +647,12 @@ class LinkPartner:
             if self.flit_mode_enabled:                   # IDLE Flits striped over the lanes (§4.2.3)
                 w = self.width
                 cols: list = [None] * n
+                f = IDLE_FLIT
+                if self.flit_link is not None:            # flit retry + DLL (M6) choose the flit
+                    self.flit_link.set_link(self.link_up, st == L0)
+                    f = self.flit_link.next_tx_flit()
                 for p in self.cfg_lanes:
-                    cols[p] = IDLE_FLIT[self.logical[p]::w]
+                    cols[p] = f[self.logical[p]::w]
                 self.unit_kind, self.unit_cols, self.unit_len = "DATA", cols, flitmodel.FLIT_BYTES // w
                 self.stats["flits_tx"] += 1
             else:                                        # Idle data: 00h, scrambled (§4.2.1.2)

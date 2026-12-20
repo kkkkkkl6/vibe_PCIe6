@@ -32,6 +32,7 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 | `LinkPartner` | `link/partner.py` | Behavioral model | PCIe VIP device (link partner) | A full logical PHY at 2.5 GT/s: LTSSM, TS1/TS2, SKP, lane deskew, polarity, lane reversal, IDLE Flits / Idle data. Root Port (`Role.DOWNSTREAM`) or Endpoint (`Role.UPSTREAM`) |
 | `LaneRx`, `LaneParser`, `LaneTx` | `link/lane.py` | — | Serial/PIPE receiver of the VIP | Comma alignment, polarity inversion, 8b/10b decode with disparity check, Ordered Set parsing, descrambling |
 | `LinkChannel` | `link/channel.py` | — | Serial link / interconnect model | Bit streams per lane with skew, polarity, lane reversal, missing lanes, random bit errors |
+| `FlitLink` | `link/flitlink.py` | Behavioral model (plugs into `LinkPartner.flit_link`) | DLL / flit layer of the PCIe VIP | Flit retry (handshake phases, Flit Sequence Numbers, Ack / Standard Nak, TX Retry Buffer, replay on Nak and timeout) and the Data Link Layer (DL states, Feature Exchange, InitFC1/InitFC2). Hooks: `tlp_source`, `delivered`, `tx_corrupt` / `rx_corrupt` for error injection. See [link_arch.md](link_arch.md) |
 | `DirectPort` | `link/channel.py` | — | Serial interface of the VIP | Connects a partner straight to the channel |
 | `PipePhyModel` | `pipe/phy_model.py` | Driver of `PipePhyAgent` | PIPE PHY model of the VIP ("PHY mode") | Plays the PHY for a MAC: reset, PowerDown, receiver detection, TxData → channel, channel → RxData / RxCLK |
 | `PipeMacAdapter` + `PipeMacPort` | `pipe/mac_adapter.py` | Driver of `PipeMacComp` | PIPE MAC model of the VIP ("MAC mode") | Lets a `LinkPartner` drive the MAC side of PIPE. M4 stand-in for the controller; PH4 PIPE MAC agent for the PHY |
@@ -76,7 +77,7 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 | Hot Reset, Disabled, Loopback, Polling.Compliance | 4.2.7.2.2, 4.2.7.9–4.2.7.11 | With the RTL features that need them |
 | Modified TS1/TS2, Alternate Protocols, upconfigure, crosslinks | 4.2.5.1, 4.2.5.2 | Not in v1.0 |
 | Clock offset (ppm) and SKP removal by an elastic buffer | 4.2.8 | With the RTL elastic buffer (M5) |
-| DLL / flit retry / TLP traffic | Ch. 3, 4.2.3.4 | M6, M7 |
+| UpdateFC, credit accounting, TLP traffic, Selective Nak | 3.4, 4.2.3.4.2 | M7, M8 |
 
 ## 4. Link channel
 
@@ -147,5 +148,6 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 | `test_reversal_unsupported_does_not_train`, `test_skew_too_large_is_flagged`, `test_bit_errors_in_l0_are_reported`, `test_detect_no_partner` | `test_link_train.py` | Cases that must fail are seen to fail |
 | `test_pipe_selftrain` | `test_pipe_selftrain.py` | Over PIPE in Verilator: x1, x4, x8, x16; near end as Endpoint or Root Port; PIPE handshakes seen by the monitor, no monitor errors |
 | `test_pipe_monitor` | `test_pipe_monitor.py` | Clean PIPE sequence passes; each PIPE check fires when broken |
+| `test_flit_link` | `test_flit_link.py` | `FlitLink` against itself: DL_Active, Feature and InitFC values, every Payload Flit once and in order, with FEC-corrected bytes, CRC errors both ways (Nak + replay) and a replay timeout |
 
 Run them with `make test TEST=dv/test/vip`. `SEED=n` changes the channel's random skew and polarity.

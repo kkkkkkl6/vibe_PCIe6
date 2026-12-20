@@ -416,7 +416,7 @@ module p6_ltssm
           if (idle_flit_i) begin
             idle_rx_any_q <= 1'b1;
             if (idle_rx_q != '1) idle_rx_q <= idle_rx_q + 4'd1;
-          end else if (bad_flit_i) idle_rx_q <= '0;
+          end else if (bad_flit_i && idle_rx_q < 4'd2) idle_rx_q <= '0;  // once 2 in a row were seen, that part is met
         end else if (idle_word_i) begin
           idle_rx_any_q <= 1'b1;
           if (idle_rx_q != '1) idle_rx_q <= idle_rx_q + 4'd1;

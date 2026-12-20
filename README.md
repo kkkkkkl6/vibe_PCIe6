@@ -8,6 +8,7 @@ An open-source PCIe 6.0 controller IP (Transaction Layer, Data Link Layer, logic
 - PHY architecture and PIPE interface: [docs/design/phy_arch.md](docs/design/phy_arch.md)
 - RTL conventions: [docs/design/rtl_conventions.md](docs/design/rtl_conventions.md)
 - Logical PHY (MAC) at 2.5 GT/s: LTSSM, lanes, PIPE: [docs/design/mac_arch.md](docs/design/mac_arch.md)
+- Flit layer (retry) and Data Link Layer: [docs/design/link_arch.md](docs/design/link_arch.md)
 - Verification IP (PIPE agent, link partner, link channel): [docs/design/vip_arch.md](docs/design/vip_arch.md)
 - Field reference (generated from `defs/fields/`): [docs/gen/fields.md](docs/gen/fields.md)
 - Requirement tracking: [dv/reqs/summary.md](dv/reqs/summary.md)
@@ -37,4 +38,4 @@ make lint test formal syn  # run all checks
 
 ## Status
 
-M0 (setup), PH0 (PHY architecture), M1 (field definitions + requirement list), M2 (Python reference models), M3 (RTL primitives: 8b/10b, scramblers, flit CRC, FEC, FIFOs), M4 (VIP base: PIPE PHY agent, link partner with LTSSM, link channel) and M5 (RTL MAC at 2.5 GT/s: LTSSM to L0, lane deskew, polarity, lane reversal; trains with the VIP x1–x16) done. Next: M6 (flit layer and Data Link Layer). See the milestone table in the plan.
+M0 (setup), PH0 (PHY architecture), M1 (field definitions + requirement list), M2 (Python reference models), M3 (RTL primitives: 8b/10b, scramblers, flit CRC, FEC, FIFOs), M4 (VIP base: PIPE PHY agent, link partner with LTSSM, link channel), M5 (RTL MAC at 2.5 GT/s: LTSSM to L0, lane deskew, polarity, lane reversal) and M6 (flit retry with Standard Nak, Data Link Layer to DL_Active; Payload Flits survive injected errors) done. Next: M7 (Transaction Layer and config space). See the milestone table in the plan.

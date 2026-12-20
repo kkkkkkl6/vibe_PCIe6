@@ -1,6 +1,6 @@
 # Logical PHY (MAC) architecture, 2.5 GT/s (M5)
 
-The MAC trains the Link to L0 over a PIPE 7.1 SerDes-architecture interface ([phy_arch.md](phy_arch.md)) and then sends IDLE Flits (Flit Mode) or Idle data (Non-Flit Mode). The flit layer (M6) takes over the data stream in L0. Rates above 2.5 GT/s come in M8.
+The MAC trains the Link to L0 over a PIPE 7.1 SerDes-architecture interface ([phy_arch.md](phy_arch.md)). In Configuration.Idle and L0 it sends the flits the flit layer gives it and passes received flits up (see [link_arch.md](link_arch.md)); in Non-Flit Mode it sends Idle data. Rates above 2.5 GT/s come in M8.
 
 ## 1. Structure
 
@@ -23,9 +23,9 @@ The MAC trains the Link to L0 over a PIPE 7.1 SerDes-architecture interface ([ph
 | `p6_rx_symalign` | `p6_rx_symalign.sv` | Puts every Ordered Set at symbol 0 of a word; removes SKP Ordered Sets (1–5 SKPs) | 4.2.8.1 |
 | `p6_rx_ts_parse` | `p6_rx_ts_parse.sv` | TS1/TS2 fields; inverted identifiers request a polarity flip | 4.2.5.1, 4.2.5.5 |
 | `p6_rx_deskew` | `p6_rx_deskew.sv` | Lines up the configured lanes | 4.2.5.12 |
-| `p6_rx_data` | `p6_rx_data.sv` | Descrambles; recognizes IDLE Flits (Flit Mode) or Idle data (Non-Flit Mode) | 4.2.1.3, 4.2.3, 4.2.7.3.6 |
-| `p6_idle_flit` | `p6_idle_flit.sv` | CRC and ECC bytes of an IDLE Flit, computed by `p6_flit_crc` / `p6_fec_enc` from constant input | Table 4-16 |
-| `p6_tx` | `p6_tx.sv` | TS1/TS2, SKP, IDLE Flits, Idle data; scrambling; 8b/10b; TxElecIdle; TxDataValid | 4.2.1, 4.2.5.1, 4.2.8.4 |
+| `p6_rx_data` | `p6_rx_data.sv` | Descrambles; assembles received flits in flit byte order and passes them up (`rx_flit`); recognizes IDLE Flits for the LTSSM (Flit Mode) or Idle data (Non-Flit Mode) | 4.2.1.3, 4.2.3, 4.2.7.3.6 |
+| `p6_idle_flit` | `p6_idle_flit.sv` | CRC and ECC bytes of an IDLE Flit, computed by `p6_flit_crc` / `p6_fec_enc` from constant input (IDLE Flit check) | Table 4-16 |
+| `p6_tx` | `p6_tx.sv` | TS1/TS2, SKP, the flits given by the flit layer (`tx_flit`), Idle data; scrambling; 8b/10b; TxElecIdle; TxDataValid | 4.2.1, 4.2.5.1, 4.2.8.4 |
 | `p6_ltssm` | `p6_ltssm.sv` | Link training state machine | 4.2.6, 4.2.7 |
 
 ## 2. Data path at 2.5 GT/s
@@ -103,7 +103,7 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 | `link_up`, `link_width`, `flit_mode` | Configured Link |
 | `lanes_configured`, `lane_logical` | Which physical lanes are in the Link and their logical numbers |
 | `rx_locked`, `rx_inverted`, `deskew_ok` | Per-lane symbol lock and polarity, lane deskew done |
-| `to_detect`, `rx_code_err`, `rx_bad_flit`, `rx_misalign` | Pulses for counters and tests |
+| `to_detect`, `rx_code_err`, `rx_flit_cut`, `rx_misalign` | Pulses for counters and tests |
 
 ## 6. Verification
 

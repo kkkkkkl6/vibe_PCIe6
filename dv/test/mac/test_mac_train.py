@@ -25,7 +25,7 @@ from pyuvm import ConfigDB, uvm_env, uvm_test
 from dv.common.runner import run_cocotb
 from dv.vip.link.channel import ChannelConfig, LinkChannel
 from dv.vip.link.config import LinkConfig, Role
-from dv.vip.link.partner import L0
+from dv.vip.link.partner import IDLE_FLIT, L0
 from dv.vip.pipe.agents import LinkPartnerComp, PipePhyAgent
 from dv.vip.pipe.pipe_if import PipeIf
 
@@ -80,7 +80,7 @@ class MacTrain(uvm_test):
                 self.visited.append(st)
                 prev = st
             if self.in_l0_check:
-                self.dut_bad += int(dut.rx_bad_flit.value)
+                self.dut_bad += int(dut.rx_flit_cut.value)
                 self.dut_misalign += int(dut.rx_misalign.value)
 
     async def run_phase(self):
@@ -90,6 +90,7 @@ class MacTrain(uvm_test):
         cocotb.start_soon(Clock(dut.pclk, PCLK_NS, unit="ns").start())
         cocotb.start_soon(self._watch())
         dut.rst_n.value = 0
+        dut.tx_flit.value = int.from_bytes(IDLE_FLIT, "little")  # MAC alone: send IDLE Flits in L0
         await ClockCycles(dut.pclk, 5)
         dut.rst_n.value = 1
         vip = self.env.vip.partner

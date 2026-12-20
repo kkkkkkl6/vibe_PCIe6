@@ -1,0 +1,92 @@
+# Flit layer and Data Link Layer (M6)
+
+`p6_link` joins the logical PHY (`p6_mac`, [mac_arch.md](mac_arch.md)), the flit layer with retry (`p6_flit_link`) and the Data Link Layer (`p6_dll`). PIPE is on one side. On the other side are the 236 TLP bytes of each Payload Flit; the Transaction Layer that packs TLPs into them comes in M7.
+
+## 1. Structure
+
+```
+            tx_tlp (236 B) ──▶ ┌──────────────── p6_flit_link ─────────────────┐ ──tx_flit (256 B)──▶ ┌────────┐
+                               │ Replay Command Rules, TX Retry Buffer,          │                      │        │
+            rx_tlp (236 B) ◀── │ DLP + CRC + ECC build, FEC + CRC check,          │ ◀─rx_flit (256 B)─── │ p6_mac │ ◀─▶ PIPE
+                               │ IMPLICIT / Ack / Nak / Discard rules            │                      │        │
+                               └─────────────┬──────────────▲─────────────────┘                      └────────┘
+                                   DLLP for the │              │ received DLLP
+                                     next flit  ▼              │
+                                            ┌───────── p6_dll ─────────┐
+                                            │ DL_Inactive → DL_Feature │
+                                            │ → FC_INIT1 → FC_INIT2    │
+                                            │ → DL_Active              │
+                                            └──────────────────────────┘
+```
+
+| Block | File | Job | Spec |
+|---|---|---|---|
+| `p6_link` | `rtl/ctrl/top/p6_link.sv` | Top: PIPE, TLP bytes in/out, status | — |
+| `p6_flit_link` | `rtl/ctrl/flit/p6_flit_link.sv` | Flit build and check, Flit Sequence Numbers, Ack/Nak, TX Retry Buffer, replay | 4.2.3.4.2–4.2.3.4.4 |
+| `p6_dll` | `rtl/ctrl/dll/p6_dll.sv` | DL state machine, Data Link Feature Exchange, Flow Control initialization | 3.2–3.4 |
+| `p6_mac` changes | `rtl/ctrl/mac/p6_tx.sv`, `p6_rx_data.sv` | Send the flit given by the flit layer; assemble received flits and pass them up | 4.2.3 |
+
+## 2. Interfaces
+
+| Signal | Width | Meaning |
+|---|---|---|
+| `tx_tlp_valid`, `tx_tlp` | 1, 1888 | 236 TLP bytes for the next Payload Flit (byte k = bits [8k+7:8k]). Taken when `tx_tlp_ready` pulses |
+| `tx_tlp_ready` | 1 | Pulse: `tx_tlp` went into a new Payload Flit (only in DL_Active, and when the TX Retry Buffer has room) |
+| `rx_tlp_valid`, `rx_tlp` | 1, 1888 | TLP bytes of a received Payload Flit, each exactly once and in Flit Sequence Number order |
+| `dl_state`, `dl_up` | 3, 1 | 0 DL_Inactive, 1 DL_Feature, 2 FC_INIT1, 3 FC_INIT2, 4 DL_Active; DL_Up in FC_INIT2 and DL_Active |
+| `flit_phase` | 2 | 0 IDLE Flit Handshake, 1 Sequence Number Handshake, 2 Normal Flit Exchange |
+| `remote_feature`, `remote_fc` | 23, 6×32 | Feature bits and the six InitFC DLLPs received from the partner |
+| `ev_*` | 1 each | Pulses: replay started, replay timeout, Nak sent, invalid flit received, protocol error, REPLAY_NUM rollover, flit cut by an Ordered Set |
+
+MAC ↔ flit layer: the MAC takes `tx_flit` when a flit starts on the wire (`tx_flit_take`). The flit layer then decides and builds the next flit within 2 PCLKs; the next take is at least 4 PCLKs later (x16). Received flits come up whole (`rx_flit_valid`). Before L0 the flit layer offers IDLE Flits, which the LTSSM needs in Configuration.Idle.
+
+## 3. Flit retry (§4.2.3.4.2.1)
+
+| Item | Implementation |
+|---|---|
+| Phases | IDLE Flit Handshake until the LTSSM is in L0 (TX) / two IDLE Flits received (RX); Sequence Number Handshake (3 Explicit + 1 Ack); Normal Flit Exchange after ≥ 9 Explicit Flits sent and ≥ 3 Ack Flits sent after an Explicit Flit was received |
+| Flags and counters | The spec's names: NEXT_TX_FLIT_SEQ_NUM, TX_ACKNAK_FLIT_SEQ_NUM, ACKD_FLIT_SEQ_NUM, IMPLICIT_RX_FLIT_SEQ_NUM, NEXT_EXPECTED_RX_FLIT_SEQ_NUM, NAK_SCHEDULED, NAK_WITHDRAWAL_ALLOWED, REPLAY_SCHEDULED, REPLAY_IN_PROGRESS, FLIT_REPLAY_NUM, REPLAY_TIMEOUT_FLIT_COUNT, NAK_IGNORE_FLIT_SEQ_NUM, CONSECUTIVE_TX_* |
+| Order of evaluation | One clock: received flit first (IMPLICIT update, Ack/Nak processing, Ack/Nak/Discard rules), then the next transmitted flit (Replay Command Rules, replay start, contents) |
+| TX Retry Buffer | Circular buffer of unacknowledged Payload Flits, TLP bytes only (DLP, CRC and ECC are rebuilt on replay). Their numbers are consecutive, so only the oldest is stored. MAX_UNACKNOWLEDGED_FLITS = `RETRY_DEPTH` (default 16) |
+| Replay | Standard Replay of all unacknowledged flits, started on an Explicit flit: on a Nak (Replay Schedule Rule 1) or after `REPLAY_TIMEOUT` flits without an Ack (Rule 0, default 1500). FLIT_REPLAY_NUM +2 per replay at 2.5 GT/s |
+| Nak Ignore Window | `NAK_IGNORE` flits (default 4) after the replayed flit NAK_IGNORE_FLIT_SEQ_NUM + 1 is sent |
+| Flit check | FEC correction (`p6_fec_dec`), then CRC (`p6_flit_crc`); valid = CRC good, no uncorrectable ECC group, Flit Usage not Reserved |
+
+**Implementation choice (not a spec rule).** An Ack can purge flits that were waiting to be replayed, so the next Payload Flit's number may not follow the last one sent. Such a flit is always sent with an explicit Flit Sequence Number, and NOP Flits are sent until an explicit flit is allowed. Without this, the receiver's IMPLICIT_RX_FLIT_SEQ_NUM lags: it drops the new flits as duplicates and later accepts one under the wrong number. The VIP self-test found this case; both the RTL and the VIP use the rule.
+
+**Not built yet**
+
+| Feature | Spec | Milestone |
+|---|---|---|
+| Selective Nak and Selective Replay, RX Retry Buffer | 4.2.3.4.2.1.5–.7 | M8 |
+| Recovery on REPLAY_NUM rollover or after 256 flits in the Sequence Number Handshake | 4.2.3.4.2.1.2, .7 | M8 (flagged on `ev_rollover` now) |
+| Flit_Marker (nullified / poisoned TLPs), PTM bit | Table 4-19 | M7, M9 |
+| UpdateFC / Optimized_Update_FC, credit accounting | 3.4, 4.2.3.4.2 | M7 |
+| Data Link Protocol Error logging into AER | 6.2 | M9 (pulsed on `ev_protocol_err` now) |
+
+## 4. Data Link Layer (§3.2–3.4)
+
+| State | DLLP sent in each flit | Leaves when |
+|---|---|---|
+| DL_Inactive | — | Physical LinkUp = 1 |
+| DL_Feature | Data Link Feature DLLP: Feature Supported = `FEATURE_SUPPORT` (bit 0 Scaled Flow Control), Feature Ack = remote value recorded | A Feature DLLP with Feature Ack set, or an InitFC1, is received |
+| FC_INIT1 | InitFC1: P, NP, Cpl dedicated, then P, NP, Cpl shared, repeated | All six received values recorded (FI1) |
+| FC_INIT2 | InitFC2, same order | Any InitFC2, UpdateFC, Optimized_Update_FC or TLP received (FI2) |
+| DL_Active | NOP2 | Physical LinkUp = 0 → DL_Inactive (all retry state back to defaults) |
+
+**Credits advertised** (Table 3-2 rows 3 and 4: Flit Mode, Scaled Flow Control, one VC, not merged)
+
+| Type | Dedicated | Shared (parameters) |
+|---|---|---|
+| P | Zero (scale 01b, 0) | `SHARED_P_HDR` = 32, `SHARED_P_DATA` = 256 |
+| NP | Zero | `SHARED_NP_HDR` = 32, `SHARED_NP_DATA` = 4 |
+| Cpl | Zero | `SHARED_CPL_HDR` = 32, `SHARED_CPL_DATA` = 256 |
+
+## 5. Verification
+
+| Test | File | Shows |
+|---|---|---|
+| `test_link_dll` | `dv/test/link/test_link_dll.py` | `p6_link` against the VIP (link partner + `FlitLink`) over PIPE, x1/x4/x16, Endpoint and Root Port. Both sides reach DL_Active; each records the other's Feature bits and all six InitFC values; every Payload Flit arrives once and in order in both directions. Error cases: one bad byte per flit (FEC corrects, no replay); several bad bytes towards the DUT or both ways (CRC fails, Nak, replay); nothing valid either way for a while (replay timeout) |
+| `test_flit_link` | `dv/test/vip/test_flit_link.py` | The VIP flit layer against itself, same checks, without a simulator |
+
+Error injection changes flit bytes before scrambling, so framing and Ordered Sets are not hit (there is no Recovery until M8). Error rates stay low enough that a flit is not lost three times in a row; three replays without progress is a REPLAY_NUM rollover, which per spec needs Recovery.
