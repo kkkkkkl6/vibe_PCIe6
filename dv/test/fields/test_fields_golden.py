@@ -58,6 +58,26 @@ GOLDEN = [
     # Figure 4-31: Optimized_Update_FC, VC 1, NP Hdr 12h, P Hdr 34h, P Data 567h.
     ("opt_update_fc", dict(vc=1, shared_np_hdr_fc=0x12, shared_p_hdr_fc=0x34, shared_p_data_fc=0x567),
      "11 23 45 67", "Fig 4-31"),
+    # Table 4-28 (1b/1b TS1, Hot Reset): Link 05h, Lane 03h, rates up to 64 GT/s (bits 5:1 = 10111b),
+    # speed_change bit 7, Training Control 0001b; parity = 1Bh^05h^03h^00h^00h^AEh^01h = B2h.
+    ("ts_1b1b", dict(ts_id=0x1B, sym1=0x05, sym2=0x03, link_speeds=0b10111, speed_change=1, training_ctrl=1,
+                     parity=0xB2),
+     "1b 05 03 00 00 ae 01 b2", "Table 4-28"),
+    # Table 4-28 (TS1 in Recovery): EC 01b [1:0], Reset EIEOS [2], Preset 1010b [6:3], Use Preset [7] -> D5h;
+    # C0 2Ah [5:0] + Precoding On [6] -> 6Ah; C-1 5 [3:0], C-2 3 [6:4], Reject [7] -> B5h; C+1 11h [4:0].
+    ("ts1_1b_eq", dict(ec=1, reset_eieos=1, tx_preset=0b1010, use_preset=1, cursor=0x2A, tx_precoding_on=1,
+                       pre1=5, pre2=3, reject_coeff=1, post=0x11),
+     "d5 6a b5 11", "Table 4-28"),
+    # Table 4-28 (TS2 in Recovery): Equalization Request Data Rate 64 GT/s = 011b in bits 5:3, Quiesce [6],
+    # Request Equalization [7] -> 1101_1000b.
+    ("ts2_1b_eq", dict(eq_req_rate=0b011, quiesce_guarantee=1, request_eq=1), "d8", "Table 4-28"),
+    # Table 4-29 (TS0): fields on odd bits only (even bits are the half-scrambling copies, 0 here).
+    # Sym1: EC 10b in bits {3,1}, Reset EIEOS bit 5, Use Preset bit 7 -> A8h. Sym2: 1001b on {7,5,3,1} -> 82h.
+    # Sym3: 11b on {3,1}, 01b on {7,5} -> 2Ah. Sym4: 1 on bit 1, 110b on {7,5,3} -> A2h. Sym5: 0110b -> 28h.
+    # Sym6: 10b on {3,1}, Retimer EQ Extend bit 5 -> 28h. Sym7: parity 1111b on {7,5,3,1} -> AAh.
+    ("ts0", dict(ts_id=0x33, ec=0b10, reset_eieos=1, use_preset=1, eq1=0b1001, eq2_lo=0b11, eq2_hi=0b01, eq3_lo=1,
+                 eq3_hi=0b110, eq4=0b0110, eq5=0b10, retimer_eq_extend=1, parity=0b1111),
+     "33 a8 82 2a a2 28 28 aa", "Table 4-29"),
     # Figure 4-32: Flit_Marker, Flit_Status Poisoned (10b), PTM 1.
     ("flit_marker", dict(flit_status=2, ptm=1), "d0 00 00 00", "Fig 4-32, Table 4-19"),
     # Figure 3-15: Link Management DLLP type 28h, L0p.Priority 1, L0p.Cmd 3, Resp 5, Width 4.

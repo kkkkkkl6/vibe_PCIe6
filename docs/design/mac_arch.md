@@ -158,3 +158,20 @@ Inputs `retrain` (go to Recovery from L0) and `hot_reset_req` (Downstream Port: 
 | `p6_ltssm` | `p6_ltssm` (x2) | Only the allowed state transitions (Figures 4-49 to 4-52, incl. Recovery and Hot Reset); every timeout leads to a state change; LinkUp never in Detect, Polling or Hot Reset, always in L0 and Recovery; an Idle substate goes to RcvrLock at most once before L0 (idle_to_rlock_transitioned); Hot Reset sends TS1 with the Hot Reset bit; Electrical Idle in Detect; configured lanes non-empty and a subset of the detected lanes |
 
 **Known gaps.** Disabled and Loopback are not built (Hot Reset is). The LTSSM block test does not cover Polling.Compliance entry from a received Compliance Receive bit. The Recovery paths of a Downstream Port (DUT as Root Port) are tested over PIPE against the VIP, not by the scripted block test, which plays a Downstream Port partner.
+
+## 7. 64 GT/s lane coding (M8, in progress)
+
+The Python reference model `refmodel/pam4.py` is written first; the RTL transmit and receive paths follow and are checked against it.
+
+| Item | Rule | Spec |
+|---|---|---|
+| UI order | A symbol is 4 UIs; UI j carries bits [2j+1:2j], bit 0 first. In a pair the odd bit is the MSB (G1) | 4.2.3.1.1, Figure 4-24 |
+| Gray coding | Scrambled pairs only: P1 = G1, P0 = G1 ^ G0; unscrambled pairs are sent as they are | 4.2.3.1.3 |
+| Precoding | Scrambled pairs only, when enabled, never TS0: T = (P − T_prev) mod 4, T_prev = 0 after an unscrambled UI; receive P' = (R + R_prev) mod 4 | 4.2.3.1.4, Tables 4-7, 4-8 |
+| TS0 | Symbols 1–7 half scrambled: each UI is level 0 or 3 (the odd bit copied into the even bit); the receiver ignores the even bits | 4.2.3.1.2, Table 4-29 |
+| Scrambler | Per-Lane LFSR of 8–32 GT/s; advances on every Ordered Set symbol except SKP; re-seeded after an EIEOS | 4.2.2.4 |
+| TS1 / TS2 / TS0 | 8 symbols sent twice; Symbol 7/15 = XOR of symbols 0–6, or DC Balance 00h / FFh (unscrambled) when the running DC Balance at the start of the TS is > +47 / < −47 | 4.2.5.1, Tables 4-28, 4-29 |
+| Other Ordered Sets | EIEOS 8×00h + 8×FFh; EIOS 0Fh/F0h; SDS B1h C6h C6h C6h ×4, sent twice; Control SKP 40 bytes: 24 bytes SKP, 8 bytes SKP_END, 8 bytes PHY payload (Margin "No Command", Data Parity ×4) | Tables 4-33, 4-38, 4-43, 4-54, Figure 4-57 |
+| Data Parity | Even parity of each Lane's scrambled Data Stream bits since the last SDS / SKP | 4.2.8.3 |
+
+Field tables for TS1/TS2 (`ts_1b1b`, `ts1_1b_eq`, `ts2_1b_eq`) and TS0 (`ts0`) are in `defs/fields/ordered_sets.yaml`, checked by hand-made golden vectors (`dv/test/fields/test_fields_golden.py`). The model is checked by `dv/test/refmodel/test_pam4.py`: Gray mapping, every entry of Tables 4-7 and 4-8, the Table 4-9 example (two bit errors after a DFE burst), Margin CRC = division by x⁵ + x² + 1, EIEOS and TS0 levels, SKP payload fields, random Lane streams decoded back (Lanes 0 and 5, precoding on and off) with DC Balance symbols and the Data Parity checked from the receive side.

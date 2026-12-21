@@ -43,7 +43,7 @@ All tests are in `dv/test/`, one folder per block or area. Every file named `tes
 | Folder | What it tests | Device under test | Kind |
 |---|---|---|---|
 | `smoke/` | The toolchain itself: a counter through Verilator + cocotb and a formal proof | `smoke_counter` | Toolchain check |
-| `refmodel/` | The Python reference models against spec tables and examples (App. B, C, J, K, Table 4-15) and the PCI-SIG reference RTL | `refmodel/*.py` | Model tests (some local only, §5) |
+| `refmodel/` | The Python reference models against spec tables and examples (App. B, C, J, K, Table 4-15; 64 GT/s coding: Tables 4-7, 4-8, 4-9) and the PCI-SIG reference RTL | `refmodel/*.py` | Model tests (some local only, §5) |
 | `fields/` | Generated SV package vs. generated Python codec, bit for bit; hand-checked vectors from spec figures | `p6_fields_pkg` | Cross-check |
 | `enc8b10b/`, `scrambler/`, `flit/`, `fifo/`, `symalign/` | Each RTL block against the reference model | One RTL block | Block test |
 | `vip/` | The VIP against itself: link training x1–x16 with impairments, over PIPE, the PIPE monitor checks, flit layer, the Transaction Layer (Root Complex vs Endpoint model), Recovery and Hot Reset | VIP | VIP self-test |

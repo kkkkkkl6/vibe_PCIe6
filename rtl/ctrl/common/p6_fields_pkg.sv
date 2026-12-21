@@ -17,6 +17,17 @@ package p6_fields_pkg;
   localparam logic [7:0] TS1_ID_SYM = 8'h4A;
   localparam logic [7:0] TS2_ID_SYM = 8'h45;
   localparam logic [7:0] PAD_128B = 8'hF7;
+  localparam logic [7:0] TS1_ID_1B = 8'h1B;
+  localparam logic [7:0] TS2_ID_1B = 8'h39;
+  localparam logic [7:0] TS0_ID = 8'h33;
+  localparam logic [7:0] EIOS_1B_EVEN = 8'hF;
+  localparam logic [7:0] EIOS_1B_ODD = 8'hF0;
+  localparam logic [7:0] EIEOS_1B_LO = 8'h0;
+  localparam logic [7:0] EIEOS_1B_HI = 8'hFF;
+  localparam logic [7:0] SDS_1B_ID = 8'hB1;
+  localparam logic [7:0] SDS_1B_BODY = 8'hC6;
+  localparam logic [31:0] SKP_1B = 32'hF00FF00F;
+  localparam logic [31:0] SKP_END_1B = 32'hFFF000F0;
 
   // Enums
   // dllp_type: spec 3.5, Table 3-4 (Flit Mode)
@@ -73,6 +84,34 @@ package p6_fields_pkg;
     FLIT_STATUS_NULLIFIED = 2'h1,
     FLIT_STATUS_POISONED = 2'h2
   } flit_status_e;
+
+  // training_ctrl_1b: spec Table 4-28 symbol 6 bits 3:0
+  typedef enum logic [3:0] {
+    TRAINING_CTRL_1B_DEASSERT = 4'h0,
+    TRAINING_CTRL_1B_HOT_RESET = 4'h1,
+    TRAINING_CTRL_1B_DISABLE_LINK = 4'h2,
+    TRAINING_CTRL_1B_LOOPBACK_AF = 4'h4,
+    TRAINING_CTRL_1B_LOOPBACK_BC = 4'h5,
+    TRAINING_CTRL_1B_LOOPBACK_DE = 4'h6,
+    TRAINING_CTRL_1B_COMPLIANCE_RECEIVE = 4'h8,
+    TRAINING_CTRL_1B_LOOPBACK_COMPLIANCE = 4'hC
+  } training_ctrl_1b_e;
+
+  // eq_req_rate_1b: spec Table 4-28 symbol 1 bits 5:3 of TS2 in Recovery
+  typedef enum logic [2:0] {
+    EQ_REQ_RATE_1B_R8G = 3'h0,
+    EQ_REQ_RATE_1B_R16G = 3'h1,
+    EQ_REQ_RATE_1B_R32G = 3'h2,
+    EQ_REQ_RATE_1B_R64G = 3'h3
+  } eq_req_rate_1b_e;
+
+  // ts0_ec: spec Table 4-29 symbol 1 bits {3,1}
+  typedef enum logic [1:0] {
+    TS0_EC_PHASE0 = 2'h0,
+    TS0_EC_PHASE1 = 2'h1,
+    TS0_EC_PHASE2 = 2'h2,
+    TS0_EC_PHASE3 = 2'h3
+  } ts0_ec_e;
 
   // link_speeds: spec Table 4-25 symbol 4 bits 5:1
   typedef enum logic [4:0] {
@@ -260,6 +299,215 @@ package p6_fields_pkg;
     logic [1:0] eq_req_rate;  // [5:4]
     logic [3:0] rsvd0;  // [3:0] reserved
   } ts2_eq_req_t;
+
+  // ts_1b1b: 8 bytes. Spec 4.2.5.1, Table 4-28 symbols 0-7 (8-15 repeat them)
+  localparam int unsigned TS_1B1B_BYTES = 8;
+  localparam int unsigned TS_1B1B_BITS = 64;
+  typedef struct packed {
+    logic [7:0] ts_id;  // [63:56]
+    logic [7:0] sym1;  // [55:48]
+    logic [7:0] sym2;  // [47:40]
+    logic [7:0] sym3;  // [39:32]
+    logic [7:0] sym4;  // [31:24]
+    logic speed_change;  // [23]
+    logic autonomous_change;  // [22]
+    logic [4:0] link_speeds;  // [21:17]
+    logic [4:0] rsvd0;  // [16:12] reserved
+    logic [3:0] training_ctrl;  // [11:8]
+    logic [7:0] parity;  // [7:0]
+  } ts_1b1b_t;
+
+  // ts1_1b_eq: 4 bytes. Spec 4.2.5.1, Table 4-28 symbols 1-4 of TS1 in Recovery
+  localparam int unsigned TS1_1B_EQ_BYTES = 4;
+  localparam int unsigned TS1_1B_EQ_BITS = 32;
+  typedef struct packed {
+    logic use_preset;  // [31]
+    logic [3:0] tx_preset;  // [30:27]
+    logic reset_eieos;  // [26]
+    logic [1:0] ec;  // [25:24]
+    logic retimer_eq_extend;  // [23]
+    logic tx_precoding_on;  // [22]
+    logic [5:0] cursor;  // [21:16]
+    logic reject_coeff;  // [15]
+    logic [2:0] pre2;  // [14:12]
+    logic [3:0] pre1;  // [11:8]
+    logic [2:0] rsvd0;  // [7:5] reserved
+    logic [4:0] post;  // [4:0]
+  } ts1_1b_eq_t;
+
+  // ts2_1b_eq: 1 bytes. Spec 4.2.5.1, Table 4-28 symbol 1 of TS2 in Recovery
+  localparam int unsigned TS2_1B_EQ_BYTES = 1;
+  localparam int unsigned TS2_1B_EQ_BITS = 8;
+  typedef struct packed {
+    logic request_eq;  // [7]
+    logic quiesce_guarantee;  // [6]
+    logic [2:0] eq_req_rate;  // [5:3]
+    logic [2:0] rsvd0;  // [2:0] reserved
+  } ts2_1b_eq_t;
+
+  // ts0: 8 bytes. Spec 4.2.5.1, Table 4-29 symbols 0-7 (8-15 repeat them); fields on bits {7,5,3,1}
+  localparam int unsigned TS0_BYTES = 8;
+  localparam int unsigned TS0_BITS = 64;
+  typedef struct packed {
+    logic [7:0] ts_id;  // [63:56]
+    logic use_preset;  // [55]
+    logic rsvd0;  // [54] reserved
+    logic reset_eieos;  // [53]
+    logic rsvd1;  // [52] reserved
+    logic ec_1_1;  // [51] ec[1:1]
+    logic rsvd2;  // [50] reserved
+    logic ec_0_0;  // [49] ec[0:0]
+    logic rsvd3;  // [48] reserved
+    logic eq1_3_3;  // [47] eq1[3:3]
+    logic rsvd4;  // [46] reserved
+    logic eq1_2_2;  // [45] eq1[2:2]
+    logic rsvd5;  // [44] reserved
+    logic eq1_1_1;  // [43] eq1[1:1]
+    logic rsvd6;  // [42] reserved
+    logic eq1_0_0;  // [41] eq1[0:0]
+    logic rsvd7;  // [40] reserved
+    logic eq2_hi_1_1;  // [39] eq2_hi[1:1]
+    logic rsvd8;  // [38] reserved
+    logic eq2_hi_0_0;  // [37] eq2_hi[0:0]
+    logic rsvd9;  // [36] reserved
+    logic eq2_lo_1_1;  // [35] eq2_lo[1:1]
+    logic rsvd10;  // [34] reserved
+    logic eq2_lo_0_0;  // [33] eq2_lo[0:0]
+    logic rsvd11;  // [32] reserved
+    logic eq3_hi_2_2;  // [31] eq3_hi[2:2]
+    logic rsvd12;  // [30] reserved
+    logic eq3_hi_1_1;  // [29] eq3_hi[1:1]
+    logic rsvd13;  // [28] reserved
+    logic eq3_hi_0_0;  // [27] eq3_hi[0:0]
+    logic rsvd14;  // [26] reserved
+    logic eq3_lo;  // [25]
+    logic rsvd15;  // [24] reserved
+    logic eq4_3_3;  // [23] eq4[3:3]
+    logic rsvd16;  // [22] reserved
+    logic eq4_2_2;  // [21] eq4[2:2]
+    logic rsvd17;  // [20] reserved
+    logic eq4_1_1;  // [19] eq4[1:1]
+    logic rsvd18;  // [18] reserved
+    logic eq4_0_0;  // [17] eq4[0:0]
+    logic [2:0] rsvd19;  // [16:14] reserved
+    logic retimer_eq_extend;  // [13]
+    logic rsvd20;  // [12] reserved
+    logic eq5_1_1;  // [11] eq5[1:1]
+    logic rsvd21;  // [10] reserved
+    logic eq5_0_0;  // [9] eq5[0:0]
+    logic rsvd22;  // [8] reserved
+    logic parity_3_3;  // [7] parity[3:3]
+    logic rsvd23;  // [6] reserved
+    logic parity_2_2;  // [5] parity[2:2]
+    logic rsvd24;  // [4] reserved
+    logic parity_1_1;  // [3] parity[1:1]
+    logic rsvd25;  // [2] reserved
+    logic parity_0_0;  // [1] parity[0:0]
+    logic rsvd26;  // [0] reserved
+  } ts0_t;
+  // verilator lint_off UNUSEDSIGNAL
+  function automatic logic [1:0] ts0_get_ec(ts0_t s);
+    return {s.ec_1_1, s.ec_0_0};
+  endfunction
+  // verilator lint_on UNUSEDSIGNAL
+  function automatic ts0_t ts0_set_ec(ts0_t s, logic [1:0] v);
+    ts0_t r;
+    r = s;
+    r.ec_1_1 = v[1];
+    r.ec_0_0 = v[0];
+    return r;
+  endfunction
+  // verilator lint_off UNUSEDSIGNAL
+  function automatic logic [3:0] ts0_get_eq1(ts0_t s);
+    return {s.eq1_3_3, s.eq1_2_2, s.eq1_1_1, s.eq1_0_0};
+  endfunction
+  // verilator lint_on UNUSEDSIGNAL
+  function automatic ts0_t ts0_set_eq1(ts0_t s, logic [3:0] v);
+    ts0_t r;
+    r = s;
+    r.eq1_3_3 = v[3];
+    r.eq1_2_2 = v[2];
+    r.eq1_1_1 = v[1];
+    r.eq1_0_0 = v[0];
+    return r;
+  endfunction
+  // verilator lint_off UNUSEDSIGNAL
+  function automatic logic [1:0] ts0_get_eq2_lo(ts0_t s);
+    return {s.eq2_lo_1_1, s.eq2_lo_0_0};
+  endfunction
+  // verilator lint_on UNUSEDSIGNAL
+  function automatic ts0_t ts0_set_eq2_lo(ts0_t s, logic [1:0] v);
+    ts0_t r;
+    r = s;
+    r.eq2_lo_1_1 = v[1];
+    r.eq2_lo_0_0 = v[0];
+    return r;
+  endfunction
+  // verilator lint_off UNUSEDSIGNAL
+  function automatic logic [1:0] ts0_get_eq2_hi(ts0_t s);
+    return {s.eq2_hi_1_1, s.eq2_hi_0_0};
+  endfunction
+  // verilator lint_on UNUSEDSIGNAL
+  function automatic ts0_t ts0_set_eq2_hi(ts0_t s, logic [1:0] v);
+    ts0_t r;
+    r = s;
+    r.eq2_hi_1_1 = v[1];
+    r.eq2_hi_0_0 = v[0];
+    return r;
+  endfunction
+  // verilator lint_off UNUSEDSIGNAL
+  function automatic logic [2:0] ts0_get_eq3_hi(ts0_t s);
+    return {s.eq3_hi_2_2, s.eq3_hi_1_1, s.eq3_hi_0_0};
+  endfunction
+  // verilator lint_on UNUSEDSIGNAL
+  function automatic ts0_t ts0_set_eq3_hi(ts0_t s, logic [2:0] v);
+    ts0_t r;
+    r = s;
+    r.eq3_hi_2_2 = v[2];
+    r.eq3_hi_1_1 = v[1];
+    r.eq3_hi_0_0 = v[0];
+    return r;
+  endfunction
+  // verilator lint_off UNUSEDSIGNAL
+  function automatic logic [3:0] ts0_get_eq4(ts0_t s);
+    return {s.eq4_3_3, s.eq4_2_2, s.eq4_1_1, s.eq4_0_0};
+  endfunction
+  // verilator lint_on UNUSEDSIGNAL
+  function automatic ts0_t ts0_set_eq4(ts0_t s, logic [3:0] v);
+    ts0_t r;
+    r = s;
+    r.eq4_3_3 = v[3];
+    r.eq4_2_2 = v[2];
+    r.eq4_1_1 = v[1];
+    r.eq4_0_0 = v[0];
+    return r;
+  endfunction
+  // verilator lint_off UNUSEDSIGNAL
+  function automatic logic [1:0] ts0_get_eq5(ts0_t s);
+    return {s.eq5_1_1, s.eq5_0_0};
+  endfunction
+  // verilator lint_on UNUSEDSIGNAL
+  function automatic ts0_t ts0_set_eq5(ts0_t s, logic [1:0] v);
+    ts0_t r;
+    r = s;
+    r.eq5_1_1 = v[1];
+    r.eq5_0_0 = v[0];
+    return r;
+  endfunction
+  // verilator lint_off UNUSEDSIGNAL
+  function automatic logic [3:0] ts0_get_parity(ts0_t s);
+    return {s.parity_3_3, s.parity_2_2, s.parity_1_1, s.parity_0_0};
+  endfunction
+  // verilator lint_on UNUSEDSIGNAL
+  function automatic ts0_t ts0_set_parity(ts0_t s, logic [3:0] v);
+    ts0_t r;
+    r = s;
+    r.parity_3_3 = v[3];
+    r.parity_2_2 = v[2];
+    r.parity_1_1 = v[1];
+    r.parity_0_0 = v[0];
+    return r;
+  endfunction
 
   // tlp_dw0: 4 bytes. Spec 2.2.1.2, Figure 2-6
   localparam int unsigned TLP_DW0_BYTES = 4;

@@ -165,6 +165,88 @@ module p6_fields_xcheck
     input logic ts2_eq_req_quiesce_guarantee_i,
     output logic ts2_eq_req_request_eq_o,
     input logic ts2_eq_req_request_eq_i,
+    input logic [63:0] ts_1b1b_vec_i,
+    output logic [63:0] ts_1b1b_vec_o,
+    output logic [7:0] ts_1b1b_ts_id_o,
+    input logic [7:0] ts_1b1b_ts_id_i,
+    output logic [7:0] ts_1b1b_sym1_o,
+    input logic [7:0] ts_1b1b_sym1_i,
+    output logic [7:0] ts_1b1b_sym2_o,
+    input logic [7:0] ts_1b1b_sym2_i,
+    output logic [7:0] ts_1b1b_sym3_o,
+    input logic [7:0] ts_1b1b_sym3_i,
+    output logic [7:0] ts_1b1b_sym4_o,
+    input logic [7:0] ts_1b1b_sym4_i,
+    output logic [4:0] ts_1b1b_link_speeds_o,
+    input logic [4:0] ts_1b1b_link_speeds_i,
+    output logic ts_1b1b_autonomous_change_o,
+    input logic ts_1b1b_autonomous_change_i,
+    output logic ts_1b1b_speed_change_o,
+    input logic ts_1b1b_speed_change_i,
+    output logic [3:0] ts_1b1b_training_ctrl_o,
+    input logic [3:0] ts_1b1b_training_ctrl_i,
+    output logic [7:0] ts_1b1b_parity_o,
+    input logic [7:0] ts_1b1b_parity_i,
+    input logic [31:0] ts1_1b_eq_vec_i,
+    output logic [31:0] ts1_1b_eq_vec_o,
+    output logic [1:0] ts1_1b_eq_ec_o,
+    input logic [1:0] ts1_1b_eq_ec_i,
+    output logic ts1_1b_eq_reset_eieos_o,
+    input logic ts1_1b_eq_reset_eieos_i,
+    output logic [3:0] ts1_1b_eq_tx_preset_o,
+    input logic [3:0] ts1_1b_eq_tx_preset_i,
+    output logic ts1_1b_eq_use_preset_o,
+    input logic ts1_1b_eq_use_preset_i,
+    output logic [5:0] ts1_1b_eq_cursor_o,
+    input logic [5:0] ts1_1b_eq_cursor_i,
+    output logic ts1_1b_eq_tx_precoding_on_o,
+    input logic ts1_1b_eq_tx_precoding_on_i,
+    output logic ts1_1b_eq_retimer_eq_extend_o,
+    input logic ts1_1b_eq_retimer_eq_extend_i,
+    output logic [3:0] ts1_1b_eq_pre1_o,
+    input logic [3:0] ts1_1b_eq_pre1_i,
+    output logic [2:0] ts1_1b_eq_pre2_o,
+    input logic [2:0] ts1_1b_eq_pre2_i,
+    output logic ts1_1b_eq_reject_coeff_o,
+    input logic ts1_1b_eq_reject_coeff_i,
+    output logic [4:0] ts1_1b_eq_post_o,
+    input logic [4:0] ts1_1b_eq_post_i,
+    input logic [7:0] ts2_1b_eq_vec_i,
+    output logic [7:0] ts2_1b_eq_vec_o,
+    output logic [2:0] ts2_1b_eq_eq_req_rate_o,
+    input logic [2:0] ts2_1b_eq_eq_req_rate_i,
+    output logic ts2_1b_eq_quiesce_guarantee_o,
+    input logic ts2_1b_eq_quiesce_guarantee_i,
+    output logic ts2_1b_eq_request_eq_o,
+    input logic ts2_1b_eq_request_eq_i,
+    input logic [63:0] ts0_vec_i,
+    output logic [63:0] ts0_vec_o,
+    output logic [7:0] ts0_ts_id_o,
+    input logic [7:0] ts0_ts_id_i,
+    output logic [1:0] ts0_ec_o,
+    input logic [1:0] ts0_ec_i,
+    output logic ts0_reset_eieos_o,
+    input logic ts0_reset_eieos_i,
+    output logic ts0_use_preset_o,
+    input logic ts0_use_preset_i,
+    output logic [3:0] ts0_eq1_o,
+    input logic [3:0] ts0_eq1_i,
+    output logic [1:0] ts0_eq2_lo_o,
+    input logic [1:0] ts0_eq2_lo_i,
+    output logic [1:0] ts0_eq2_hi_o,
+    input logic [1:0] ts0_eq2_hi_i,
+    output logic ts0_eq3_lo_o,
+    input logic ts0_eq3_lo_i,
+    output logic [2:0] ts0_eq3_hi_o,
+    input logic [2:0] ts0_eq3_hi_i,
+    output logic [3:0] ts0_eq4_o,
+    input logic [3:0] ts0_eq4_i,
+    output logic [1:0] ts0_eq5_o,
+    input logic [1:0] ts0_eq5_i,
+    output logic ts0_retimer_eq_extend_o,
+    input logic ts0_retimer_eq_extend_i,
+    output logic [3:0] ts0_parity_o,
+    input logic [3:0] ts0_parity_i,
     input logic [31:0] tlp_dw0_vec_i,
     output logic [31:0] tlp_dw0_vec_o,
     output logic [7:0] tlp_dw0_tlp_type_o,
@@ -659,6 +741,116 @@ module p6_fields_xcheck
     ts2_eq_req_p.request_eq = ts2_eq_req_request_eq_i;
   end
   assign ts2_eq_req_vec_o = ts2_eq_req_p;
+
+  // ts_1b1b
+  ts_1b1b_t ts_1b1b_u;
+  ts_1b1b_t ts_1b1b_p;
+  assign ts_1b1b_u = ts_1b1b_t'(ts_1b1b_vec_i);
+  assign ts_1b1b_ts_id_o = ts_1b1b_u.ts_id;
+  assign ts_1b1b_sym1_o = ts_1b1b_u.sym1;
+  assign ts_1b1b_sym2_o = ts_1b1b_u.sym2;
+  assign ts_1b1b_sym3_o = ts_1b1b_u.sym3;
+  assign ts_1b1b_sym4_o = ts_1b1b_u.sym4;
+  assign ts_1b1b_link_speeds_o = ts_1b1b_u.link_speeds;
+  assign ts_1b1b_autonomous_change_o = ts_1b1b_u.autonomous_change;
+  assign ts_1b1b_speed_change_o = ts_1b1b_u.speed_change;
+  assign ts_1b1b_training_ctrl_o = ts_1b1b_u.training_ctrl;
+  assign ts_1b1b_parity_o = ts_1b1b_u.parity;
+  always_comb begin
+    ts_1b1b_p = '0;
+    ts_1b1b_p.ts_id = ts_1b1b_ts_id_i;
+    ts_1b1b_p.sym1 = ts_1b1b_sym1_i;
+    ts_1b1b_p.sym2 = ts_1b1b_sym2_i;
+    ts_1b1b_p.sym3 = ts_1b1b_sym3_i;
+    ts_1b1b_p.sym4 = ts_1b1b_sym4_i;
+    ts_1b1b_p.link_speeds = ts_1b1b_link_speeds_i;
+    ts_1b1b_p.autonomous_change = ts_1b1b_autonomous_change_i;
+    ts_1b1b_p.speed_change = ts_1b1b_speed_change_i;
+    ts_1b1b_p.training_ctrl = ts_1b1b_training_ctrl_i;
+    ts_1b1b_p.parity = ts_1b1b_parity_i;
+  end
+  assign ts_1b1b_vec_o = ts_1b1b_p;
+
+  // ts1_1b_eq
+  ts1_1b_eq_t ts1_1b_eq_u;
+  ts1_1b_eq_t ts1_1b_eq_p;
+  assign ts1_1b_eq_u = ts1_1b_eq_t'(ts1_1b_eq_vec_i);
+  assign ts1_1b_eq_ec_o = ts1_1b_eq_u.ec;
+  assign ts1_1b_eq_reset_eieos_o = ts1_1b_eq_u.reset_eieos;
+  assign ts1_1b_eq_tx_preset_o = ts1_1b_eq_u.tx_preset;
+  assign ts1_1b_eq_use_preset_o = ts1_1b_eq_u.use_preset;
+  assign ts1_1b_eq_cursor_o = ts1_1b_eq_u.cursor;
+  assign ts1_1b_eq_tx_precoding_on_o = ts1_1b_eq_u.tx_precoding_on;
+  assign ts1_1b_eq_retimer_eq_extend_o = ts1_1b_eq_u.retimer_eq_extend;
+  assign ts1_1b_eq_pre1_o = ts1_1b_eq_u.pre1;
+  assign ts1_1b_eq_pre2_o = ts1_1b_eq_u.pre2;
+  assign ts1_1b_eq_reject_coeff_o = ts1_1b_eq_u.reject_coeff;
+  assign ts1_1b_eq_post_o = ts1_1b_eq_u.post;
+  always_comb begin
+    ts1_1b_eq_p = '0;
+    ts1_1b_eq_p.ec = ts1_1b_eq_ec_i;
+    ts1_1b_eq_p.reset_eieos = ts1_1b_eq_reset_eieos_i;
+    ts1_1b_eq_p.tx_preset = ts1_1b_eq_tx_preset_i;
+    ts1_1b_eq_p.use_preset = ts1_1b_eq_use_preset_i;
+    ts1_1b_eq_p.cursor = ts1_1b_eq_cursor_i;
+    ts1_1b_eq_p.tx_precoding_on = ts1_1b_eq_tx_precoding_on_i;
+    ts1_1b_eq_p.retimer_eq_extend = ts1_1b_eq_retimer_eq_extend_i;
+    ts1_1b_eq_p.pre1 = ts1_1b_eq_pre1_i;
+    ts1_1b_eq_p.pre2 = ts1_1b_eq_pre2_i;
+    ts1_1b_eq_p.reject_coeff = ts1_1b_eq_reject_coeff_i;
+    ts1_1b_eq_p.post = ts1_1b_eq_post_i;
+  end
+  assign ts1_1b_eq_vec_o = ts1_1b_eq_p;
+
+  // ts2_1b_eq
+  ts2_1b_eq_t ts2_1b_eq_u;
+  ts2_1b_eq_t ts2_1b_eq_p;
+  assign ts2_1b_eq_u = ts2_1b_eq_t'(ts2_1b_eq_vec_i);
+  assign ts2_1b_eq_eq_req_rate_o = ts2_1b_eq_u.eq_req_rate;
+  assign ts2_1b_eq_quiesce_guarantee_o = ts2_1b_eq_u.quiesce_guarantee;
+  assign ts2_1b_eq_request_eq_o = ts2_1b_eq_u.request_eq;
+  always_comb begin
+    ts2_1b_eq_p = '0;
+    ts2_1b_eq_p.eq_req_rate = ts2_1b_eq_eq_req_rate_i;
+    ts2_1b_eq_p.quiesce_guarantee = ts2_1b_eq_quiesce_guarantee_i;
+    ts2_1b_eq_p.request_eq = ts2_1b_eq_request_eq_i;
+  end
+  assign ts2_1b_eq_vec_o = ts2_1b_eq_p;
+
+  // ts0
+  ts0_t ts0_u;
+  ts0_t ts0_p;
+  assign ts0_u = ts0_t'(ts0_vec_i);
+  assign ts0_ts_id_o = ts0_u.ts_id;
+  assign ts0_ec_o = ts0_get_ec(ts0_u);
+  assign ts0_reset_eieos_o = ts0_u.reset_eieos;
+  assign ts0_use_preset_o = ts0_u.use_preset;
+  assign ts0_eq1_o = ts0_get_eq1(ts0_u);
+  assign ts0_eq2_lo_o = ts0_get_eq2_lo(ts0_u);
+  assign ts0_eq2_hi_o = ts0_get_eq2_hi(ts0_u);
+  assign ts0_eq3_lo_o = ts0_u.eq3_lo;
+  assign ts0_eq3_hi_o = ts0_get_eq3_hi(ts0_u);
+  assign ts0_eq4_o = ts0_get_eq4(ts0_u);
+  assign ts0_eq5_o = ts0_get_eq5(ts0_u);
+  assign ts0_retimer_eq_extend_o = ts0_u.retimer_eq_extend;
+  assign ts0_parity_o = ts0_get_parity(ts0_u);
+  always_comb begin
+    ts0_p = '0;
+    ts0_p.ts_id = ts0_ts_id_i;
+    ts0_p = ts0_set_ec(ts0_p, ts0_ec_i);
+    ts0_p.reset_eieos = ts0_reset_eieos_i;
+    ts0_p.use_preset = ts0_use_preset_i;
+    ts0_p = ts0_set_eq1(ts0_p, ts0_eq1_i);
+    ts0_p = ts0_set_eq2_lo(ts0_p, ts0_eq2_lo_i);
+    ts0_p = ts0_set_eq2_hi(ts0_p, ts0_eq2_hi_i);
+    ts0_p.eq3_lo = ts0_eq3_lo_i;
+    ts0_p = ts0_set_eq3_hi(ts0_p, ts0_eq3_hi_i);
+    ts0_p = ts0_set_eq4(ts0_p, ts0_eq4_i);
+    ts0_p = ts0_set_eq5(ts0_p, ts0_eq5_i);
+    ts0_p.retimer_eq_extend = ts0_retimer_eq_extend_i;
+    ts0_p = ts0_set_parity(ts0_p, ts0_parity_i);
+  end
+  assign ts0_vec_o = ts0_p;
 
   // tlp_dw0
   tlp_dw0_t tlp_dw0_u;

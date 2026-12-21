@@ -95,6 +95,51 @@ STRUCTS = {
         'quiesce_guarantee': (1, ((6, 6),), None, None),
         'request_eq': (1, ((7, 7),), None, None),
     }),
+    'ts_1b1b': (8, {
+        'ts_id': (8, ((63, 56),), None, None),
+        'sym1': (8, ((55, 48),), None, None),
+        'sym2': (8, ((47, 40),), None, None),
+        'sym3': (8, ((39, 32),), None, None),
+        'sym4': (8, ((31, 24),), None, None),
+        'link_speeds': (5, ((21, 17),), 'link_speeds', None),
+        'autonomous_change': (1, ((22, 22),), None, None),
+        'speed_change': (1, ((23, 23),), None, None),
+        'training_ctrl': (4, ((11, 8),), 'training_ctrl_1b', None),
+        'parity': (8, ((7, 0),), None, None),
+    }),
+    'ts1_1b_eq': (4, {
+        'ec': (2, ((25, 24),), None, None),
+        'reset_eieos': (1, ((26, 26),), None, None),
+        'tx_preset': (4, ((30, 27),), None, None),
+        'use_preset': (1, ((31, 31),), None, None),
+        'cursor': (6, ((21, 16),), None, None),
+        'tx_precoding_on': (1, ((22, 22),), None, None),
+        'retimer_eq_extend': (1, ((23, 23),), None, None),
+        'pre1': (4, ((11, 8),), None, None),
+        'pre2': (3, ((14, 12),), None, None),
+        'reject_coeff': (1, ((15, 15),), None, None),
+        'post': (5, ((4, 0),), None, None),
+    }),
+    'ts2_1b_eq': (1, {
+        'eq_req_rate': (3, ((5, 3),), 'eq_req_rate_1b', None),
+        'quiesce_guarantee': (1, ((6, 6),), None, None),
+        'request_eq': (1, ((7, 7),), None, None),
+    }),
+    'ts0': (8, {
+        'ts_id': (8, ((63, 56),), None, 51),
+        'ec': (2, ((51, 51), (49, 49)), 'ts0_ec', None),
+        'reset_eieos': (1, ((53, 53),), None, None),
+        'use_preset': (1, ((55, 55),), None, None),
+        'eq1': (4, ((47, 47), (45, 45), (43, 43), (41, 41)), None, None),
+        'eq2_lo': (2, ((35, 35), (33, 33)), None, None),
+        'eq2_hi': (2, ((39, 39), (37, 37)), None, None),
+        'eq3_lo': (1, ((25, 25),), None, None),
+        'eq3_hi': (3, ((31, 31), (29, 29), (27, 27)), None, None),
+        'eq4': (4, ((23, 23), (21, 21), (19, 19), (17, 17)), None, None),
+        'eq5': (2, ((11, 11), (9, 9)), None, None),
+        'retimer_eq_extend': (1, ((13, 13),), None, None),
+        'parity': (4, ((7, 7), (5, 5), (3, 3), (1, 1)), None, None),
+    }),
     'tlp_dw0': (4, {
         'tlp_type': (8, ((31, 24),), None, None),
         'tc': (3, ((23, 21),), None, None),
@@ -248,6 +293,17 @@ CONSTANTS = {
     'TS1_ID_SYM': 74,
     'TS2_ID_SYM': 69,
     'PAD_128B': 247,
+    'TS1_ID_1B': 27,
+    'TS2_ID_1B': 57,
+    'TS0_ID': 51,
+    'EIOS_1B_EVEN': 15,
+    'EIOS_1B_ODD': 240,
+    'EIEOS_1B_LO': 0,
+    'EIEOS_1B_HI': 255,
+    'SDS_1B_ID': 177,
+    'SDS_1B_BODY': 198,
+    'SKP_1B': 4027576335,
+    'SKP_END_1B': 4293918960,
 }
 
 class DllpType(IntEnum):
@@ -299,6 +355,31 @@ class FlitStatus(IntEnum):
     POISONED = 2
 
 
+class TrainingCtrl1b(IntEnum):
+    DEASSERT = 0
+    HOT_RESET = 1
+    DISABLE_LINK = 2
+    LOOPBACK_AF = 4
+    LOOPBACK_BC = 5
+    LOOPBACK_DE = 6
+    COMPLIANCE_RECEIVE = 8
+    LOOPBACK_COMPLIANCE = 12
+
+
+class EqReqRate1b(IntEnum):
+    R8G = 0
+    R16G = 1
+    R32G = 2
+    R64G = 3
+
+
+class Ts0Ec(IntEnum):
+    PHASE0 = 0
+    PHASE1 = 1
+    PHASE2 = 2
+    PHASE3 = 3
+
+
 class LinkSpeeds(IntEnum):
     UPTO_2G5 = 1
     UPTO_5G = 3
@@ -340,7 +421,7 @@ class CplStatus(IntEnum):
     CA = 4
 
 
-ENUMS = {'dllp_type': DllpType, 'dllp_fc_kind': DllpFcKind, 'fc_scale': FcScale, 'flit_usage': FlitUsage, 'replay_cmd': ReplayCmd, 'flit_status': FlitStatus, 'link_speeds': LinkSpeeds, 'enh_link_ctrl': EnhLinkCtrl, 'eq_req_rate': EqReqRate, 'tlp_trailer': TlpTrailer, 'cpl_status': CplStatus}
+ENUMS = {'dllp_type': DllpType, 'dllp_fc_kind': DllpFcKind, 'fc_scale': FcScale, 'flit_usage': FlitUsage, 'replay_cmd': ReplayCmd, 'flit_status': FlitStatus, 'training_ctrl_1b': TrainingCtrl1b, 'eq_req_rate_1b': EqReqRate1b, 'ts0_ec': Ts0Ec, 'link_speeds': LinkSpeeds, 'enh_link_ctrl': EnhLinkCtrl, 'eq_req_rate': EqReqRate, 'tlp_trailer': TlpTrailer, 'cpl_status': CplStatus}
 
 FC_TYPES = ('NONE', 'PR', 'NPR', 'CPL')
 ROUTES = ('NONE', 'ADDR32', 'ADDR64', 'ID', 'MSG', 'LOCAL')

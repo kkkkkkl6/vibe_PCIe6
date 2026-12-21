@@ -152,6 +152,71 @@ Spec: 4.2.5.1, Table 4-26 symbol 6 at 8.0 GT/s and above. Source: `defs/fields/o
 | `quiesce_guarantee` | B0[6] | [6] | 1 |  |
 | `request_eq` | B0[7] | [7] | 1 |  |
 
+### `ts_1b1b` (8 bytes)
+
+Spec: 4.2.5.1, Table 4-28 symbols 0-7 (8-15 repeat them). Source: `defs/fields/ordered_sets.yaml`.
+
+| Field | Location | Bits | Width | Notes |
+|---|---|---|---|---|
+| `ts_id` | B0[7:0] | [63:56] | 8 | 1Bh TS1 / 39h TS2, unscrambled |
+| `sym1` | B1[7:0] | [55:48] | 8 | Link Number (Configuration, Hot Reset, Recovery.RcvrCfg) or Equalization Byte 0 (Recovery) |
+| `sym2` | B2[7:0] | [47:40] | 8 | Lane Number (Configuration, Hot Reset) or Equalization Byte 1 (Recovery) |
+| `sym3` | B3[7:0] | [39:32] | 8 | Equalization Byte 2 (TS1 in Recovery) |
+| `sym4` | B4[7:0] | [31:24] | 8 | Equalization Byte 3 (TS1 in Recovery) |
+| `link_speeds` | B5[5:1] | [21:17] | 5 | Data Rate Identifier; bit 0 Reserved (enum `link_speeds`) |
+| `autonomous_change` | B5[6] | [22] | 1 | Autonomous Change / Selectable De-emphasis |
+| `speed_change` | B5[7] | [23] | 1 |  |
+| `training_ctrl` | B6[3:0] | [11:8] | 4 | (enum `training_ctrl_1b`) |
+| `parity` | B7[7:0] | [7:0] | 8 | XOR of symbols 0-6 (scrambled), or DC Balance symbol 00h / FFh (unscrambled) |
+
+### `ts1_1b_eq` (4 bytes)
+
+Spec: 4.2.5.1, Table 4-28 symbols 1-4 of TS1 in Recovery. Source: `defs/fields/ordered_sets.yaml`.
+
+| Field | Location | Bits | Width | Notes |
+|---|---|---|---|---|
+| `ec` | B0[1:0] | [25:24] | 2 | Equalization Control |
+| `reset_eieos` | B0[2] | [26] | 1 | Reset EIEOS Interval Count |
+| `tx_preset` | B0[6:3] | [30:27] | 4 |  |
+| `use_preset` | B0[7] | [31] | 1 | Use Preset / Equalization Redo |
+| `cursor` | B1[5:0] | [21:16] | 6 | |C0| |
+| `tx_precoding_on` | B1[6] | [22] | 1 |  |
+| `retimer_eq_extend` | B1[7] | [23] | 1 |  |
+| `pre1` | B2[3:0] | [11:8] | 4 | |C-1| |
+| `pre2` | B2[6:4] | [14:12] | 3 | |C-2| |
+| `reject_coeff` | B2[7] | [15] | 1 | Reject Coefficient Values |
+| `post` | B3[4:0] | [4:0] | 5 | |C+1| |
+
+### `ts2_1b_eq` (1 bytes)
+
+Spec: 4.2.5.1, Table 4-28 symbol 1 of TS2 in Recovery. Source: `defs/fields/ordered_sets.yaml`.
+
+| Field | Location | Bits | Width | Notes |
+|---|---|---|---|---|
+| `eq_req_rate` | B0[5:3] | [5:3] | 3 | (enum `eq_req_rate_1b`) |
+| `quiesce_guarantee` | B0[6] | [6] | 1 |  |
+| `request_eq` | B0[7] | [7] | 1 |  |
+
+### `ts0` (8 bytes)
+
+Spec: 4.2.5.1, Table 4-29 symbols 0-7 (8-15 repeat them); fields on bits {7,5,3,1}. Source: `defs/fields/ordered_sets.yaml`.
+
+| Field | Location | Bits | Width | Notes |
+|---|---|---|---|---|
+| `ts_id` | B0[7:0] | [63:56] | 8 | unscrambled Fixed value 0x33. |
+| `ec` | B1[3] B1[1] | [51] [49] | 2 | Equalization Control (enum `ts0_ec`) |
+| `reset_eieos` | B1[5] | [53] | 1 | Reset EIEOS Interval Count (Phase 2) |
+| `use_preset` | B1[7] | [55] | 1 | Use Preset (Phase 2) |
+| `eq1` | B2[7] B2[5] B2[3] B2[1] | [47] [45] [43] [41] | 4 | FS[3:0] (Phase 0/1) or |C-1|[3:0] (Phase 2) |
+| `eq2_lo` | B3[3] B3[1] | [35] [33] | 2 | FS[5:4] or |C+1|[1:0] |
+| `eq2_hi` | B3[7] B3[5] | [39] [37] | 2 | LF[1:0] or |C+1|[3:2] |
+| `eq3_lo` | B4[1] | [25] | 1 | LF[2] or |C+1|[4] |
+| `eq3_hi` | B4[7] B4[5] B4[3] | [31] [29] [27] | 3 | LF[5:3] or |C-2|[2:0] |
+| `eq4` | B5[7] B5[5] B5[3] B5[1] | [23] [21] [19] [17] | 4 | Transmitter Preset[3:0] or |C0|[3:0] |
+| `eq5` | B6[3] B6[1] | [11] [9] | 2 | |C0|[5:4] (Phase 2) |
+| `retimer_eq_extend` | B6[5] | [13] | 1 |  |
+| `parity` | B7[7] B7[5] B7[3] B7[1] | [7] [5] [3] [1] | 4 | odd bits of the XOR of symbols 0-6, or DC Balance 00h / FFh |
+
 ### `tlp_dw0` (4 bytes)
 
 Spec: 2.2.1.2, Figure 2-6. Source: `defs/fields/tlp.yaml`.
@@ -442,6 +507,43 @@ Spec: Table 4-19.
 | `NULLIFIED` | 0x1 |
 | `POISONED` | 0x2 |
 
+### `training_ctrl_1b` (4 bits)
+
+Spec: Table 4-28 symbol 6 bits 3:0.
+
+| Name | Value |
+|---|---|
+| `DEASSERT` | 0x0 |
+| `HOT_RESET` | 0x1 |
+| `DISABLE_LINK` | 0x2 |
+| `LOOPBACK_AF` | 0x4 |
+| `LOOPBACK_BC` | 0x5 |
+| `LOOPBACK_DE` | 0x6 |
+| `COMPLIANCE_RECEIVE` | 0x8 |
+| `LOOPBACK_COMPLIANCE` | 0xc |
+
+### `eq_req_rate_1b` (3 bits)
+
+Spec: Table 4-28 symbol 1 bits 5:3 of TS2 in Recovery.
+
+| Name | Value |
+|---|---|
+| `R8G` | 0x0 |
+| `R16G` | 0x1 |
+| `R32G` | 0x2 |
+| `R64G` | 0x3 |
+
+### `ts0_ec` (2 bits)
+
+Spec: Table 4-29 symbol 1 bits {3,1}.
+
+| Name | Value |
+|---|---|
+| `PHASE0` | 0x0 |
+| `PHASE1` | 0x1 |
+| `PHASE2` | 0x2 |
+| `PHASE3` | 0x3 |
+
 ### `link_speeds` (5 bits)
 
 Spec: Table 4-25 symbol 4 bits 5:1.
@@ -517,6 +619,17 @@ Spec: 2.2.9, Table 2-37.
 | `TS1_ID_SYM` | 0x4a | TS1 identifier D10.2 / 4Ah |
 | `TS2_ID_SYM` | 0x45 | TS2 identifier D5.2 / 45h |
 | `PAD_128B` | 0xf7 | PAD at 8 GT/s and above |
+| `TS1_ID_1B` | 0x1b | TS1 symbols 0 and 8 with 1b/1b encoding (Table 4-28) |
+| `TS2_ID_1B` | 0x39 | TS2 symbols 0 and 8 with 1b/1b encoding (Table 4-28) |
+| `TS0_ID` | 0x33 | TS0 symbols 0 and 8 (Table 4-29) |
+| `EIOS_1B_EVEN` | 0xf | EIOS 1b/1b, even symbols (Table 4-33) |
+| `EIOS_1B_ODD` | 0xf0 | EIOS 1b/1b, odd symbols (Table 4-33) |
+| `EIEOS_1B_LO` | 0x0 | EIEOS at 64 GT/s, symbols 0-7 (Table 4-38) |
+| `EIEOS_1B_HI` | 0xff | EIEOS at 64 GT/s, symbols 8-15 (Table 4-38) |
+| `SDS_1B_ID` | 0xb1 | SDS at 64 GT/s, symbols 0, 4, 8, 12 (Table 4-43) |
+| `SDS_1B_BODY` | 0xc6 | SDS at 64 GT/s, other symbols (Table 4-43) |
+| `SKP_1B` | 0xf00ff00f | SKP 1b/1b, symbols 4N..4N+3 = F0h 0Fh F0h 0Fh (Table 4-54) |
+| `SKP_END_1B` | 0xfff000f0 | SKP_END 1b/1b, symbols FFh F0h 00h F0h (Table 4-54) |
 
 ## TLP Type[7:0] (Table 2-5)
 
