@@ -115,7 +115,7 @@ module p6_mac
   logic [NL-1:0] ln_idle, ln_ts_valid, ln_wvalid, ln_skp, ln_marker, ln_cerr;
   ts_t [NL-1:0] ln_ts;
   sym_t [NL-1:0][7:0] ln_word;
-  logic [NL-1:0][3:0] ln_stamp;
+  logic [NL-1:0][6:0] ln_stamp;
 
   for (genvar l = 0; l < int'(NL); l++) begin : g_rx
     p6_rx_lane u_lane (

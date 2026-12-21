@@ -1,0 +1,36 @@
+# MAC control blocks: PIPE handshakes (p6_pipe_ctrl), transmit unit sequencing (p6_tx), flit word
+# counter (p6_rx_data, width constant while collecting), comma lock window (p6_rx_align).
+# Full proof by k-induction, one task per block.
+[tasks]
+pipe_ctrl
+tx
+rx_data
+rx_align
+
+[options]
+mode prove
+depth 6
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+pipe_ctrl: read_slang -D FORMAL -G NL=2 p6_mac_pkg.sv p6_pipe_ctrl.sv --top p6_pipe_ctrl
+pipe_ctrl: prep -top p6_pipe_ctrl
+tx: read_slang -D FORMAL -G NL=2 p6_mac_pkg.sv p6_8b10b_pkg.sv p6_enc_8b10b.sv p6_scrambler.sv p6_tx.sv --top p6_tx
+tx: prep -top p6_tx
+rx_data: read_slang -D FORMAL -G NL=2 p6_mac_pkg.sv p6_scrambler.sv p6_rx_data.sv --top p6_rx_data
+rx_data: prep -top p6_rx_data
+rx_align: read_slang -D FORMAL p6_rx_align.sv --top p6_rx_align
+rx_align: prep -top p6_rx_align
+
+[files]
+../../rtl/ctrl/mac/p6_mac_pkg.sv
+../../rtl/ctrl/mac/p6_pipe_ctrl.sv
+../../rtl/ctrl/mac/p6_8b10b_pkg.sv
+../../rtl/ctrl/mac/p6_enc_8b10b.sv
+../../rtl/ctrl/mac/p6_scrambler.sv
+../../rtl/ctrl/mac/p6_tx.sv
+../../rtl/ctrl/mac/p6_rx_data.sv
+../../rtl/ctrl/mac/p6_rx_align.sv

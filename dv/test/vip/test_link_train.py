@@ -23,6 +23,7 @@ L0_TICKS = 4000  # Symbol times of IDLE Flits checked after L0
 
 
 def _pair(lanes_a, lanes_b, *, seed=SEED, impaired=True, reversal=None, dsp_kw=None, usp_kw=None, **ch_kw):
+    print(f"SEED={seed} (rerun with SEED={seed})")
     rng = random.Random(seed * 1000 + lanes_a * 31 + lanes_b)
     if reversal is None:
         reversal = impaired and rng.random() < 0.5

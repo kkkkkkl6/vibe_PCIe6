@@ -1,0 +1,20 @@
+# Data Link Layer state machine (p6_dll): legal states, only the transitions of §3.2/§3.4 with their
+# conditions, LinkUp = 0 -> DL_Inactive, DLLP sent matches the state. Full proof by k-induction.
+[tasks]
+prove
+
+[options]
+prove: mode prove
+prove: depth 8
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL p6_fields_pkg.sv p6_dll.sv --top p6_dll
+prep -top p6_dll
+
+[files]
+../../rtl/ctrl/common/p6_fields_pkg.sv
+../../rtl/ctrl/dll/p6_dll.sv

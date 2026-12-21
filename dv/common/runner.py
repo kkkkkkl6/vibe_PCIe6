@@ -50,8 +50,10 @@ def run_cocotb(
     testcase: str | None = None,
     build_name: str | None = None,
     extra_env: Mapping[str, str] | None = None,
+    expect_tests: int | None = None,
 ) -> None:
-    """Build `toplevel` with Verilator and run the cocotb tests in `test_module`."""
+    """Build `toplevel` with Verilator and run the cocotb tests in `test_module`.
+    expect_tests: if given, exactly this many cocotb tests must have run (and passed)."""
     waves = os.environ.get("WAVES", "0") == "1"
     seed = os.environ.get("SEED")
     build_dir = REPO_ROOT / "build" / "sim" / (build_name or toplevel)
@@ -86,3 +88,10 @@ def run_cocotb(
     num_tests, num_failed = get_results(results_xml)
     if num_tests == 0 or num_failed:
         raise AssertionError(f"{toplevel}: {num_failed} of {num_tests} cocotb tests failed (see log above)")
+    if expect_tests is not None:
+        # count the test cases that ran (a test filter reports the others as skipped)
+        import xml.etree.ElementTree as ET
+        cases = list(ET.parse(results_xml).getroot().iter("testcase"))
+        ran = sum(1 for c in cases if c.find("skipped") is None)
+        if ran != expect_tests:
+            raise AssertionError(f"{toplevel}: {ran} cocotb tests ran, expected {expect_tests}")

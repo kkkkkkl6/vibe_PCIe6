@@ -42,7 +42,15 @@ The MAC trains the Link to L0 over a PIPE 7.1 SerDes-architecture interface ([ph
 
 **SKP transmission.** Every 1180 symbol times at a unit boundary (§4.2.8.4), the transmitter sends one word holding two SKP Ordered Sets back to back. This keeps the transmit word boundary. Receivers accept back-to-back SKP Ordered Sets.
 
-**Deskew.** Each lane's aligned words go into a FIFO, tagged with an arrival stamp (the elastic-buffer read count, the same on all lanes). The reader drops words until every configured lane shows the first word of a TS at its head. If those heads arrived at most one word apart, they are the same TS: from then on all lanes are read together. On one lane, TS COMs are two words apart, and the allowed skew is under one word (20 ns = 5 symbols at 2.5 GT/s), so the match is unambiguous. Later TS heads are checked again; a mismatch or a full FIFO restarts the search. The LTSSM leaves Configuration.Complete only after deskew is done.
+**Deskew.** Each lane's aligned words go into a FIFO, tagged with the symbol time at which the word's last symbol arrived (7 bits, mod 128). The time is built from the elastic-buffer read count (the same on all lanes) times 8, plus the symbol offset found by `p6_rx_align` and the symbol's place in the word. The reader drops words until every configured lane shows the first word of a TS at its head. If those heads arrived at most 7 symbol times apart, they are the same TS: from then on all lanes are read together. Later TS heads are checked again; a mismatch or a full FIFO restarts the search. The LTSSM leaves Configuration.Complete only after deskew is done.
+
+| Heads compared | Arrival difference | Why |
+|---|---|---|
+| Same TS on two lanes | 0 to 5 symbol times | LRX-SKEW is 20 ns = 5 symbol times at 2.5 GT/s (Table 8-11) |
+| Neighbouring TSs (a lane came up one TS later) | 11 or more symbol times | TS COMs are 16 symbol times apart on a lane |
+| Limit used | 7 symbol times | Between the two ranges |
+
+A stamp of whole words (the first design) could not tell these apart. A lane that comes up one TS late can show a stamp only one word away from the other lanes' first TS. The block test `test_deskew` has that case.
 
 **One LFSR per direction.** All lanes of a Link are in step (TX by construction, RX after deskew), so one LFSR per direction serves all lanes (§4.2.1.3 allows this).
 
@@ -111,3 +119,21 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 |---|---|---|
 | `test_mac_train` | `dv/test/mac/test_mac_train.py` | The RTL MAC trains with the VIP over PIPE: x1, x4, x16 as Endpoint; x4, x16 as Root Port; skew + polarity + lane reversal; x8 DUT with a x4 partner; Non-Flit Mode; reversal done by the DUT; a reversed board where neither side can reverse (no L0, back to Detect). Each passing case checks L0 on both ends, width and mode, Lane numbers across each wire, polarity per lane, error-free IDLE Flits both ways, no PIPE rule broken (VIP PIPE monitor), and every LTSSM state visited |
 | `test_symalign` | `dv/test/symalign/test_symalign.py` | `p6_rx_symalign` vs. a Python model: random TS, data and SKP Ordered Sets with 1–5 SKPs |
+| `test_rx_align`, `test_ts_parse` | `dv/test/mac_blocks/test_rx_front.py` | `p6_rx_align` vs. a bit-level model: random comma offsets, polarity, lock loss on Electrical Idle and `unlock_i`. `p6_rx_ts_parse` vs. a model that decides from word contents: TS0 detection, TS1/TS2 fields, PAD Link / Lane, inverted TS identifiers (D21.5 / D26.5) |
+| `test_rx_lane_stamps` | `dv/test/mac_blocks/test_rx_front.py` | Two `p6_rx_lane`s (`tb_rx_lane2.sv`) get the same TS1 stream at different random bit positions; for every TS the difference of their stamps equals the real difference in arrival symbol time |
+| `test_deskew` | `dv/test/mac_blocks/test_rx_back.py` | `p6_rx_deskew`: skews of 0–5 symbol times, a skew change mid-stream (detected, re-aligned), lane masks, lanes that come up one or more TSs late (including first heads exactly 11 symbol times apart), a lane that stops (FIFO full). Every output must hold the same word on all lanes, one word up each time |
+| `test_rx_data` | `dv/test/mac_blocks/test_rx_back.py` | `p6_rx_data`: words built as a transmitter sends them (TS, removed SKP, flits striped over logical lanes, scrambled) at x1/x2/x4 with a random lane order. Every flit byte for byte; IDLE Flits flagged; flits cut by an Ordered Set reported; Non-Flit Idle data |
+| `test_tx` | `dv/test/mac_blocks/test_mac_ctrl.py` | `p6_tx`: every output bit decoded per lane by the VIP receiver (comma lock, 8b/10b with disparity, Ordered Sets, descrambling). TS1/TS2 fields per lane, SKP every 1180–1538 symbol times, Electrical Idle on unused lanes, flits rebuilt from the lanes equal the flits taken (x4, x2, x1, random lane order), Idle data 00h |
+| `test_pipe_ctrl` | `dv/test/mac_blocks/test_mac_ctrl.py` | `p6_pipe_ctrl` with a PHY responder with random delays: Reset# held 16 PCLKs, PowerDown changes only after PhyStatus, receiver detection only in P1, detected-lane mask equals RxStatus 011b per lane |
+| `test_ltssm` | `dv/test/mac_blocks/test_mac_ctrl.py` | `p6_ltssm` with a scripted partner: full path to L0 with the transmitter settings of every state (TS type, PAD / Link / Lane numbers); every timeout (Polling.Active, Polling.Configuration, Linkwidth.Start, each Configuration substate) goes to Detect after exactly its FAST_SIM length; partial receiver detection (same lanes twice → Polling on those lanes, different lanes → Detect); all-PAD TS1 in Linkwidth.Accept → Detect |
+
+**Formal proofs** (`make formal`, k-induction, all inputs):
+
+| Job | Block | Proven |
+|---|---|---|
+| `p6_rx_symalign` | `p6_rx_symalign` | Buffer never over- or under-runs; words go out only with 8 symbols; no symbol lost or reordered between a COM and the next Ordered Set (tracked symbol reaches the output port at its place) |
+| `p6_rx_deskew` | `p6_rx_deskew` (x2) | FIFO occupancy ≤ depth; pops only from non-empty configured lanes; aligned reads take one word from every configured lane; data integrity of a tracked word |
+| `p6_mac_ctrl` | `p6_pipe_ctrl`, `p6_tx`, `p6_rx_data`, `p6_rx_align` | PIPE handshake rules (PowerDown only P0/P1, TxDetectRx only in P1 with nothing pending, no PowerDown change while one is pending); transmit unit lengths and SKP spacing counter, flit taken only at a flit unit start; flit word counter bounds; comma offset inside the window |
+| `p6_ltssm` | `p6_ltssm` (x2) | Only the allowed state transitions; every timeout leads to a state change; LinkUp only in Configuration.Idle / L0; Electrical Idle in Detect; configured lanes non-empty and a subset of the detected lanes |
+
+**Known gaps.** Recovery, Hot Reset, Disabled and Loopback are M8. The LTSSM block test does not cover Polling.Compliance entry from a received Compliance Receive bit.

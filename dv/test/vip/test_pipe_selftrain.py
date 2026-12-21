@@ -71,6 +71,7 @@ class VipPipeEnv(uvm_env):
 class VipPipeSelfTrain(uvm_test):
     def build_phase(self):
         self.cfg = json.loads(os.environ["VIP_PIPE_CFG"])
+        self.logger.info("test config (seed included; rerun with SEED=n): %s", self.cfg)
         ConfigDB().set(None, "*", "test_cfg", self.cfg)
         self.env = VipPipeEnv("env", self)
 
@@ -134,4 +135,4 @@ def test_pipe_selftrain(lanes, near, impaired, reversal):
     run_cocotb(filelist="dv/test/vip/tb.f", toplevel="tb_vip_pipe",
                test_module="dv.test.vip.test_pipe_selftrain", parameters={"NUM_LANES": lanes},
                build_name=f"tb_vip_pipe_x{lanes}", testcase="VipPipeSelfTrain",
-               extra_env={"VIP_PIPE_CFG": json.dumps(cfg)})
+               extra_env={"VIP_PIPE_CFG": json.dumps(cfg)}, expect_tests=1)

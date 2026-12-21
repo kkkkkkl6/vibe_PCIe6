@@ -28,7 +28,7 @@ module p6_rx_lane
     // aligned words to the deskew logic
     output logic        word_valid_o,
     output sym_t  [7:0] word_o,
-    output logic [ 3:0] stamp_o,
+    output logic [ 6:0] stamp_o,      // symbol time of the word's last symbol (mod 128)
     output logic        skp_o,
     output logic        marker_o      // first word of a TS
 );
@@ -79,7 +79,9 @@ module p6_rx_lane
   logic pol_q, pol_flip, unlock;
   logic a_valid;
   logic [79:0] a_code;
-  logic [3:0] a_stamp, d_stamp;
+  logic [3:0] a_stamp;
+  logic [6:0] a_off, a_time, d_stamp;
+  logic [2:0] a_sym;
   logic [1:0] bad_run_q;
 
   p6_rx_align u_align (
@@ -92,6 +94,7 @@ module p6_rx_lane
       .unlock_i(unlock),
       .valid_o (a_valid),
       .code_o  (a_code),
+      .off_o   (a_off),
       .locked_o(locked_o)
   );
 
@@ -125,8 +128,17 @@ module p6_rx_lane
       d_stamp <= '0;
     end else begin
       if (f_valid) a_stamp <= stamp_q;
-      if (a_valid) d_stamp <= a_stamp;
+      if (a_valid) d_stamp <= a_time;
     end
+  end
+
+  // Symbol time of symbol 0 of the aligned word, in symbol times mod 128: the word starts at bit
+  // a_off of the previous raw word (raw word count a_stamp - 1). Lane deskew compares these
+  // times, so it sees lane-to-lane skew to one symbol, not to one word (see p6_rx_deskew).
+  always_comb begin
+    a_sym = '0;
+    for (int i = 1; i < 8; i++) if (a_off >= 7'(10 * i)) a_sym = 3'(i);
+    a_time = {a_stamp, 3'b000} - 7'd8 + {4'b0, a_sym};
   end
 
   sym_t [7:0] d_syms;
@@ -146,7 +158,7 @@ module p6_rx_lane
   // ---- Ordered Set alignment, SKP removal
   logic s_valid, s_skp;
   sym_t [7:0] s_syms;
-  logic [3:0] s_stamp;
+  logic [6:0] s_stamp;
 
   /* verilator lint_off PINCONNECTEMPTY */
   p6_rx_symalign u_symalign (

@@ -47,6 +47,8 @@ All tests are in `dv/test/`, one folder per block or area. Every file named `tes
 | `fields/` | Generated SV package vs. generated Python codec, bit for bit; hand-checked vectors from spec figures | `p6_fields_pkg` | Cross-check |
 | `enc8b10b/`, `scrambler/`, `flit/`, `fifo/`, `symalign/` | Each RTL block against the reference model | One RTL block | Block test |
 | `vip/` | The VIP against itself: link training x1–x16 with impairments, over PIPE, the PIPE monitor checks, flit layer, and the Transaction Layer (Root Complex vs Endpoint model) | VIP | VIP self-test |
+| `mac_blocks/` | Each MAC block on its own: symbol lock, lane arrival stamps, TS parsing, deskew, receive data, transmitter (decoded by the VIP receiver), PIPE control, LTSSM | One RTL block | Block test |
+| `flit_dll/` | Flit retry + DLL without the MAC, against the VIP `FlitLink` and `FlitChecker`: sequence-number wrap, errors, replay timeout, link drop | `p6_flit_link` + `p6_dll` | Block test |
 | `mac/` | The RTL MAC trains with the VIP over PIPE (x1–x16, both roles, skew, polarity, lane reversal, failure cases) | `p6_mac` | Integration test |
 | `link/` | The RTL link core (MAC + flit retry + DLL) with the VIP over PIPE: DL_Active, Feature and FC values, Payload Flits both ways with FEC-corrected bytes, CRC errors (Nak + replay) and replay timeout | `p6_link` | Integration test |
 | `tl/` | The Transaction Layer blocks against the Python model: TX (header bytes, packing rules, ordering, credits) and RX (dense random TLP streams, routing, checks, ordering, credit return) | `p6_tl_tx`, `p6_tl_rx` | Block test |

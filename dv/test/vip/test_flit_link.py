@@ -17,6 +17,7 @@ SEED = int(os.environ.get("SEED", "1"))
 
 
 def _pair(width: int, n: int, seed: int, cfg: FlitLinkConfig | None = None) -> tuple[LinkPair, random.Random]:
+    print(f"random seed {seed} (base SEED={SEED})")
     rng = random.Random(seed)
     p = LinkPair.build(LinkConfig(Role.DOWNSTREAM, width), LinkConfig(Role.UPSTREAM, width),
                        ChannelConfig.random(width, width, rng, reversal=True))
@@ -103,8 +104,11 @@ def test_replay_timeout():
     a.tx_corrupt = lambda f, info: _corrupt(rng, f, 8) if blackout["on"] else None
     b.tx_corrupt = lambda f, info: _corrupt(rng, f, 8) if blackout["on"] else None
     p.run_to_l0()
-    while len(a.delivered) < 30:
+    for _ in range(400):
+        if len(a.delivered) >= 30:
+            break
         p.run(500)
+    assert len(a.delivered) >= 30, f"only {len(a.delivered)} flits delivered before the blackout"
     blackout["on"] = True
     p.run(96 * 256 // 4)          # about 96 flits: one replay timeout (64), no REPLAY_NUM rollover
     blackout["on"] = False

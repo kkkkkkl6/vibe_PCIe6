@@ -182,7 +182,7 @@ module p6_flit_link
   // outputs of this clock
   logic deliver, dllp_v, ofc_v, fi2, push, build, b_payload, ev_replay, ev_timeout, ev_perr, ev_roll;
   logic [1:0] b_cmd;
-  logic [9:0] b_seq;
+  logic [9:0] b_seq, b_own;
   logic [AW-1:0] b_idx;
   logic b_new;
 
@@ -233,6 +233,7 @@ module p6_flit_link
     b_payload = 1'b0;
     b_cmd = CMD_EXPL;
     b_seq = '0;
+    b_own = '0;
     b_idx = '0;
     b_new = 1'b0;
     ev_replay = 1'b0;
@@ -446,7 +447,8 @@ module p6_flit_link
         if (b_cmd == CMD_NAK) CN_d = (CN_d == 3'd7) ? CN_d : CN_d + 3'd1;
         else CN_d = '0;
         if (b_cmd == CMD_ACK && rx_expl_nz_d && acks_nz_d != 2'd3) acks_nz_d = acks_nz_d + 2'd1;
-        if (b_payload || b_cmd == CMD_EXPL) last_wire_d = b_seq;  // what the receiver now counts from
+        b_own = b_seq;  // the flit's own number (before Ack / Nak flits put TX_ACKNAK there)
+        if (b_payload || b_cmd == CMD_EXPL) last_wire_d = b_own;  // what the receiver now counts from
         if (b_cmd != CMD_EXPL) b_seq = TX_ACKNAK_d;
         prior_d = b_payload;
         if (cnt_d != 0 && RTO_d != '1) RTO_d = RTO_d + 11'd1;
@@ -650,5 +652,86 @@ module p6_flit_link
   assign ev_rx_invalid_o = r_v_q && rx_phase_q && !(r_ok_q && r_dlp_q.flit_usage inside {2'd0, 2'd1});
   assign ev_protocol_err_o = ev_perr;
   assign rollover_o = ev_roll;
+
+`ifdef FORMAL
+  // --- Formal properties (dv/formal/p6_flit_link.sby). CRC / FEC are black boxes there, so the
+  // properties hold for any flit check result. ---
+  logic f_past = 1'b0;
+  always_ff @(posedge clk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!rst_n);
+
+  function automatic logic seq_ok(input logic [9:0] s);  // a Flit Sequence Number: 1..1023
+    seq_ok = s != 10'd0;
+  endfunction
+
+  // ---- buffer and sequence-number invariants (§4.2.3.4.2.1 Flags and Counters)
+  always_comb begin
+    if (rst_n) begin
+      assert (cnt_q <= (AW + 1)'(DEPTH));
+      assert (rp_q <= cnt_q);
+      if (RIP_q) assert (rp_q < cnt_q);
+      assert (seq_ok(NEXT_TX_q) && seq_ok(ACKD_q) && seq_ok(head_seq_q) && seq_ok(NEXT_EXP_q));
+      assert (seq_ok(TX_ACKNAK_q) && seq_ok(last_wire_q));
+      assert (tx_phase_q != 2'd3);
+      // the TX Retry Buffer holds exactly the flits after ACKD_FLIT_SEQ_NUM, up to NEXT_TX - 1
+      assert (head_seq_q == sadd(ACKD_q, 10'd1));
+      assert (sadd(head_seq_q, 10'(cnt_q)) == NEXT_TX_q || (cnt_q == 0 && head_seq_q == NEXT_TX_q));
+      // a new TLP is taken only in DL_Active with room in the buffer
+      if (push) assert (tx_tlp_valid_i && dl_active_i && 32'(cnt_q) < DEPTH + 1);
+    end
+  end
+
+  // ---- numbers on transmitted flits
+  always_comb begin
+    if (rst_n && link_up_i && build && tx_phase_d != PH_IDLE) begin
+      if (b_new) assert (b_own == NEXT_TX_q);                       // new Payload Flit: NEXT_TX
+      if (!b_payload && b_cmd == CMD_EXPL) assert (b_own == sdec(NEXT_TX_d));  // NOP: NEXT_TX - 1
+      if (b_cmd != CMD_EXPL) assert (b_seq == TX_ACKNAK_d);         // Ack / Nak flits carry TX_ACKNAK
+      // implementation rule: a Payload Flit with an implicit number follows the last one sent
+      if (b_payload && b_cmd != CMD_EXPL) assert (b_own == sadd(last_wire_q, 10'd1));
+      if (tx_phase_d == PH_SEQ && CE_q < 3'd3 && tx_phase_q == PH_SEQ) assert (b_cmd == CMD_EXPL);
+    end
+  end
+
+  // ---- receive: accepted flits are consecutive and valid Payload Flits
+  always_comb begin
+    if (rst_n && link_up_i) begin
+      if (deliver) begin
+        assert (NEXT_EXP_d == sadd(NEXT_EXP_q, 10'd1));
+        assert (r_v_q && r_ok_q && r_dlp_q.flit_usage == FLIT_USAGE_PAYLOAD);
+      end else assert (NEXT_EXP_d == NEXT_EXP_q);
+    end
+  end
+
+  // ---- TX Retry Buffer data integrity: while the flit numbered f_s is unacknowledged, its slot
+  // holds the TLP bytes it was sent with, and a replay of it sends those bytes (low 32 bits tracked).
+  logic [9:0] f_s;
+  always_ff @(posedge clk) f_s <= f_s;  // arbitrary constant (no reset)
+  logic f_has, f_chk, f_in_d;
+  logic [31:0] f_data;
+  assign f_in_d = 32'(ssub(f_s, head_seq_d)) < 32'(cnt_d);
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_has  <= 1'b0;
+      f_chk  <= 1'b0;
+      f_data <= '0;
+    end else begin
+      f_chk <= build && b_payload && !b_new && b_own == f_s && f_has && link_up_i;
+      if (push && b_own == f_s) begin
+        f_has  <= 1'b1;
+        f_data <= tx_tlp_i[31:0];
+      end else if (!f_in_d || !link_up_i) f_has <= 1'b0;
+    end
+  end
+  always_comb begin
+    if (rst_n) begin
+      if (f_has) begin
+        assert (32'(ssub(f_s, head_seq_q)) < 32'(cnt_q));
+        assert (mem[head_q+AW'(ssub(f_s, head_seq_q))][31:0] == f_data);
+      end
+      if (f_chk) assert (bld_tlp_q[31:0] == f_data);
+    end
+  end
+`endif
 
 endmodule

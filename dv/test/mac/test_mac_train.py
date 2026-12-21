@@ -62,6 +62,7 @@ class MacEnv(uvm_env):
 class MacTrain(uvm_test):
     def build_phase(self):
         self.cfg = json.loads(os.environ["MAC_TEST_CFG"])
+        self.logger.info("test config (seed included; rerun with SEED=n): %s", self.cfg)
         ConfigDB().set(None, "*", "test_cfg", self.cfg)
         self.env = MacEnv("env", self)
         self.visited: list[int] = []
@@ -181,4 +182,4 @@ def test_mac_train(name):
     build = "p6_mac_x{}_{}{}".format(c["lanes"], "dsp" if c["dut_dsp"] else "usp", "" if c["dut_reversal"] else "_norev")
     run_cocotb(filelist="rtl/ctrl/mac/p6_mac.f", toplevel="p6_mac", test_module="dv.test.mac.test_mac_train",
                parameters=params, build_name=build, testcase="MacTrain",
-               extra_env={"MAC_TEST_CFG": json.dumps(c)})
+               extra_env={"MAC_TEST_CFG": json.dumps(c)}, expect_tests=1)

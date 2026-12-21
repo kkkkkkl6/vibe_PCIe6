@@ -49,7 +49,8 @@ module p6_tx
   } unit_t;
 
   unit_t unit_q, unit;
-  logic [4:0] widx_q, widx, ulen_q, ulen;
+  logic [4:0] widx_q, widx;
+  logic [5:0] ulen_q, ulen;  // words in the unit: 1 .. 32 (a flit on x1 is 32 words)
   logic [10:0] since_skp_q;
   // fields latched at the start of a unit
   tx_mode_t mode_q, mode;
@@ -62,7 +63,7 @@ module p6_tx
 
   // ---- unit sequencing
   always_comb begin
-    start = widx_q == ulen_q - 5'd1;
+    start = 6'(widx_q) == ulen_q - 6'd1;
     unit = unit_q;
     widx = widx_q + 5'd1;
     ulen = ulen_q;
@@ -82,19 +83,19 @@ module p6_tx
       lnum = lane_num_i;
       if (mode_i == TX_EI) begin
         unit = U_EI;
-        ulen = 5'd1;
+        ulen = 6'd1;
       end else if (32'(since_skp_q) >= SKP_INTERVAL) begin
         unit = U_SKP;
-        ulen = 5'd1;
+        ulen = 6'd1;
       end else if (mode_i == TX_TS1 || mode_i == TX_TS2) begin
         unit = U_TS;
-        ulen = 5'd2;
+        ulen = 6'd2;
       end else if (mode_i == TX_FLIT) begin
         unit = U_FLIT;
-        ulen = 5'(6'd32 >> wlog2_i);
+        ulen = 6'd32 >> wlog2_i;
       end else begin
         unit = U_IDLE;
-        ulen = 5'd1;
+        ulen = 6'd1;
       end
     end
   end
@@ -201,7 +202,7 @@ module p6_tx
     if (!rst_n) begin
       unit_q         <= U_EI;
       widx_q         <= '0;
-      ulen_q         <= 5'd1;
+      ulen_q         <= 6'd1;
       since_skp_q    <= '0;
       flit_sr_q      <= '0;
       mode_q         <= TX_EI;
@@ -244,5 +245,27 @@ module p6_tx
       end
     end
   end
+
+`ifdef FORMAL
+  // --- Formal properties (dv/formal/p6_mac_ctrl.sby): unit sequencing ---
+  logic f_past = 1'b0;
+  always_ff @(posedge clk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!rst_n);
+  // the LTSSM gives a width code 0..4 (x1..x16): wlog2_o in p6_ltssm
+  always_comb assume (wlog2_i <= 3'd4);
+  always_comb begin
+    if (rst_n) begin
+      assert (6'(widx_q) < ulen_q);
+      assert (ulen_q >= 6'd1 && ulen_q <= 6'd32);
+      if (unit_q == U_FLIT) assert (ulen_q inside {6'd2, 6'd4, 6'd8, 6'd16, 6'd32});
+      if (unit_q inside {U_EI, U_SKP, U_IDLE}) assert (ulen_q == 6'd1);
+      if (unit_q == U_TS) assert (ulen_q == 6'd2);
+      assert (since_skp_q[2:0] == 3'd0);  // counts in steps of 8 symbols
+      assert (since_skp_q <= 11'd2040);
+      // a flit is taken only when a FLIT unit starts
+      if (flit_take_o) assert (start && unit == U_FLIT && tick_i);
+    end
+  end
+`endif
 
 endmodule

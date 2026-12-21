@@ -1,0 +1,20 @@
+# LTSSM (p6_ltssm), 2 lanes, FAST_SIM timers: legal states, only the §4.2.7 transitions, timed waits
+# end, LinkUp / Electrical Idle / PowerDown consistent with the state. Full proof by k-induction.
+[tasks]
+prove
+
+[options]
+prove: mode prove
+prove: depth 6
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL -G NL=2 -G FAST_SIM=1 p6_mac_pkg.sv p6_ltssm.sv --top p6_ltssm
+prep -top p6_ltssm
+
+[files]
+../../rtl/ctrl/mac/p6_mac_pkg.sv
+../../rtl/ctrl/mac/p6_ltssm.sv

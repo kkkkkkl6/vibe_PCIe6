@@ -5,6 +5,8 @@
 //   invert_i:  lane polarity inversion (§4.2.5.5), applied before the search
 //   unlock_i:  drop lock (too many 8b/10b errors, polarity change)
 //   idle_i:    this word is Electrical Idle: drop lock
+//   off_o:     bit offset of code_o in {current word, previous word} (code_o starts at bit off_o
+//              of the previous word); used to time-stamp symbols for lane deskew
 module p6_rx_align (
     input  logic        clk,
     input  logic        rst_n,
@@ -15,6 +17,7 @@ module p6_rx_align (
     input  logic        unlock_i,
     output logic        valid_o,
     output logic [79:0] code_o,     // 8 symbols, symbol j = code_o[10*j +: 10]
+    output logic [ 6:0] off_o,
     output logic        locked_o
 );
 
@@ -48,6 +51,7 @@ module p6_rx_align (
       off_q    <= '0;
       valid_o  <= 1'b0;
       code_o   <= '0;
+      off_o    <= '0;
     end else begin
       valid_o <= 1'b0;
       if (unlock_i) locked_q <= 1'b0;
@@ -58,16 +62,31 @@ module p6_rx_align (
         end else if (locked_q && !unlock_i) begin
           valid_o <= 1'b1;
           code_o  <= cat[8'(off_q)+:80];
+          off_o   <= off_q;
         end else if (found) begin
           locked_q <= 1'b1;
           off_q    <= found_off;
           valid_o  <= 1'b1;
           code_o   <= cat[8'(found_off)+:80];
+          off_o    <= found_off;
         end
       end
     end
   end
 
   assign locked_o = locked_q;
+
+`ifdef FORMAL
+  // --- Formal properties (dv/formal/p6_mac_ctrl.sby) ---
+  logic f_past = 1'b0;
+  always_ff @(posedge clk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!rst_n);
+  always_comb begin
+    if (rst_n) begin
+      if (locked_q) assert (off_q <= 7'd79);  // the 80-bit window stays inside {current, previous}
+      if (found) assert (found_off <= 7'd79 && cat[found_off+:7] inside {COMMA_N, COMMA_P});
+    end
+  end
+`endif
 
 endmodule

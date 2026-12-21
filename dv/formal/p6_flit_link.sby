@@ -1,0 +1,26 @@
+# Flit layer retry (p6_flit_link), TX Retry Buffer of 4 flits: buffer / sequence-number invariants,
+# numbers on transmitted flits, consecutive delivery, replay data integrity (one number tracked).
+# CRC / FEC are black boxes with free outputs. Full proof by k-induction.
+[tasks]
+prove
+
+[options]
+prove: mode prove
+prove: depth 6
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL -G DEPTH=4 -G REPLAY_TIMEOUT=6 -G NAK_IGNORE=2 p6_fields_pkg.sv p6_flit_crc.sv p6_fec_enc.sv p6_fec_dec.sv p6_flit_link.sv --top p6_flit_link
+prep -top p6_flit_link
+setundef -undriven -anyseq
+opt_clean
+
+[files]
+../../rtl/ctrl/common/p6_fields_pkg.sv
+stubs/p6_flit_crc.sv
+stubs/p6_fec_enc.sv
+stubs/p6_fec_dec.sv
+../../rtl/ctrl/flit/p6_flit_link.sv

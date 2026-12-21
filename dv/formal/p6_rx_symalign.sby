@@ -1,0 +1,20 @@
+# Symbol aligner (p6_rx_symalign): buffer bounds, and no loss / no reordering of symbols while no
+# Ordered Set is aligned or removed (one arbitrary symbol tracked). Full proof by k-induction.
+[tasks]
+prove
+
+[options]
+prove: mode prove
+prove: depth 8
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL p6_mac_pkg.sv p6_rx_symalign.sv --top p6_rx_symalign
+prep -top p6_rx_symalign
+
+[files]
+../../rtl/ctrl/mac/p6_mac_pkg.sv
+../../rtl/ctrl/mac/p6_rx_symalign.sv

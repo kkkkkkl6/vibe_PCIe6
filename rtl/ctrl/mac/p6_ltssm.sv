@@ -557,4 +557,48 @@ module p6_ltssm
     for (int w = 0; w < 5; w++) if (32'(cfg_q == '0 ? 5'd0 : width_cfg) == (1 << w)) wlog2_o = 3'(w);
   end
 
+`ifdef FORMAL
+  // --- Formal properties (dv/formal/p6_ltssm.sby): safety only (§4.2.6, §4.2.7) ---
+  logic f_past = 1'b0;
+  always_ff @(posedge clk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!rst_n);
+
+  always_comb begin
+    // legal states
+    if (rst_n) assert (st_q <= ST_L0);
+    // only the transitions of the substate machines (Figures 4-49 to 4-51); any timeout or failure
+    // goes to Detect.Quiet
+    if (rst_n && change) begin
+      case (st_q)
+        ST_DETECT_QUIET:   assert (st_d == ST_DETECT_ACTIVE);
+        ST_DETECT_ACTIVE:  assert (st_d inside {ST_POLLING_ACTIVE, ST_DETECT_QUIET});
+        ST_POLLING_ACTIVE: assert (st_d inside {ST_POLLING_CONFIG, ST_DETECT_QUIET});
+        ST_POLLING_CONFIG: assert (st_d inside {ST_CFG_LW_START, ST_DETECT_QUIET});
+        ST_CFG_LW_START:   assert (st_d inside {ST_CFG_LW_ACCEPT, ST_DETECT_QUIET});
+        ST_CFG_LW_ACCEPT:  assert (st_d inside {ST_CFG_LN_WAIT, ST_DETECT_QUIET});
+        ST_CFG_LN_WAIT:    assert (st_d inside {ST_CFG_LN_ACCEPT, ST_DETECT_QUIET});
+        ST_CFG_LN_ACCEPT:  assert (st_d inside {ST_CFG_COMPLETE, ST_CFG_LN_WAIT, ST_DETECT_QUIET});
+        ST_CFG_COMPLETE:   assert (st_d inside {ST_CFG_IDLE, ST_DETECT_QUIET});
+        ST_CFG_IDLE:       assert (st_d inside {ST_L0, ST_DETECT_QUIET});
+        default:           assert (1'b0);  // L0 is left only through Recovery (M8)
+      endcase
+    end
+    // every timed wait ends: when the state's timer runs out, the state changes
+    if (rst_n && tmo) assert (change);
+    if (rst_n) begin
+      // Physical LinkUp only in Configuration.Idle and L0 (§4.2.7.3.6)
+      if (link_up_q) assert (st_q == ST_CFG_IDLE || st_q == ST_L0);
+      // Detect: Electrical Idle and PowerDown P1 (§4.2.7.1; PIPE §8.7)
+      if (st_q == ST_DETECT_QUIET || st_q == ST_DETECT_ACTIVE) assert (tx_mode_o == TX_EI && !want_p0_o);
+      // a configured Link exists from Lanenum.Wait on, with logical lanes in range
+      if (st_q inside {ST_CFG_LN_WAIT, ST_CFG_LN_ACCEPT, ST_CFG_COMPLETE, ST_CFG_IDLE, ST_L0})
+        assert (cfg_q != '0 && (cfg_q & ~active_q) == '0);
+      // transmitted TS / flits only when PowerDown is P0
+      if (tx_mode_o != TX_EI) assert (pwr_ok_i && want_p0_o);
+      // a detection request is only made in Detect.Active
+      if (det_req_o) assert (st_q == ST_DETECT_ACTIVE);
+    end
+  end
+`endif
+
 endmodule

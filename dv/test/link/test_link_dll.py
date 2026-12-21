@@ -58,6 +58,7 @@ class LinkEnv(uvm_env):
 class LinkDll(uvm_test):
     def build_phase(self):
         self.cfg = json.loads(os.environ["LINK_TEST_CFG"])
+        self.logger.info("test config (seed included; rerun with SEED=n): %s", self.cfg)
         ConfigDB().set(None, "*", "test_cfg", self.cfg)
         self.env = LinkEnv("env", self)
         self.rng = random.Random(self.cfg["seed"] + 1)
@@ -229,4 +230,5 @@ def test_link_dll(name):
     params = {"NUM_LANES": c["lanes"], "IS_DSP": int(c["dut_dsp"]), "FAST_SIM": 1, "REPLAY_TIMEOUT": rto}
     build = "p6_link_x{}_{}_rto{}".format(c["lanes"], "dsp" if c["dut_dsp"] else "usp", rto)
     run_cocotb(filelist="rtl/ctrl/top/p6_link.f", toplevel="p6_link", test_module="dv.test.link.test_link_dll",
-               parameters=params, build_name=build, testcase="LinkDll", extra_env={"LINK_TEST_CFG": json.dumps(c)})
+               parameters=params, build_name=build, testcase="LinkDll", extra_env={"LINK_TEST_CFG": json.dumps(c)},
+               expect_tests=1)

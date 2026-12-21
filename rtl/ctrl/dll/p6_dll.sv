@@ -172,4 +172,55 @@ module p6_dll
   assign remote_feature_o = rf_q;
   assign remote_fc_o = rfc_q;
 
+`ifdef FORMAL
+  // --- Formal properties (dv/formal/p6_dll.sby): state machine safety (§3.2.1, §3.3, §3.4.1) ---
+  logic f_past = 1'b0;
+  always_ff @(posedge clk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!rst_n);
+
+  st_t f_st;
+  logic f_link, f_fi1, f_fi2, f_feat_exit, f_rst;
+  always_ff @(posedge clk) begin
+    f_st <= st_q;
+    f_link <= link_up_i;
+    f_rst <= rst_n;
+    f_feat_exit <= (is_feature && rfe.feature_ack) || is_init1;
+    f_fi1 <= &(got_q | ((is_init1 || is_init2) ? 6'(1) << rx_idx : 6'd0));
+    f_fi2 <= is_init2 || is_update || rx_fi2_i;
+  end
+
+  always_comb begin
+    if (rst_n) begin
+      assert (st_q inside {S_INACTIVE, S_FEATURE, S_INIT1, S_INIT2, S_ACTIVE});
+      assert (idx_q <= 3'd5);
+      if (st_q == S_INACTIVE || st_q == S_FEATURE) assert (got_q == '0);
+      if (st_q == S_INIT2 || st_q == S_ACTIVE) assert (&got_q);  // FI1 was reached
+    end
+    if (rst_n && f_past && f_rst) begin
+      // Physical LinkUp = 0 always means DL_Inactive next (§3.2.1)
+      if (!f_link) assert (st_q == S_INACTIVE);
+      // Only the transitions of Figure 3-2 / §3.4, each with its condition
+      if (f_link && st_q != f_st) begin
+        case (f_st)
+          S_INACTIVE: assert (st_q == S_FEATURE);
+          S_FEATURE:  assert (st_q == S_INIT1 && f_feat_exit);
+          S_INIT1:    assert (st_q == S_INIT2 && f_fi1);
+          S_INIT2:    assert (st_q == S_ACTIVE && f_fi2);
+          default:    assert (1'b0);  // DL_Active is only left by LinkUp = 0
+        endcase
+      end
+    end
+    // The DLLP sent matches the state: Feature DLLP, InitFC1 / InitFC2 in order, UpdateFC
+    if (rst_n) begin
+      case (st_q)
+        S_FEATURE: assert (dllp_o[31:24] == DLLP_TYPE_DL_FEATURE && dllp_o[23] == rf_valid_q);
+        S_INIT1: assert (dllp_o[31:28] == 4'h4 + 4'(idx_q % 3) && dllp_o[27] == (idx_q >= 3));
+        S_INIT2: assert (dllp_o[31:28] == 4'hC + 4'(idx_q % 3) && dllp_o[27] == (idx_q >= 3));
+        S_ACTIVE: assert (dllp_o[31:28] == 4'h8 + 4'(idx_q % 3));
+        default: assert (dllp_o == '0);
+      endcase
+    end
+  end
+`endif
+
 endmodule

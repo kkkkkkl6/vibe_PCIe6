@@ -1,4 +1,4 @@
-// Receive data after deskew:
+// Receive data after deskew (§4.2.1.3 scrambling, §4.2.3 flit byte order, §4.2.7.3.6 IDLE Flits):
 //   * descrambles data words (one LFSR for the Link: all lanes are in step after deskew);
 //   * Flit Mode: puts the bytes of each word back in flit order (flit byte k comes from logical
 //     lane k mod width), collects 256 bytes and hands the flit up (flit_o, flit_valid_o). A flit
@@ -145,5 +145,21 @@ module p6_rx_data
       end
     end
   end
+
+`ifdef FORMAL
+  // --- Formal properties (dv/formal/p6_mac_ctrl.sby): flit word counter ---
+  logic f_past = 1'b0;
+  always_ff @(posedge clk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!rst_n);
+  logic [2:0] f_w;
+  always_ff @(posedge clk) f_w <= f_w;  // width: constant while a flit is being collected
+  always_comb assume (wlog2_i == f_w && f_w <= 3'd4);
+  always_comb begin
+    if (rst_n) begin
+      assert (6'(fw_q) < flit_words);
+      if (flit_valid_o) assert (!cut_o);
+    end
+  end
+`endif
 
 endmodule

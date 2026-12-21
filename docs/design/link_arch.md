@@ -90,5 +90,15 @@ MAC ↔ flit layer: the MAC takes `tx_flit` when a flit starts on the wire (`tx_
 |---|---|---|
 | `test_link_dll` | `dv/test/link/test_link_dll.py` | `p6_link` against the VIP (link partner + `FlitLink`) over PIPE, x1/x4/x16, Endpoint and Root Port. Both sides reach DL_Active; each records the other's Feature bits and all six InitFC values; every Payload Flit arrives once and in order in both directions. Error cases: one bad byte per flit (FEC corrects, no replay); several bad bytes towards the DUT or both ways (CRC fails, Nak, replay); nothing valid either way for a while (replay timeout) |
 | `test_flit_link` | `dv/test/vip/test_flit_link.py` | The VIP flit layer against itself, same checks, without a simulator |
+| `test_flit_dll` | `dv/test/flit_dll/test_flit_dll.py` | `p6_flit_link` + `p6_dll` (no MAC) exchanging flits with the VIP `FlitLink`. Every flit the DUT sends is checked by the VIP `FlitChecker` (CRC, reserved bits, IDLE Flits, sequence numbers, explicit-number runs ≤ 6, Prior Flit bit, Ack / Nak contents, DLLP type for the DL state). Cases: 2200 clean flits (the 10-bit sequence numbers wrap twice), 1100 flits with errors both ways (Nak, replay), a blackout in both directions (replay timeout), link drop mid-traffic (IDLE Flits, DL_Inactive, a new epoch with fresh numbers) |
+
+**Formal proofs** (`make formal`, k-induction):
+
+| Job | Block | Proven |
+|---|---|---|
+| `p6_flit_link` | `p6_flit_link` (retry buffer depth 4; CRC / FEC black-boxed) | Buffer count ≤ depth, replay pointer inside the buffer; sequence numbers never 0; oldest stored flit = ACKD_FLIT_SEQ_NUM + 1 and oldest + count = NEXT_TX_FLIT_SEQ_NUM; TLPs taken only in DL_Active; numbering of every flit sent (new, NOP, Ack / Nak, implicit, explicit during the handshake phases); a delivered flit is NEXT_EXPECTED + 1; a replayed flit carries the stored bytes |
+| `p6_dll` | `p6_dll` | Legal DL states and only the allowed transitions; LinkUp = 0 → DL_Inactive; the DLLP sent matches the state (Feature, InitFC1, InitFC2, UpdateFC, NOP2) |
+
+**Shared reading of the spec.** The rule for when a flit must carry an explicit sequence number after a gap (§4.2.3.4.2.1.2) was written from the same reading into both the RTL and the VIP `FlitLink`. The `FlitChecker` checks the numbers that result, but a wrong reading shared by both would not be caught.
 
 Error injection changes flit bytes before scrambling, so framing and Ordered Sets are not hit (there is no Recovery until M8). Error rates stay low enough that a flit is not lost three times in a row; three replays without progress is a REPLAY_NUM rollover, which per spec needs Recovery.

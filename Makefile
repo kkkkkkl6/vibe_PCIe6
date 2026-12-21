@@ -52,7 +52,13 @@ TB_UNITS := \
 FORMAL_JOBS := \
   dv/test/smoke/smoke_counter.sby \
   dv/formal/p6_fifo_sync.sby \
-  dv/formal/p6_fifo_async.sby
+  dv/formal/p6_fifo_async.sby \
+  dv/formal/p6_rx_symalign.sby \
+  dv/formal/p6_rx_deskew.sby \
+  dv/formal/p6_mac_ctrl.sby \
+  dv/formal/p6_ltssm.sby \
+  dv/formal/p6_dll.sby \
+  dv/formal/p6_flit_link.sby
 
 # All SystemVerilog files checked by Verible (generated register blocks excepted).
 SV_FILES = $(shell find rtl simmodel dv \( -name '*.sv' -o -name '*.svh' \) -not -path '*/cfg/gen/*' 2>/dev/null)
@@ -110,9 +116,9 @@ formal:
 	@for job in $(FORMAL_JOBS); do \
 	  name=$$(basename $$job .sby); \
 	  echo "[formal] $$name"; \
-	  ( cd $$(dirname $$job) && sby -f -d $(BUILD)/formal/$$name $$(basename $$job) ) > $(BUILD)/formal_$$name.log 2>&1 \
+	  ( cd $$(dirname $$job) && sby -f --prefix $(BUILD)/formal/$$name $$(basename $$job) ) > $(BUILD)/formal_$$name.log 2>&1 \
 	    || { tail -30 $(BUILD)/formal_$$name.log; exit 1; }; \
-	  grep -E "DONE \((PASS|FAIL|ERROR|UNKNOWN)" $(BUILD)/formal_$$name.log | tail -1; \
+	  grep -E "DONE \((PASS|FAIL|ERROR|UNKNOWN)" $(BUILD)/formal_$$name.log; \
 	done
 
 syn:

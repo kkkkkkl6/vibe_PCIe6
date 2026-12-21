@@ -5,8 +5,9 @@
 //   * Removes SKP Ordered Sets (COM + 1..5 SKP, §4.2.8.1) and flags the next word with skp_o, so the
 //     descrambler can reset its LFSR there (COM resets it, SKP does not advance it, §4.2.1.3).
 //     All lanes remove the same SKP Ordered Set, so lanes stay deskewed.
-// Each symbol carries a 4-bit arrival stamp (the word count when it arrived); a word out takes the
-// stamp of its last symbol. The deskew logic compares stamps across lanes.
+// Each symbol carries its arrival time in symbol times mod 128 (stamp_i is the time of symbol 0 of
+// the input word, symbol j gets stamp_i + j); a word out takes the time of its last symbol. The
+// deskew logic compares these times across lanes.
 module p6_rx_symalign
   import p6_mac_pkg::*;
 (
@@ -15,10 +16,10 @@ module p6_rx_symalign
     input  logic         flush_i,
     input  logic         valid_i,
     input  sym_t [  7:0] syms_i,
-    input  logic [  3:0] stamp_i,
+    input  logic [  6:0] stamp_i,
     output logic         valid_o,
     output sym_t [  7:0] syms_o,
-    output logic [  3:0] stamp_o,
+    output logic [  6:0] stamp_o,
     output logic         skp_o,       // a SKP Ordered Set was removed just before this word
     output logic         overflow_o   // buffer overflow (garbage input): buffer flushed
 );
@@ -26,7 +27,7 @@ module p6_rx_symalign
   localparam int unsigned N = 24;
 
   sym_t buf_q[N];
-  logic [3:0] stp_q[N];
+  logic [6:0] stp_q[N];
   logic [4:0] cnt_q;
   logic skp_pend_q;
 
@@ -113,7 +114,7 @@ module p6_rx_symalign
         if (valid_i) begin
           for (int j = 0; j < 8; j++) begin
             buf_q[int'(base)+j] <= syms_i[j];
-            stp_q[int'(base)+j] <= stamp_i;
+            stp_q[int'(base)+j] <= stamp_i + 7'(j);
           end
         end
         overflow_o <= ovf;
@@ -121,5 +122,77 @@ module p6_rx_symalign
       end
     end
   end
+
+`ifdef FORMAL
+  // --- Formal properties (dv/formal/p6_rx_symalign.sby) ---
+  logic f_past = 1'b0;
+  always_ff @(posedge clk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!rst_n);
+
+  // Buffer never over- or under-runs; a word goes out only when 8 symbols are there.
+  always_comb begin
+    if (rst_n) begin
+      assert (cnt_q <= 5'(N));
+      assert (drop <= 4'd8);
+      if (cnt_q < 5'd8) assert (drop == 0 && !out_now && !skp_now);
+      if (out_now) assert (drop == 4'd8 && !skp_now);
+      if (drop != 0) assert (5'(drop) <= cnt_q);
+    end
+  end
+
+  // No loss, no reordering: as long as no K symbol came in (so nothing is aligned or removed) and
+  // no flush happened, word f_w symbol f_j comes out as word f_w symbol f_j, unchanged.
+  // f_w, f_j: arbitrary constants (no reset, hold their value: the solver picks the start value)
+  logic [15:0] f_w;
+  logic [2:0] f_j;
+  always_ff @(posedge clk) begin
+    f_w <= f_w;
+    f_j <= f_j;
+  end
+  logic [15:0] f_in, f_out;
+  logic f_clean, f_got, f_chk;
+  sym_t f_sym;
+  logic any_k;
+  always_comb begin
+    any_k = 1'b0;
+    for (int j = 0; j < 8; j++) if (syms_i[j].k) any_k = 1'b1;
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_in    <= '0;
+      f_out   <= '0;
+      f_clean <= 1'b1;
+      f_got   <= 1'b0;
+      f_chk   <= 1'b0;
+      f_sym   <= '0;
+    end else begin
+      // tracking ends on a flush, a K symbol, or before the counters would wrap
+      if (flush_i || (valid_i && any_k) || f_in == 16'hFFFF) f_clean <= 1'b0;
+      if (valid_i && !flush_i) begin
+        f_in <= f_in + 16'd1;
+        if (f_in == f_w) begin
+          f_got <= 1'b1;
+          f_sym <= syms_i[f_j];
+        end
+      end
+      if (out_now && !flush_i) f_out <= f_out + 16'd1;
+      f_chk <= out_now && !flush_i && f_clean && f_out == f_w;
+    end
+  end
+  always_comb begin
+    if (rst_n && f_clean) begin
+      assert (cnt_q <= 5'd16);  // without alignment work at most two words wait
+      assert (f_out <= f_in);
+      assert (32'(cnt_q) == 8 * (32'(f_in) - 32'(f_out)));
+      assert (f_got == (f_in > f_w));
+      if (f_got && f_out <= f_w) assert (buf_q[8*(int'(f_w)-int'(f_out))+int'(f_j)] == f_sym);
+      if (out_now && f_out == f_w) assert (buf_q[f_j] == f_sym);
+    end
+    // ... and the output port shows it on the next clock
+    if (rst_n && f_chk) begin
+      assert (valid_o && syms_o[f_j] == f_sym);
+    end
+  end
+`endif
 
 endmodule
