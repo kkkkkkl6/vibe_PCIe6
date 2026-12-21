@@ -1,5 +1,7 @@
 // Shared types and constants of the logical PHY (MAC) at 2.5 GT/s, 8b/10b.
 package p6_mac_pkg;
+  // Not every block uses every constant (e.g. p6_tx64 alone uses none of the 8b/10b ones).
+  /* verilator lint_off UNUSEDPARAM */
 
   // Special symbols (§4.2.1.1.2) and TS identifiers (Tables 4-25, 4-26)
   localparam logic [7:0] K_COM = 8'hBC;  // K28.5
@@ -51,14 +53,26 @@ package p6_mac_pkg;
     ST_HOT_RESET      = 5'd14   // Hot Reset (§4.2.7.11)
   } ltssm_t;
 
+  // 64 GT/s: how a symbol is PAM4 coded (p6_pam4_enc, §4.2.3.1)
+  typedef enum logic [1:0] {
+    PK_RAW  = 2'd0,  // unscrambled: sent as it is
+    PK_SCR  = 2'd1,  // scrambled: Gray coded, precoded if enabled
+    PK_HALF = 2'd2   // TS0 half scrambled: levels 0 / 3 only
+  } pam_kind_t;
+
   // What the transmitter sends (sampled at the start of each unit)
   typedef enum logic [2:0] {
     TX_EI   = 3'd0,  // Electrical Idle
     TX_TS1  = 3'd1,
     TX_TS2  = 3'd2,
     TX_FLIT = 3'd3,  // IDLE Flits (Flit Mode)
-    TX_IDLE = 3'd4   // Idle data 00h (Non-Flit Mode)
+    TX_IDLE = 3'd4,  // Idle data 00h (Non-Flit Mode)
+    TX_TS0  = 3'd5   // TS0 (64 GT/s, Recovery.Equalization)
   } tx_mode_t;
+
+  // Scrambler seeds of 8 GT/s and above, by Lane number mod 8 (§4.2.2.4)
+  localparam logic [7:0][22:0] LANE_SEEDS = {23'h1BB807, 23'h0277CE, 23'h19CFC9, 23'h010F12,
+                                             23'h18C0DB, 23'h1EC760, 23'h0607BB, 23'h1DBFBC};
 
   // PIPE PowerDown encodings (PIPE Table 6-5)
   localparam logic [3:0] PD_P0 = 4'd0;
@@ -73,5 +87,7 @@ package p6_mac_pkg;
     is_d = !s.k && !s.err;
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
+
+  /* verilator lint_on UNUSEDPARAM */
 
 endpackage

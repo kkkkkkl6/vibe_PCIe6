@@ -11,6 +11,8 @@ rtl/ctrl/mac/p6_rx_deskew.sv
 rtl/ctrl/mac/p6_rx_data.sv
 rtl/ctrl/mac/p6_idle_flit.sv
 rtl/ctrl/mac/p6_tx.sv
+rtl/ctrl/mac/p6_pam4_enc.sv
+rtl/ctrl/mac/p6_tx64.sv
 rtl/ctrl/mac/p6_pipe_ctrl.sv
 rtl/ctrl/mac/p6_ltssm.sv
 rtl/ctrl/mac/p6_mac.sv

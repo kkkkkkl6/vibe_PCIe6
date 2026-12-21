@@ -1,0 +1,25 @@
+# 64 GT/s transmitter (p6_tx64), one Lane: unit lengths, at most 32 TS between EIEOS, SKP spacing
+# counter bounded, Ordered Set slot after the Table 4-21 number of flits, flits only inside a Data
+# Stream that started with SDS + SKP. The scrambler and PAM4 coder are black boxes (outputs free).
+[tasks]
+prove
+
+[options]
+prove: mode prove
+prove: depth 8
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL -G NL=1 p6_mac_pkg.sv p6_scrambler.sv p6_pam4_enc.sv p6_tx64.sv --top p6_tx64
+prep -top p6_tx64
+setundef -undriven -anyseq
+opt_clean
+
+[files]
+../../rtl/ctrl/mac/p6_mac_pkg.sv
+stubs/p6_scrambler.sv
+stubs/p6_pam4_enc.sv
+../../rtl/ctrl/mac/p6_tx64.sv

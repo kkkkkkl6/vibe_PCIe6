@@ -154,6 +154,7 @@ module p6_tx
     endcase
   end
 
+  /* verilator lint_off PINCONNECTEMPTY */  // the LFSR value is only used at 64 GT/s
   p6_scrambler #(
       .NBYTES(8),
       .GEN3  (1'b0)
@@ -167,8 +168,10 @@ module p6_tx
       .scramble_i('1),
       .advance_i (ks_adv),
       .init_i    (ks_init),
-      .data_o    (ks)
+      .data_o    (ks),
+      .lfsr_o    ()
   );
+  /* verilator lint_on PINCONNECTEMPTY */
 
   // ---- 8b/10b per lane
   /* verilator lint_off UNUSEDSIGNAL */  // all lanes share one valid; lane 0's is used

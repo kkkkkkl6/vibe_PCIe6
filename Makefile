@@ -34,6 +34,7 @@ UNITS := \
   p6_flit_crc:rtl/ctrl/flit/flit.f \
   p6_fec_enc:rtl/ctrl/flit/flit.f \
   p6_fec_dec:rtl/ctrl/flit/flit.f \
+  p6_tx64:rtl/ctrl/mac/p6_mac.f \
   p6_mac:rtl/ctrl/mac/p6_mac.f \
   p6_link:rtl/ctrl/top/p6_link.f \
   p6_cfg:rtl/ctrl/cfg/cfg.f \
@@ -57,6 +58,7 @@ FORMAL_JOBS := \
   dv/formal/p6_rx_deskew.sby \
   dv/formal/p6_mac_ctrl.sby \
   dv/formal/p6_ltssm.sby \
+  dv/formal/p6_tx64.sby \
   dv/formal/p6_dll.sby \
   dv/formal/p6_flit_link.sby \
   dv/formal/p6_tl_arb.sby \

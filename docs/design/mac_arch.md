@@ -175,3 +175,19 @@ The Python reference model `refmodel/pam4.py` is written first; the RTL transmit
 | Data Parity | Even parity of each Lane's scrambled Data Stream bits since the last SDS / SKP | 4.2.8.3 |
 
 Field tables for TS1/TS2 (`ts_1b1b`, `ts1_1b_eq`, `ts2_1b_eq`) and TS0 (`ts0`) are in `defs/fields/ordered_sets.yaml`, checked by hand-made golden vectors (`dv/test/fields/test_fields_golden.py`). The model is checked by `dv/test/refmodel/test_pam4.py`: Gray mapping, every entry of Tables 4-7 and 4-8, the Table 4-9 example (two bit errors after a DFE burst), Margin CRC = division by x⁵ + x² + 1, EIEOS and TS0 levels, SKP LFSR and Margin payload fields, random Lane streams decoded back (Lanes 0 and 5, precoding on and off) with DC Balance symbols and the Data Parity checked from the receive side, and the LFSR in each SKP equal to the receiver's own LFSR.
+
+**Transmit RTL (`p6_tx64`, `p6_pam4_enc`, `p6_scrambler`).** One 8-symbol word per Lane per PCLK (1 GHz, 80-bit PIPE width, 8 bits used per 10-bit slice).
+
+| Unit | Words | When |
+|---|---|---|
+| EI | 1 | Electrical Idle (TxElecIdle = 11); resets the running DC Balance and re-seeds the LFSR |
+| TS1 / TS2 / TS0 | 2 | Symbol 0 = identifier, symbols 1–6 per Lane from the LTSSM, Symbol 7/15 = parity or DC Balance symbol, decided once at the start of the TS |
+| EIEOS | 2 | Before the first TS after `eieos_req_i`, after every 32 TS (§4.2.5.3), and at the Ordered Set slot that ends a Data Stream; the LFSR is re-seeded after it |
+| SDS ×2 | 4 | Start of a Data Stream (`mode = FLIT`) |
+| Control SKP | 5 | Right after the SDS pair; every 745 Blocks outside a Data Stream (§4.2.8.4); in each Ordered Set slot of a Data Stream; right after the EIEOS that ends one (§4.2.3.4.5). LFSR payload with this Lane's LFSR and Data Parity; F0h payload while TS0 is sent |
+| FLIT | 32 / width | Flit bytes striped over the logical Lanes; an Ordered Set slot after 748 / 374 / 187 / 93 / 46 flits for x16 / x8 / x4 / x2 / x1 (Table 4-21, common clock) |
+
+| Test / proof | Shows |
+|---|---|
+| `test_tx64` (`dv/test/mac_blocks/test_tx64.py`) | Every word decoded per Lane by an independent receiver (`refmodel.pam4.LaneRx` and a unit parser). TS identifiers and symbols 1–6 as asked (TS0 on its odd bits), valid halves, DC Balance symbols exactly when the running balance (tracked from the levels) is past ±47, otherwise the parity decoded as a scrambled symbol; TS0 only on levels 0 / 3; EIEOS before the first TS after a request and at most 32 TS apart; SKP 740–750 Blocks apart outside a Data Stream; SKP payload = LFSR payload with the receiver's own LFSR and the Data Parity computed from the received data; Data Stream: two SDS, a SKP, every flit byte equal to the flits taken, an Ordered Set after exactly the Table 4-21 number of flits, the stream ended by EIEOS + SKP. x4 with a random logical Lane order (precoding off and on), x2 on Lanes 1–2 |
+| `p6_tx64` proof (`dv/formal/p6_tx64.sby`, k-induction; scrambler and PAM4 coder black-boxed) | Unit lengths; at most 32 TS between EIEOS; the SKP spacing counter bounded; the Ordered Set slot after exactly the Table 4-21 number of flits; flits only inside a Data Stream that started with SDS + SKP; flits taken only at a FLIT unit start; Electrical Idle ends a Data Stream |

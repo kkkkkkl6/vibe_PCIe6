@@ -24,7 +24,8 @@ module p6_scrambler #(
     input  logic [  NBYTES-1:0] scramble_i,
     input  logic [  NBYTES-1:0] advance_i,
     input  logic [  NBYTES-1:0] init_i,
-    output logic [8*NBYTES-1:0] data_o
+    output logic [8*NBYTES-1:0] data_o,
+    output logic [         22:0] lfsr_o   // LFSR value before this clock's bytes (SKP PHY payload)
 );
 
   localparam int unsigned W = GEN3 ? 23 : 16;
@@ -57,6 +58,8 @@ module p6_scrambler #(
     end
     lfsr_d = s;
   end
+
+  assign lfsr_o = 23'(load_i ? seed : lfsr_q);
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) lfsr_q <= GEN3 ? '0 : W'(16'hFFFF);

@@ -55,6 +55,7 @@ module p6_rx_data
   end
 
   logic [63:0] ks;
+  /* verilator lint_off PINCONNECTEMPTY */  // the LFSR value is only used at 64 GT/s
   p6_scrambler #(
       .NBYTES(8),
       .GEN3  (1'b0)
@@ -68,8 +69,10 @@ module p6_rx_data
       .scramble_i('1),
       .advance_i (adv),
       .init_i    (init),
-      .data_o    (ks)
+      .data_o    (ks),
+      .lfsr_o    ()
   );
+  /* verilator lint_on PINCONNECTEMPTY */
 
   // ---- this word's bytes in flit order: byte b * width + l comes from logical lane l, symbol b
   logic [8*128-1:0] chunk;
