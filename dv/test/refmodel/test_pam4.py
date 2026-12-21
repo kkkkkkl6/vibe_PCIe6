@@ -100,9 +100,24 @@ def test_eieos_and_ts0_levels():
     assert pam4.levels_to_bytes(tx.levels[:4])[0] == C.TS0_ID
 
 
-def test_skp_payload_fields():
+def test_skp_lfsr_payload_fields():
+    """Figure 4-58 / Table 4-55: LFSR payload, type 1b, parity bits, two copies of LFSR[22:0]."""
     for par in (0, 1):
-        pl = int.from_bytes(pam4.skp(par)[32:], "little")
+        for lfsr in (0x000000, 0x7FFFFF, 0x1DBFBC, 0x5A5A5A & 0x7FFFFF):
+            pl = int.from_bytes(pam4.skp(par, lfsr)[32:], "little")
+            for base in (0, 20, 40, 60):
+                assert (pl >> base) & 1 == 1, "PHY Payload Type 1b (LFSR)"
+                assert (pl >> (base + 1)) & 0b111 == 0b111 * par, "Port / Retimer 1 / Retimer 2 Parity"
+            copy0 = ((pl >> 4) & 0xFFFF) | ((pl >> 24) & 0x7F) << 16
+            copy1 = ((pl >> 32) & 0xFF) | ((pl >> 44) & 0x7FFF) << 8
+            assert copy0 == copy1 == lfsr
+            p = bin(lfsr).count("1") & 1
+            assert (pl >> 31) & 1 == p and (pl >> 59) & 1 == p, "even parity of LFSR[22:0]"
+
+
+def test_margin_payload_fields():
+    for par in (0, 1):
+        pl = pam4.phy_payload(par)
         for base in (0, 20, 40, 60):
             assert (pl >> base) & 1 == 0, "PHY Payload Type 0 (Margin)"
             assert (pl >> (base + 1)) & 0b111 == 0b111 * par, "Port / Retimer 1 / Retimer 2 Parity"
@@ -174,6 +189,8 @@ def test_round_trip(lane, precode):
             assert got[:32] == pam4.skp(0)[:32]
             pl = int.from_bytes(got[32:], "little")
             assert (pl >> 1) & 1 == rx_par, "Data Parity of the SKP = parity of the data since the last SKP / SDS"
+            lf = ((pl >> 4) & 0xFFFF) | ((pl >> 24) & 0x7F) << 16
+            assert lf == rx.lfsr.state, "the SKP carries the scrambler LFSR (the receiver's is the same)"
             rx_par = 0
         elif k in ("eios", "sds"):
             assert rx.os_raw(lv) == (pam4.eios() if k == "eios" else pam4.sds() * 2)

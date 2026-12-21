@@ -19,7 +19,9 @@ the odd bit is G1 (MSB) and the even bit G0.
     EIEOS after a Data Block.
 
 Ordered Sets: EIEOS (Table 4-38), EIOS (Table 4-33), SDS (Table 4-43, sent twice), Control SKP (Table
-4-54, 40 bytes with an 8-byte PHY payload, Figure 4-57: Margin payload "No Command").
+4-54, 40 bytes with an 8-byte PHY payload). Without Lane Margining or Polling.Compliance the PHY Payload
+Type is 1b, the LFSR payload (§4.2.8.4, Figure 4-58, Table 4-55); the Margin payload (Figure 4-57) is
+kept for later use.
 """
 
 from __future__ import annotations
@@ -101,10 +103,24 @@ def phy_payload(parity: int, receiver=0, margin_type=0b111, usage=0, payload=0x9
     return v
 
 
-def skp(parity: int, ts0: bool = False) -> bytes:
-    """Control SKP Ordered Set, 40 bytes (Table 4-54). While TS0 is sent the payload is F0h bytes."""
+def lfsr_payload(parity: int, lfsr: int) -> int:
+    """Figure 4-58, LFSR PHY Payload (type 1): Phy Payload Type 1b and the three parity bits at bits
+    0-3 (20-23, 40-43, 60-63); LFSR[15:0] at 4-19, LFSR[22:16] at 24-30, even parity of LFSR[22:0] at
+    31; second copy LFSR[7:0] at 32-39, LFSR[22:8] at 44-58, parity at 59."""
+    par_l = bin(lfsr).count("1") & 1
+    v = 0
+    for base in (0, 20, 40, 60):
+        v |= (1 | parity * 0b1110) << base
+    v |= (lfsr & 0xFFFF) << 4 | (lfsr >> 16) << 24 | par_l << 31
+    v |= (lfsr & 0xFF) << 32 | (lfsr >> 8) << 44 | par_l << 59
+    return v
+
+
+def skp(parity: int, lfsr: int = 0, ts0: bool = False) -> bytes:
+    """Control SKP Ordered Set, 40 bytes (Table 4-54): LFSR payload with this Lane's scrambler LFSR.
+    While TS0 is sent the payload is F0h bytes."""
     body = C.SKP_1B.to_bytes(4, "big") * 6 + C.SKP_END_1B.to_bytes(4, "big") * 2
-    pl = bytes([0xF0] * 8) if ts0 else phy_payload(parity).to_bytes(8, "little")
+    pl = bytes([0xF0] * 8) if ts0 else lfsr_payload(parity, lfsr).to_bytes(8, "little")
     return body + pl
 
 
@@ -194,7 +210,7 @@ class LaneTx:
         self.parity = 0
 
     def send_skp(self, ts0: bool = False) -> None:
-        for x in skp(self.parity, ts0):
+        for x in skp(self.parity, self.lfsr.state, ts0):
             self._sym(x, Kind.RAW_HOLD)
         self.parity = 0
 
