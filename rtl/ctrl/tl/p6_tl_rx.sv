@@ -245,24 +245,6 @@ module p6_tl_rx
     assign level[c] = LW'(lvl);
   end
 
-  // =================================================================== receive credit accounting
-  logic [2:0][7:0]  rcv_h_q, alloc_h_q;
-  logic [2:0][11:0] rcv_d_q, alloc_d_q;
-  logic [2:0][1:0]  remh_q, remd_q;
-  logic             ovf;
-
-  localparam logic [7:0]  ADV_H[3] = '{P_HDR, NP_HDR, CPL_HDR};
-  localparam logic [11:0] ADV_D[3] = '{P_DATA, NP_DATA, CPL_DATA};
-
-  always_comb begin
-    ovf = 1'b0;
-    for (int c = 0; c < 3; c++) begin
-      // Equation 2-14 on the new CREDITS_RECEIVED
-      if (8'(alloc_h_q[c] - (rcv_h_q[c] + 8'(rx_h[c]))) >= 8'd128) ovf = 1'b1;
-      if (12'(alloc_d_q[c] - (rcv_d_q[c] + 12'(rx_d[c]))) >= 12'd2048) ovf = 1'b1;
-    end
-  end
-
   // =================================================================== output
   typedef enum logic [2:0] {
     S_SEL  = 3'd0,
@@ -296,6 +278,16 @@ module p6_tl_rx
   assign elig[0] = hready[0];
   assign elig[1] = hready[1] && order_ok(win_sb[1][0][7:0], p_out_q) && (!np_to_app || app_np_ok_i);
   assign elig[2] = hready[2] && order_ok(win_sb[2][0][7:0], p_out_q);
+
+  // round robin over Posted / Completion / Non-Posted heads that ordering allows (p6_tl_arb)
+  logic [2:0] arb_gnt;
+  p6_tl_arb #(.N(3)) u_arb (
+      .clk   (clk),
+      .rst_n (rst_n),
+      .req_i ({elig[1], elig[2], elig[0]} & {3{ost_q == S_SEL}}),
+      .gnt_o (arb_gnt),
+      .take_i(ost_q == S_SEL)
+  );
 
   // ---- header decode of the selected class (window at offset 0). Each header format is
   //      unpacked whole and only the fields the TLP kind needs are used.
@@ -398,9 +390,10 @@ module p6_tl_rx
                   (ti.has_data && (13'(d_pdw) << 2) > (13'd128 << mps_i)) ||
                   (mem && 13'(dh.addr[11:0]) + {mlen, 2'b00} > 13'd4096) ||
                   (mem && lbe_imp_bad) ||
-                  ((dh.kind == K_CFGRD || dh.kind == K_CFGWR) && (d0.length != 10'd1 || !d0.ohc[0]));
+                  ((dh.kind == K_CFGRD || dh.kind == K_CFGWR) && d0.length != 10'd1);  // §2.2.7.2
     d_msg = dh.kind == K_MSG;
-    d_cfg = (dh.kind == K_CFGRD || dh.kind == K_CFGWR) && cf.dest_bdf[2:0] == 3'd0;
+    // a Cfg request without the OHC-A3 it must carry is an Unsupported Request (§2.2.1.2)
+    d_cfg = (dh.kind == K_CFGRD || dh.kind == K_CFGWR) && cf.dest_bdf[2:0] == 3'd0 && d0.ohc[0];
     d_app = (mem && mse_i && (hit0 || hit2)) || dh.kind == K_CPL || dh.kind == K_CPLD;
     d_ur = !d_malformed && !d_msg && !d_cfg && !d_app;
   end
@@ -445,14 +438,8 @@ module p6_tl_rx
       ev_msg_q <= 1'b0;
       case (ost_q)
         S_SEL: begin
-          if (elig[0]) begin
-            cur_q <= 2'd0;
-            ost_q <= S_HDR;
-          end else if (elig[2]) begin
-            cur_q <= 2'd2;
-            ost_q <= S_HDR;
-          end else if (elig[1]) begin
-            cur_q <= 2'd1;
+          if (arb_gnt != '0) begin
+            cur_q <= arb_gnt[0] ? 2'd0 : arb_gnt[1] ? 2'd2 : 2'd1;
             ost_q <= S_HDR;
           end
         end
@@ -507,41 +494,30 @@ module p6_tl_rx
   end
   assign pop_n = LW'(osize_q);
 
-  function automatic logic [9:0] charge(input logic [1:0] rem, input logic [8:0] need);
-    logic [9:0] s;
-    if (10'(need) <= 10'(rem)) charge = '0;
-    else begin
-      s = 10'(need) - 10'(rem);
-      charge = (s + 10'd3) & ~10'd3;
-    end
-  endfunction
-
-  always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
-      for (int c = 0; c < 3; c++) begin
-        alloc_h_q[c] <= ADV_H[c];
-        alloc_d_q[c] <= ADV_D[c];
-      end
-      rcv_h_q <= '0;
-      rcv_d_q <= '0;
-      remh_q  <= '0;
-      remd_q  <= '0;
-    end else begin
-      if (split)
-        for (int c = 0; c < 3; c++) begin
-          rcv_h_q[c] <= rcv_h_q[c] + 8'(rx_h[c]);
-          rcv_d_q[c] <= rcv_d_q[c] + 12'(rx_d[c]);
-        end
-      if (ost_q == S_DONE) begin
-        automatic logic [9:0] ch = charge(remh_q[cur_q], 9'd1);
-        automatic logic [9:0] cd = charge(remd_q[cur_q], odc_q);
-        alloc_h_q[cur_q] <= alloc_h_q[cur_q] + 8'(ch);
-        alloc_d_q[cur_q] <= alloc_d_q[cur_q] + 12'(cd);
-        remh_q[cur_q] <= 2'(10'(remh_q[cur_q]) + ch - 10'd1);
-        remd_q[cur_q] <= 2'(10'(remd_q[cur_q]) + cd - 10'(odc_q));
-      end
-    end
-  end
+  // =================================================================== receive credit accounting
+  logic ovf;
+  logic [2:0][7:0] alloc_h;
+  logic [2:0][11:0] alloc_d;
+  p6_tl_fc_rx #(
+      .P_HDR   (P_HDR),
+      .P_DATA  (P_DATA),
+      .NP_HDR  (NP_HDR),
+      .NP_DATA (NP_DATA),
+      .CPL_HDR (CPL_HDR),
+      .CPL_DATA(CPL_DATA)
+  ) u_fc (
+      .clk         (clk),
+      .rst_n       (rst_n),
+      .rx_valid_i  (split),
+      .rx_h_i      (rx_h),
+      .rx_d_i      (rx_d),
+      .free_i      (ost_q == S_DONE),
+      .free_class_i(cur_q),
+      .free_d_i    (odc_q),
+      .alloc_h_o   (alloc_h),
+      .alloc_d_o   (alloc_d),
+      .ovf_o       (ovf)
+  );
 
   // =================================================================== outputs
   // Register Number of the config request in the NP head (Ext Reg Number + Reg Number)
@@ -586,16 +562,72 @@ module p6_tl_rx
   assign ic_valid_o = ost_q == S_ICPL;
   assign ic_data_o  = ocdata_q;
 
-  assign alloc_h_o = alloc_h_q;
-  assign alloc_d_o = alloc_d_q;
+  assign alloc_h_o = alloc_h;
+  assign alloc_d_o = alloc_d;
   assign fi2_o = split && |v;
   assign ev_malformed_o = ev_mal_q;
   assign ev_ur_o = ev_ur_q;
   assign ev_msg_o = ev_msg_q;
-  assign ev_overflow_o = split && ovf;
+  assign ev_overflow_o = ovf;
   assign ev_prefix_o = split && any_prefix;
 
   logic unused;
   assign unused = ^{own_id_i, win_sb, osize_q};  // osize_q: only LW bits are used with small rings
+
+`ifdef P6_CHECKS  // defined by the formal jobs and by the TL / core simulations
+  // --- Assertions, checked every clock in the block and core simulations (FORMAL defined) ---
+  logic f_past = 1'b0;
+  always_ff @(posedge clk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!rst_n);
+
+  logic f_av, f_ar, f_cv, f_ca, f_iv, f_ir;
+  logic f_sop, f_eop;
+  tl_hdr_t f_hdr, f_ich;
+  logic [32*BEAT_DW-1:0] f_data;
+  logic [31:0] f_icd;
+  logic [9:0] f_creg;
+  always_ff @(posedge clk) begin
+    f_av <= app_valid_o;
+    f_ar <= app_ready_i;
+    f_sop <= app_sop_o;
+    f_eop <= app_eop_o;
+    f_hdr <= app_hdr_o;
+    f_data <= app_data_o;
+    f_cv <= cfg_valid_o;
+    f_ca <= cfg_ack_i;
+    f_creg <= cfg_reg_o;
+    f_iv <= ic_valid_o;
+    f_ir <= ic_ready_i;
+    f_ich <= ic_hdr_o;
+    f_icd <= ic_data_o;
+  end
+
+  localparam int unsigned DEP[3] = '{DEP_P, DEP_NP, DEP_CPL};
+
+  always_comb begin
+    if (rst_n && f_past) begin
+      // outputs hold still until taken
+      if (f_av && !f_ar)
+        assert (app_valid_o && app_sop_o == f_sop && app_eop_o == f_eop && app_hdr_o == f_hdr && app_data_o == f_data);
+      if (f_cv && !f_ca) assert (cfg_valid_o && cfg_reg_o == f_creg);
+      if (f_iv && !f_ir) assert (ic_valid_o && ic_hdr_o == f_ich && ic_data_o == f_icd);
+    end
+    if (rst_n) begin
+      // input buffer: a new flit never arrives with both slots full and none leaving
+      if (rx_tlp_valid_i) assert (ib_n_q < 2'd2 || flit_done);
+      assert (ib_n_q <= 2'd2);
+      for (int c = 0; c < 3; c++) begin
+        // rings never overflow (sized from the credits; a sender within its credits cannot fill them)
+        assert (int'(level[c]) + int'(wr_n[c]) <= int'(DEP[c]));
+        if (pop[c]) assert (int'(pop_n) <= int'(level[c]));
+      end
+      // only one output at a time, and only for the class being output
+      assert (32'(app_valid_o) + 32'(cfg_valid_o) + 32'(ic_valid_o) <= 1);
+      if (cfg_valid_o) assert (cur_q == 2'd1);
+      if (ost_q != S_SEL) assert (cur_q != 2'd3);
+      assert (ost_q inside {S_SEL, S_HDR, S_APP, S_CFG, S_ICPL, S_DONE});
+    end
+  end
+`endif
 
 endmodule

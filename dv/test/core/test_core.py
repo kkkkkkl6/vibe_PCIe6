@@ -76,6 +76,20 @@ class CoreTest(uvm_test):
                              ready_prob=c.get("ready_prob", 1.0), np_ok_prob=c.get("np_ok_prob", 1.0))
         self.ev = dict(malformed=0, ur=0, msg=0, rx_overflow=0, prefix=0, fc_err=0, protocol_err=0, rollover=0,
                        replay=0, rx_invalid=0)
+        self.logger.info("test config (seed included; rerun with SEED=n): %s", c)
+        if c.get("crc"):
+            # flits with 4 bad bytes in both directions: CRC fails, Nak, replay (§4.2.3.4.2) under the TLPs
+            erng = random.Random(c["seed"] + 3)
+
+            def corrupt(f: bytes) -> bytes | None:
+                if erng.random() >= c["crc"]:
+                    return None
+                b = bytearray(f)
+                for k in erng.sample(range(242), 4):
+                    b[k] ^= erng.randrange(1, 256)
+                return bytes(b)
+            self.fl.tx_corrupt = lambda f, info: corrupt(f)
+            self.fl.rx_corrupt = corrupt
 
     async def _ticker(self):
         dut = cocotb.top
@@ -188,6 +202,9 @@ class CoreTest(uvm_test):
             assert ev["ur"] == 0 and ev["malformed"] == 0, ev
         if c["case"] == "backpressure":
             assert self.tl.stats["credit_stalls"] > 0, self.tl.stats
+        if c.get("crc"):
+            s = self.fl.stats
+            assert ev["rx_invalid"] > 0 and ev["replay"] > 0 and s["rx_invalid"] > 0 and s["replays"] > 0, (ev, s)
 
 
 # ---------------------------------------------------------------------------- pytest
@@ -196,6 +213,7 @@ CASES = {
     "x1_enum_rw": dict(lanes=1, case="enum_rw", n=300),
     "x16_enum_rw": dict(lanes=16, case="enum_rw", n=1000),
     "x4_errors": dict(lanes=4, case="errors", n=200),
+    "x4_crc_errors": dict(lanes=4, case="enum_rw", n=400, crc=0.04),
     "x4_backpressure": dict(lanes=4, case="backpressure", n=400, ready_prob=0.4, np_ok_prob=0.5,
                             idle_prob=0.5, rc_adv={"P": [8, 40], "NP": [4, 4], "CPL": [8, 40]},
                             dut_fc=dict(P_HDR=8, P_DATA=40, NP_HDR=4, NP_DATA=4, CPL_HDR=8, CPL_DATA=40)),
@@ -208,5 +226,5 @@ def test_core(name):
     params = {"NUM_LANES": c["lanes"], "FAST_SIM": 1, **c.get("dut_fc", {})}
     build = f"p6_core_x{c['lanes']}" + ("_smallfc" if "dut_fc" in c else "")
     run_cocotb(filelist="rtl/ctrl/top/p6_core.f", toplevel="p6_core", test_module="dv.test.core.test_core",
-               parameters=params, build_name=build, testcase="CoreTest",
-               extra_env={"CORE_TEST_CFG": json.dumps(c)})
+               parameters=params, build_name=build, testcase="CoreTest", expect_tests=1,
+               defines={"P6_CHECKS": 1}, build_args=["--assert"], extra_env={"CORE_TEST_CFG": json.dumps(c)})

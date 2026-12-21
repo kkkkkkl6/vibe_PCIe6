@@ -3,8 +3,10 @@
 //   SHARED_CREDITS_CONSUMED, and the unused part of the current block of 4 credits per type.
 //   ok_o[c]: a TLP of class c (P, NP, Cpl) needing 1 header credit and need_d_i[c] data credits
 //   passes the Shared Transmitter Gate (Equation 2-8). consume_i takes those credits.
-// Credits advertised as 0 at initialization are infinite. Scale factors 01b/10b/11b are supported
-// (Table 2-47 field sizes; FC values are in units of 1, 4 or 16 credits).
+// A shared credit type advertised as HdrScale/DataScale 00b with value 0 is infinite (Table 3-2
+// row 3). Scale factors 01b/10b/11b are supported (Table 2-47 field sizes; FC values are in units
+// of 1, 4 or 16 credits). Value 0 with a non-zero scale is not a legal shared advertisement
+// (fc_err_o); 10b/0 on Cpl means merged (rows 5-6), which is not supported (fc_err_o).
 module p6_tl_fc_tx
   import p6_fields_pkg::*;
 (
@@ -113,11 +115,14 @@ module p6_tl_fc_tx
         for (int c = 0; c < 3; c++) begin
           scale_q[2*c]   <= init_fc_i[c].hdr_scale;
           scale_q[2*c+1] <= init_fc_i[c].data_scale;
-          inf_q[2*c]     <= init_fc_i[c].hdr_fc == 0;
-          inf_q[2*c+1]   <= init_fc_i[c].data_fc == 0;
+          inf_q[2*c]     <= init_fc_i[c].hdr_scale == 2'd0 && init_fc_i[c].hdr_fc == 0;
+          inf_q[2*c+1]   <= init_fc_i[c].data_scale == 2'd0 && init_fc_i[c].data_fc == 0;
           limit_q[2*c]   <= 16'(init_fc_i[c].hdr_fc) << fshift(init_fc_i[c].hdr_scale);
           limit_q[2*c+1] <= 16'(init_fc_i[c].data_fc) << fshift(init_fc_i[c].data_scale);
-          if (init_fc_i[c].hdr_scale == 2'd2 && init_fc_i[c].hdr_fc == 0) fc_err_o <= 1'b1;  // merged
+          // value 0 is only legal with scale 00b (infinite); 10b/0 on Cpl is "merged"
+          if ((init_fc_i[c].hdr_scale != 2'd0 && init_fc_i[c].hdr_fc == 0) ||
+              (init_fc_i[c].data_scale != 2'd0 && init_fc_i[c].data_fc == 0))
+            fc_err_o <= 1'b1;
         end
         cons_q <= '0;
         rem_q  <= '0;
@@ -154,5 +159,86 @@ module p6_tl_fc_tx
   // VC0 only: the VC fields and the Optimized_Update_FC indicator are not needed
   logic unused;
   assign unused = ^{upd_i.vc, opt_i.indicator, opt_i.vc};
+
+`ifdef P6_CHECKS  // defined by the formal jobs and by the TL / core simulations
+  // --- Formal properties (dv/formal/p6_tl_fc_tx.sby): never spend credits that were not given ---
+  logic f_past = 1'b0;
+  always_ff @(posedge clk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!rst_n);
+
+  // Environment (what a correct receiver and the TL guarantee):
+  // the TL takes credits only for a class the gate allows
+  always_comb if (consume_i) assume (consume_class_i != 2'd3 && ok_o[consume_class_i]);
+  // an update never moves the limit back: CREDITS_ALLOCATED only grows (Equation 2-12) and DLLPs
+  // arrive in order (a lost one is just skipped), and it stays within half the counter range of
+  // what was consumed: at most 2^([Field Size]-1) - 1 unused credits outstanding (§3.4.2, Table 3-3)
+  logic [5:0][15:0] f_new;
+  always_comb begin
+    f_new = limit_q;
+    if (upd_ok) begin
+      f_new[2*upd_c]   = 16'(upd_i.hdr_fc) << fshift(scale_q[2*upd_c]);
+      f_new[2*upd_c+1] = 16'(upd_i.data_fc) << fshift(scale_q[2*upd_c+1]);
+    end
+    if (opt_valid_i) begin
+      f_new[2] = 16'(opt_i.shared_np_hdr_fc) << fshift(scale_q[2]);
+      f_new[0] = 16'(opt_i.shared_p_hdr_fc) << fshift(scale_q[0]);
+      f_new[1] = 16'(opt_i.shared_p_data_fc) << fshift(scale_q[1]);
+    end
+    if (inited_q && !clear_i)
+      for (int i = 0; i < 6; i++)
+        if (!inf_q[i]) begin
+          assume (((f_new[i] - limit_q[i]) & fmask(i[0], scale_q[i])) <= (fmask(i[0], scale_q[i]) >> 1));
+          assume (((f_new[i] - cons_q[i]) & fmask(i[0], scale_q[i])) <= (fmask(i[0], scale_q[i]) >> 1));
+        end
+  end
+  // scale fields in updates match the initial ones (§3.4.2); Optimized_Update_FC only with scale 01b
+  always_comb if (upd_ok) assume (upd_i.hdr_scale == scale_q[2*upd_c] && upd_i.data_scale == scale_q[2*upd_c+1]);
+  always_comb if (opt_valid_i && inited_q) assume (scale_q[0] == 2'd1 && scale_q[1] == 2'd1 && scale_q[2] == 2'd1);
+  // initial values are legal advertisements: infinite (00b/0) or a scale with a value, at most
+  // 2^([Field Size]-1) - 1 credits (Table 3-3)
+  always_comb begin
+    for (int c = 0; c < 3; c++) begin
+      assume ((init_fc_i[c].hdr_scale == 2'd0) == (init_fc_i[c].hdr_fc == 0));
+      assume ((init_fc_i[c].data_scale == 2'd0) == (init_fc_i[c].data_fc == 0));
+      assume ((16'(init_fc_i[c].hdr_fc) << fshift(init_fc_i[c].hdr_scale)) <=
+              (fmask(1'b0, init_fc_i[c].hdr_scale) >> 1));
+      assume ((16'(init_fc_i[c].data_fc) << fshift(init_fc_i[c].data_scale)) <=
+              (fmask(1'b1, init_fc_i[c].data_scale) >> 1));
+    end
+  end
+
+  // shadow: credits charged per type, wide (no wrap during the proof)
+  logic [5:0][23:0] f_chg;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) f_chg <= '0;
+    else if (clear_i || (init_i && !inited_q)) f_chg <= '0;
+    else if (inited_q && consume_i)
+      for (int p = 0; p < 2; p++) begin
+        automatic int i = 2 * consume_class_i + p;
+        if (!inf_q[i]) f_chg[i] <= f_chg[i] + 24'(charge(rem_q[i], need[i]));
+      end
+  end
+  always_comb for (int i = 0; i < 6; i++) assume (f_chg[i] < 24'hF0_0000);
+
+  always_comb begin
+    if (rst_n && inited_q) begin
+      for (int i = 0; i < 6; i++) begin
+        if (!inf_q[i]) begin
+          // never past the limit: CREDIT_LIMIT is at or ahead of SHARED_CREDITS_CONSUMED (Eq. 2-8)
+          assert (((limit_q[i] - cons_q[i]) & fmask(i[0], scale_q[i])) <= (fmask(i[0], scale_q[i]) >> 1) + 16'd1);
+          // consumed = everything charged, modulo 2^[Field Size]; charges are whole blocks of 4
+          assert (cons_q[i] == (16'(f_chg[i]) & fmask(i[0], scale_q[i])));
+          assert (cons_q[i][1:0] == 2'd0);
+          assert ((cons_q[i] & ~fmask(i[0], scale_q[i])) == '0);
+        end else begin
+          assert (cons_q[i] == '0 && rem_q[i] == '0);
+        end
+        assert (scale_q[i] != 2'd0 || inf_q[i]);
+      end
+      // the gate answers for every class (ok_o only after initialization)
+    end
+    if (rst_n && !inited_q) assert (ok_o == '0);
+  end
+`endif
 
 endmodule

@@ -368,25 +368,26 @@ module p6_tl_tx
   assign room = 6'(FLIT_DW) - pos_q;
   assign handoff = pos_q == 6'(FLIT_DW) && out_free;
 
-  // choose the next TLP; the 8-TLPs-per-half rule may first move pos_q to the next half
-  logic need_skip;
+  // choose the next TLP: round robin over Posted / Completion / Non-Posted among the heads that
+  // ordering and credits allow (p6_tl_arb). The 8-TLPs-per-half rule may first move pos_q to the
+  // next half.
+  logic need_skip, can_pick;
+  logic [2:0] arb_req, arb_gnt;
+  assign can_pick = st_q == S_IDLE && pos_q != 6'(FLIT_DW) && fc_inited;
+  assign need_skip = can_pick && (pos_q < 6'd32 ? cnt0_q == 4'd8 : cnt1_q == 4'd8) && |elig;
+  assign arb_req = {elig[1], elig[2] || elig[3], elig[0]} & {3{can_pick && !need_skip}};
+  p6_tl_arb #(.N(3)) u_arb (
+      .clk   (clk),
+      .rst_n (rst_n),
+      .req_i (arb_req),
+      .gnt_o (arb_gnt),
+      .take_i(pick)
+  );
   always_comb begin
-    pick = 1'b0;
+    pick = arb_gnt != '0;
     sel = 2'd0;
-    need_skip = 1'b0;
-    if (st_q == S_IDLE && pos_q != 6'(FLIT_DW) && fc_inited) begin
-      if (pos_q < 6'd32 ? cnt0_q == 4'd8 : cnt1_q == 4'd8) need_skip = |elig;
-      else if (elig[0]) begin
-        pick = 1'b1;
-        sel = 2'd0;
-      end else if (elig[2] || elig[3]) begin
-        pick = 1'b1;
-        sel = elig[3] ? 2'd3 : 2'd2;
-      end else if (elig[1]) begin
-        pick = 1'b1;
-        sel = 2'd1;
-      end
-    end
+    if (arb_gnt[1]) sel = elig[3] ? 2'd3 : 2'd2;
+    if (arb_gnt[2]) sel = 2'd1;
   end
 
   always_comb begin
@@ -525,5 +526,48 @@ module p6_tl_tx
 
   logic unused;
   assign unused = ^{app_q, cur_q.dcred, cur_q.stamp};
+
+`ifdef P6_CHECKS  // defined by the formal jobs and by the TL / core simulations
+  // --- Assertions, checked every clock in the block and core simulations (FORMAL defined) ---
+  logic f_past = 1'b0;
+  always_ff @(posedge clk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!rst_n);
+
+  logic f_v, f_rdy;
+  logic [8*236-1:0] f_area;
+  always_ff @(posedge clk) begin
+    f_v    <= tx_tlp_valid_o;
+    f_rdy  <= tx_tlp_ready_i;
+    f_area <= tx_tlp_o;
+  end
+
+  always_comb begin
+    if (rst_n && f_past) begin
+      // the offered TLP area stays the same until the flit layer takes it
+      if (f_v && !f_rdy) assert (tx_tlp_valid_o && tx_tlp_o == f_area);
+    end
+    if (rst_n) begin
+      // queues: no push when full, no pop when empty
+      for (int q = 0; q < 4; q++) begin
+        if (hq_push[q]) assert (!hq_full[q]);
+        if (hq_pop[q]) assert (!hq_empty[q]);
+      end
+      for (int q = 0; q < 3; q++) begin
+        if (dq_push[q]) assert (!dq_full[q]);
+        if (dq_pop[q]) assert (!dq_empty[q]);
+      end
+      // a TLP is chosen only with credits (Equation 2-8) and when ordering allows it (§2.4.1)
+      if (pick) begin
+        assert (fc_ok[consume_class] && elig[sel]);
+        if (sel != 2'd0) assert (order_ok(hq_head[sel].stamp, p_sent_q));
+      end
+      // flit area bookkeeping (§4.2.3.4.1): position in range, at most 8 TLPs per half
+      assert (pos_q <= 6'(FLIT_DW));
+      assert (cnt0_q <= 4'd8 && cnt1_q <= 4'd8);
+      if (st_q == S_PRE) assert (pre_off_q < cur_q.pre_dw);
+      if (st_q == S_PAY) assert (pay_rem_q != 0);
+    end
+  end
+`endif
 
 endmodule

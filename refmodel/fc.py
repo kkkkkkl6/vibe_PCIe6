@@ -124,8 +124,10 @@ class SharedTx:
     def _mod(self) -> int:
         return 1 << self.field_size
 
-    def init_limit(self, advertised: int) -> None:
-        self.infinite = advertised == 0
+    def init_limit(self, advertised: int, infinite: bool | None = None) -> None:
+        """FC init. A shared type is infinite when advertised as scale 00b / value 0 (Table 3-2 row 3);
+        callers that know the scale pass `infinite`, otherwise value 0 means infinite."""
+        self.infinite = advertised == 0 if infinite is None else infinite
         self.limit = advertised % self._mod
         self.consumed = 0
         self.rem = 0

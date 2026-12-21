@@ -58,7 +58,11 @@ FORMAL_JOBS := \
   dv/formal/p6_mac_ctrl.sby \
   dv/formal/p6_ltssm.sby \
   dv/formal/p6_dll.sby \
-  dv/formal/p6_flit_link.sby
+  dv/formal/p6_flit_link.sby \
+  dv/formal/p6_tl_arb.sby \
+  dv/formal/p6_tl_fc_tx.sby \
+  dv/formal/p6_tl_fc_rx.sby \
+  dv/formal/p6_tl_ring.sby
 
 # All SystemVerilog files checked by Verible (generated register blocks excepted).
 SV_FILES = $(shell find rtl simmodel dv \( -name '*.sv' -o -name '*.svh' \) -not -path '*/cfg/gen/*' 2>/dev/null)

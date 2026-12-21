@@ -76,6 +76,7 @@ class TransactionLayer:
         self.errors: list[str] = []
         self.stats = dict(tx_tlps=0, rx_tlps=0, credit_stalls=0, rx_overflow=0, updatefc_tx=0, updatefc_rx=0)
         self.sent_log: list[bytes] = []      # TLPs in the order they went into flits
+        self.queued_log: list[bytes] = []    # TLPs in the order send() was called
         self.on_tx = None                    # callback(tlp bytes) when a TLP goes into a flit
         fl = flitlink
         fl.tlp_pull = self._pull_area
@@ -115,6 +116,7 @@ class TransactionLayer:
         k = fc_class(b)
         if k is None:
             raise ValueError("cannot send a NOP or a bare prefix")
+        self.queued_log.append(b)
         if k == "P":
             self.p_queued += 1
             self.q[k].append((b, 0))
@@ -139,7 +141,10 @@ class TransactionLayer:
             for part, scale, val, fs in (("H", fc.hdr_scale, fc.hdr_fc, _HDR_FS), ("D", fc.data_scale, fc.data_fc,
                                                                                   _DATA_FS)):
                 t = SharedTx(fs[scale])
-                t.init_limit(val << _SHIFT[scale])
+                # Table 3-2 row 3: infinite = scale 00b with value 0; value 0 with a scale is not legal
+                if (scale == 0) != (val == 0):
+                    self._err(f"{k} {part}: illegal shared InitFC (scale {scale}, value {val})")
+                t.init_limit(val << _SHIFT[scale], infinite=scale == 0 and val == 0)
                 self.tx_fc[(k, part)] = t
                 self.tx_shift[(k, part)] = _SHIFT[scale]
         return True

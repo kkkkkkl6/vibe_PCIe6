@@ -48,13 +48,29 @@ class _Ports:
         raise AttributeError(name)
 
 
+def _small_tlp(rng: random.Random, i: int) -> tuple[dict, bytes, bytes]:
+    """The smallest TLPs (3 DW): MRd32 of 1 DW with implied byte enables, Cpl with Successful status
+    and Lower Address[1:0] = 0. Back to back they fill a flit half with more than 8 TLPs, so the
+    8-TLPs-per-half rule (§4.2.3.4.1) must act."""
+    tag = rng.randrange(1 << 14)
+    if rng.random() < 0.5:
+        addr = rng.randrange(0, 1 << 32, 4)
+        h = dict(kind=K_MRD, len=1, addr=addr, first_be=0xF, last_be=0, tag=tag)
+        return h, b"", tlpmod.mem_read(addr, 1, OWN, tag).to_bytes()
+    rid, bc, la = rng.randrange(1 << 16), rng.randint(1, 4096), rng.randrange(0, 128, 4)
+    h = dict(kind=K_CPL, len=0, tag=tag, req_id=rid, byte_count=bc, lower_addr=la, cpl_status=0)
+    return h, b"", tlpmod.completion(OWN, rid, tag, bc, la).to_bytes()
+
+
 def _app_tlp(rng: random.Random, i: int) -> tuple[dict, bytes, bytes]:
     """(header fields for the app interface, payload, expected TLP bytes)."""
     k = rng.choice(["mrd", "mwr", "mwr", "cpld", "cpl"])
-    tag = i & 0x3FFF
+    tag = rng.choice([i & 0xFF, rng.randrange(1 << 14), 0x3FFF])        # 8-, 10- and 14-bit Tags
     if k in ("mrd", "mwr"):
         addr = rng.choice([rng.randrange(0, 1 << 32, 4), rng.randrange(1 << 32, 1 << 40, 4)])
         n = rng.choice([1, 2, 4, rng.randint(1, 128)])
+        if k == "mrd" and rng.random() < 0.1:
+            n = 1024                                    # 4 KB read: Length field 0 (writes stay <= MPS)
         fbe, lbe = 0xF, (0 if n == 1 else 0xF)
         if rng.random() < 0.3:
             fbe = rng.randint(1, 15)
@@ -110,11 +126,14 @@ def _check_packing(area: bytes, rem: int, errs: list) -> int:
 async def tl_tx_random(dut):
     d = _Ports(dut)
     seed = int(os.environ.get("TX_SEED", "5"))
+    dut._log.info("seed %d (rerun with SEED=n)", seed)
     rng = random.Random(seed)
     n_app = int(os.environ.get("N_TLPS", "800"))
     infinite_cpl = rng.random() < 0.5
     adv = {"P": (rng.choice([4, 8, 32]), rng.choice([32, 64, 128])), "NP": (rng.choice([4, 8]), 4),
            "CPL": (0, 0) if infinite_cpl else (8, 64)}
+    if os.environ.get("TX_SMALL") == "1":
+        adv.update(NP=(0, 0), CPL=(0, 0))    # infinite (Table 3-2 row 3): no credit stall leaves gaps
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     dut.rst_n.value = 0
     for s in ("app_valid", "app_sop", "app_eop", "app_hdr", "app_data", "ic_valid", "ic_hdr", "ic_data", "fc_init",
@@ -129,12 +148,42 @@ async def tl_tx_random(dut):
     iv = 0
     for c, k in enumerate(("P", "NP", "CPL")):
         h, dd = adv[k]
-        b = fields.pack("dllp_fc", fc_kind=0xC + c, shared=1, vc=0, hdr_scale=1, hdr_fc=h, data_scale=1, data_fc=dd)
+        # Table 3-2 row 3: infinite = scale 00b / value 0, otherwise scale 01b
+        b = fields.pack("dllp_fc", fc_kind=0xC + c, shared=1, vc=0, hdr_scale=1 if h else 0, hdr_fc=h,
+                        data_scale=1 if dd else 0, data_fc=dd)
         iv |= b << (32 * c)
     d.fc_init_val.value = iv
     d.fc_init.value = 1
 
-    app = [_app_tlp(rng, i) for i in range(n_app)]
+    if os.environ.get("TX_RESET") == "1":
+        # reset in the middle of traffic: TLPs queued, a flit half full, credits taken. Afterwards
+        # nothing old may come out (the checks below would see any stale TLP) and credits start again.
+        junk = [t for t in (_app_tlp(rng, 10_000 + i) for i in range(200)) if len(t[1]) <= 64][:40]  # one beat each
+        stop = rng.randint(50, 400)
+        for h, data, _ in junk:
+            d.app_hdr.value = hdr_pack(**h)
+            d.app_data.value = int.from_bytes(data[:64].ljust(64, b"\0"), "little")
+            d.app_sop.value = 1
+            d.app_eop.value = 1
+            d.app_valid.value = 1
+            d.tx_tlp_ready.value = int(rng.random() < 0.5)
+            await RisingEdge(dut.clk)
+            stop -= 1
+            if stop <= 0:
+                break
+        d.app_valid.value = 0
+        d.tx_tlp_ready.value = 0
+        dut.rst_n.value = 0
+        await ClockCycles(dut.clk, 3)
+        assert int(d.tx_tlp_valid.value) == 0 and int(d.pending.value) == 0, "state left after reset"
+        dut.rst_n.value = 1
+        for _ in range(20):
+            await RisingEdge(dut.clk)
+            assert int(d.tx_tlp_valid.value) == 0, "a flit came out after reset with nothing queued"
+
+    gen = _small_tlp if os.environ.get("TX_SMALL") == "1" else _app_tlp
+    take_p = 0.15 if os.environ.get("TX_SMALL") == "1" else 0.5   # slow taker: flits fill up
+    app = [gen(rng, i) for i in range(n_app)]
     ics = []
     for i in range(n_app // 4):
         st = rng.choice([0, 0, 1])
@@ -217,7 +266,7 @@ async def tl_tx_random(dut):
                     d.fc_upd.value = v
                     d.fc_upd_valid.value = 1
             await ReadOnly()
-            take = int(d.tx_tlp_valid.value) and rng.random() < 0.5
+            take = int(d.tx_tlp_valid.value) and rng.random() < take_p
             area = int(d.tx_tlp.value).to_bytes(236, "little") if take else None
             await RisingEdge(dut.clk)
             if take:
@@ -276,8 +325,12 @@ async def tl_tx_random(dut):
     dut._log.info("adv %s, %d TLPs checked", adv, len(got))
 
 
-@pytest.mark.parametrize("k", [1, 2, 3])
+@pytest.mark.parametrize("k", [1, 2, 3, 4, 5])
 def test_tl_tx(k):
+    """Three random runs, one with a reset in the middle of traffic first (k = 4), and one with only
+    3-DW TLPs back to back (k = 5, the 8-TLPs-per-half rule)."""
     seed = int(os.environ.get("SEED", "0")) * 10 + k
     run_cocotb(filelist="rtl/ctrl/tl/tl.f", toplevel="p6_tl_tx", test_module="dv.test.tl.test_tl_tx",
-               build_name="p6_tl_tx", extra_env={"TX_SEED": str(seed)})
+               build_name="p6_tl_tx", expect_tests=1, defines={"P6_CHECKS": 1}, build_args=["--assert"],
+               extra_env={"TX_SEED": str(seed), "TX_RESET": str(int(k == 4)),
+                                                 "TX_SMALL": str(int(k == 5))})

@@ -4,15 +4,16 @@
 // per clock; each DW carries SB sideband bits.
 module p6_tl_ring #(
     parameter int unsigned DEPTH = 256,  // DW, power of two, >= 32
-    parameter int unsigned SB    = 9
+    parameter int unsigned SB    = 9,
+    parameter int unsigned W     = 32   // data bits per entry (smaller only for the formal proof)
 ) (
     input  logic                         clk,
     input  logic                         rst_n,
     input  logic [4:0]                   wr_n_i,      // DW written this clock (0..16)
-    input  logic [15:0][31:0]            wr_dw_i,     // slot s is written at wr_ptr + s
+    input  logic [15:0][W-1:0]           wr_dw_i,     // slot s is written at wr_ptr + s
     input  logic [15:0][SB-1:0]          wr_sb_i,
     input  logic [$clog2(DEPTH)-1:0]     rd_off_i,    // window starts at head + rd_off_i
-    output logic [15:0][31:0]            rd_dw_o,     // window: DW k = head + rd_off_i + k
+    output logic [15:0][W-1:0]           rd_dw_o,     // window: DW k = head + rd_off_i + k
     output logic [15:0][SB-1:0]          rd_sb_o,
     input  logic                         pop_i,
     input  logic [$clog2(DEPTH):0]       pop_n_i,     // DW removed from the head
@@ -26,7 +27,7 @@ module p6_tl_ring #(
     $error("p6_tl_ring: DEPTH must be a power of two >= 32");
   end
 
-  logic [31:0]   mem_q[16][DEPTH/16];
+  logic [W-1:0]  mem_q[16][DEPTH/16];
   logic [SB-1:0] sb_q [16][DEPTH/16];
   logic [AW:0] wr_q, hd_q;
 
@@ -70,5 +71,56 @@ module p6_tl_ring #(
 
   logic unused;
   assign unused = ^RW;
+
+`ifdef P6_CHECKS  // defined by the formal jobs and by the TL / core simulations
+  // --- Formal properties (dv/formal/p6_tl_ring.sby): no overflow, no lost or changed data ---
+  logic f_past = 1'b0;
+  always_ff @(posedge clk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!rst_n);
+  // the user writes only into free space and pops only what is stored (p6_tl_rx sizes the rings
+  // from the advertised credits; its own assertions check this side)
+  always_comb begin
+    assume (wr_n_i <= 5'd16);
+    assume ((AW + 1)'(wr_n_i) <= (AW + 1)'(DEPTH) - level_o);
+    if (pop_i) assume (pop_n_i <= level_o);
+  end
+
+  // one DW, at an arbitrary position of the write stream, is followed from write to pop.
+  // f_idx: a register with no initial value that never changes = a free constant (read_slang
+  // does not keep the anyconst attribute)
+  logic [AW:0] f_idx;
+  always_ff @(posedge clk) f_idx <= f_idx;
+  logic          f_in;           // f_idx is stored
+  logic [W-1:0]  f_dw;
+  logic [SB-1:0] f_sb;
+  logic [AW:0]   f_woff;
+  assign f_woff = f_idx - wr_q;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) f_in <= 1'b0;
+    else begin
+      if (f_woff < (AW + 1)'(wr_n_i)) begin
+        f_in <= 1'b1;
+        f_dw <= wr_dw_i[f_woff[3:0]];
+        f_sb <= wr_sb_i[f_woff[3:0]];
+      end
+      if (pop_i && (AW + 1)'(f_idx - hd_q) < pop_n_i) f_in <= 1'b0;
+    end
+  end
+
+  always_comb begin
+    if (rst_n) begin
+      assert (level_o <= (AW + 1)'(DEPTH));
+      // tracked DW stored <=> it lies between head and write pointer
+      assert (f_in == ((AW + 1)'(f_idx - hd_q) < level_o));
+      if (f_in) begin
+        assert (mem_q[f_idx[3:0]][f_idx[AW-1:4]] == f_dw);
+        assert (sb_q[f_idx[3:0]][f_idx[AW-1:4]] == f_sb);
+        // the window shows it at its place
+        for (int k = 0; k < 16; k++)
+          if (base + AW'(k) == f_idx[AW-1:0]) assert (rd_dw_o[k] == f_dw && rd_sb_o[k] == f_sb);
+      end
+    end
+  end
+`endif
 
 endmodule

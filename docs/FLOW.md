@@ -51,7 +51,8 @@ All tests are in `dv/test/`, one folder per block or area. Every file named `tes
 | `flit_dll/` | Flit retry + DLL without the MAC, against the VIP `FlitLink` and `FlitChecker`: sequence-number wrap, errors, replay timeout, link drop | `p6_flit_link` + `p6_dll` | Block test |
 | `mac/` | The RTL MAC trains with the VIP over PIPE (x1–x16, both roles, skew, polarity, lane reversal, failure cases) | `p6_mac` | Integration test |
 | `link/` | The RTL link core (MAC + flit retry + DLL) with the VIP over PIPE: DL_Active, Feature and FC values, Payload Flits both ways with FEC-corrected bytes, CRC errors (Nak + replay) and replay timeout | `p6_link` | Integration test |
-| `tl/` | The Transaction Layer blocks against the Python model: TX (header bytes, packing rules, ordering, credits) and RX (dense random TLP streams, routing, checks, ordering, credit return) | `p6_tl_tx`, `p6_tl_rx` | Block test |
+| `tl/` | The Transaction Layer blocks against the Python model: credit gate (every clock vs `refmodel.fc`), TX (header bytes, packing rules, ordering, credits, reset mid-traffic) and RX (dense random TLP streams, routing, checks, ordering, credit return, reset mid-traffic). Built with `P6_CHECKS` + `--assert` so the RTL assertions run | `p6_tl_fc_tx`, `p6_tl_tx`, `p6_tl_rx` | Block test |
+| `cfg/` | The configuration space against golden values written from §7.5 (every DW of the 4 KB space, RW / RO / RW1C, BAR masks, Bus / Device Number capture) | `p6_cfg` | Block test |
 | `core/` | The Endpoint core with the VIP Root Complex over PIPE: enumeration, 1,000 random reads / writes with a scoreboard, error and back-pressure cases. `app_agent.py` plays the application (memory behind the BARs) | `p6_core` | Integration test |
 
 **What a test is made of**

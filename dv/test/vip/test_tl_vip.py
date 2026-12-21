@@ -16,7 +16,7 @@ from dv.vip.link.sim import LinkPair
 from dv.vip.tl.completer import Memory
 from dv.vip.tl.ep_model import EndpointModel, EpConfig
 from dv.vip.tl.rc import RcConfig, RootComplex
-from dv.vip.tl.tl import TlConfig, TransactionLayer
+from dv.vip.tl.tl import TlConfig, TransactionLayer, fc_class
 
 SEED = int(os.environ.get("SEED", "1"))
 
@@ -51,7 +51,37 @@ def _run(p, rc, ep, max_ticks: int = 4_000_000) -> None:
     assert not rc.busy, "sequence did not finish"
 
 
+def check_order(tl) -> None:
+    """§2.4.1 on what one VIP TL put on the wire: a Posted TLP never passes an older Posted one, and a
+    Non-Posted request or a completion never passes an older Posted TLP (A2a, B2a, C2a, D2a; no RO or
+    IDO is used). TLP bytes are unique here (tags, addresses), so each is found by value."""
+    order = {}
+    for i, b in enumerate(tl.queued_log):
+        order.setdefault(b, []).append(i)
+    seen = {}
+    pos = []
+    for b in tl.sent_log:
+        k = seen.get(b, 0)
+        seen[b] = k + 1
+        pos.append((order[b][k], fc_class(b)))
+    posted_q = sorted(q for q, c in pos if c == "P")
+    p_done = 0                                  # Posted TLPs already on the wire
+    sent_p = set()
+    for q, c in pos:
+        if c == "P":
+            older = sum(1 for x in posted_q if x < q)
+            assert all(x in sent_p for x in posted_q[:older]), f"Posted TLP {q} passed an older Posted TLP"
+            sent_p.add(q)
+        else:
+            older = [x for x in posted_q if x < q]
+            missing = [x for x in older if x not in sent_p]
+            assert not missing, f"{c} TLP {q} passed older Posted TLPs {missing[:3]}"
+        p_done += c == "P"
+
+
 def _check_clean(rc, ep) -> None:
+    check_order(rc.tl)
+    check_order(ep.tl)
     errs = rc.errors + ep.errors + rc.tl.errors + ep.tl.errors + rc.tl.fl.errors + ep.tl.fl.errors
     assert not errs, errs[:10]
 
@@ -112,3 +142,54 @@ def test_unsupported_requests():
     _run(p, rc, ep)
     _check_clean(rc, ep)
     assert ep.stats["ur"] == 3 and rc.stats["ur"] == 3
+
+
+def _tl_with_credits(p_fc, np_fc, cpl_fc):
+    """A VIP TL in DL_Active whose partner advertised these shared credits (header, data), scale 01b."""
+    from dv.vip.link.flitlink import DL_ACTIVE, Fc
+    fl = FlitLink(FlitLinkConfig(), name="unit")
+    fl.dl = DL_ACTIVE
+    for k, (h, d) in (("P", p_fc), ("NP", np_fc), ("CPL", cpl_fc)):
+        fl.remote_fc[(k, True)] = Fc(1, h, 1, d)
+        fl.remote_fc[(k, False)] = Fc(1, 0, 1, 0)
+    return TransactionLayer(fl, TlConfig(), "unit")
+
+
+def _drain(tl) -> list[bytes]:
+    from refmodel import flit as flitmodel
+    ext = flitmodel.TlpExtractor()
+    out = []
+    while (a := tl._pull_area()) is not None:
+        out += ext.feed(a)
+    return out
+
+
+def test_tl_ordering_directed():
+    """§2.4.1 in the VIP TL with credits chosen so the rules matter: a read and a completion queued
+    behind a Posted write that has no credits must wait (B2a, D2a); a Posted write queued behind a
+    read that has no credits must go (A3 / A5b: Posted must be able to pass)."""
+    from refmodel import tlp as tlpmod
+    tl = _tl_with_credits((4, 4), (32, 4), (32, 64))
+    w1 = tlpmod.mem_write(0x1000, bytes(64)).to_bytes()       # 4 data credits: all P data
+    w2 = tlpmod.mem_write(0x2000, bytes(64)).to_bytes()       # no P credits left: blocked
+    rd = tlpmod.mem_read(0x3000, 1, tag=5).to_bytes()
+    cp = tlpmod.completion(0, 0, 7, 4, data=bytes(4)).to_bytes()
+    for t in (w1, w2, rd, cp):
+        tl.send(t)
+    assert _drain(tl) == [w1], "a read or completion passed a Posted write blocked by credits"
+    tl.tx_fc[("P", "H")].update_limit(8)                      # the receiver frees P credits
+    tl.tx_fc[("P", "D")].update_limit(8)
+    assert _drain(tl) == [w2, cp, rd]
+    # Posted passes a Non-Posted request that has no credits
+    tl = _tl_with_credits((32, 64), (4, 4), (32, 64))
+    r1 = tlpmod.mem_read(0x10, 1, tag=1).to_bytes()
+    r2 = [tlpmod.mem_read(0x20 * i, 1, tag=10 + i).to_bytes() for i in range(4)]   # NP header credits run out
+    w = tlpmod.mem_write(0x4000, bytes(8)).to_bytes()
+    tl.send(r1)
+    for t in r2:
+        tl.send(t)
+    tl.send(w)
+    got = _drain(tl)
+    assert w in got and got.index(w) < len(got), got
+    assert [t for t in got if t != w] == ([r1] + r2)[:len(got) - 1], "Non-Posted order changed"
+    assert len(got) - 1 < 5, "more reads sent than the NP credits allow"

@@ -77,8 +77,10 @@ class FlitLinkConfig:
 
     def init_fc(self, kind: str, shared: bool) -> Fc:
         if shared:
+            # Table 3-2 row 3: a shared type is infinite as scale 00b / value 0, else scale 01b / value
             hdr, data = self.shared_fc[kind]
-            return Fc(FcScale.X1, hdr, FcScale.X1, data)
+            return Fc(FcScale.X1 if hdr else FcScale.NOT_SUPPORTED, hdr,
+                      FcScale.X1 if data else FcScale.NOT_SUPPORTED, data)
         return Fc(FcScale.X1, 0, FcScale.X1, 0)  # Zero dedicated credits
 
 

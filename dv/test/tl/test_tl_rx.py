@@ -24,6 +24,7 @@ from cocotb.triggers import ClockCycles, ReadOnly, RisingEdge
 
 from dv.common.runner import run_cocotb
 from dv.test.core.app_agent import (BEAT_DW, K_CPL, K_CPLD, K_MRD, K_MWR, hdr_unpack)
+from refmodel import fields
 from refmodel import flit as flitmodel
 from refmodel import tlp as tlpmod
 from refmodel.fc import SharedTx
@@ -37,16 +38,18 @@ OWN = 0x0100
 
 def _gen(rng: random.Random, i: int) -> tuple[bytes, dict]:
     """One random TLP and what must happen to it."""
-    tag = i & 0x3FF
+    tag = rng.choice([i & 0xFF, rng.randrange(1 << 14), 0x3FFF])        # 8-, 10- and 14-bit Tags
     rid = rng.choice([0x0000, 0x0008])
     k = rng.choices(["mwr", "mrd", "cfgrd", "cfgwr", "cfg_fn1", "cpld", "cpl", "mwr_out", "mrd_out",
-                     "mwr_big", "msg", "mrd_bad_be"],
-                    [20, 20, 5, 5, 2, 8, 3, 3, 3, 2, 2, 2])[0]
+                     "mwr_big", "msg", "mrd_bad_be", "cfg_no_ohc"],
+                    [20, 20, 5, 5, 2, 8, 3, 3, 3, 2, 2, 2, 2])[0]
     pre = rng.random() < 0.05          # a local Flit Mode prefix in front (dropped by the DUT)
     e = dict(kind=k, prefix=pre)
     if k in ("mwr", "mrd", "mrd_bad_be"):
         bar, base, bits = rng.choice([(0, BAR0, BAR0_BITS), (2, BAR2, BAR2_BITS)])
         n = rng.choice([1, 2, 3, 4, rng.randint(1, MPS // 4)])
+        if k == "mrd" and rng.random() < 0.05:
+            n = 1024                                       # 4 KB read: Length field 0
         off = rng.randrange(0, (1 << bits) - 4 * n + 1, 4)
         if (off & 0xFFF) + 4 * n > 0x1000:
             off &= ~0xFFF
@@ -64,11 +67,11 @@ def _gen(rng: random.Random, i: int) -> tuple[bytes, dict]:
         if k == "mwr":
             data = rng.randbytes(4 * n)
             t = tlpmod.mem_write(addr, data, requester_id=rid, first_be=fbe, last_be=lbe)
-            e.update(route="app", cls="P", h=dict(kind=K_MWR, addr=addr, len=n, first_be=fbe, last_be=lbe,
+            e.update(route="app", cls="P", h=dict(kind=K_MWR, addr=addr, len=n & 0x3FF, first_be=fbe, last_be=lbe,
                                                     req_id=rid, bar=bar), data=data)
         else:
             t = tlpmod.mem_read(addr, n, requester_id=rid, tag=tag, first_be=fbe, last_be=lbe)
-            e.update(route="app", cls="NP", h=dict(kind=K_MRD, addr=addr, len=n, first_be=fbe, last_be=lbe,
+            e.update(route="app", cls="NP", h=dict(kind=K_MRD, addr=addr, len=n & 0x3FF, first_be=fbe, last_be=lbe,
                                                      req_id=rid, tag=tag, bar=bar), data=b"")
         return _with_pre(t, pre), e
     if k in ("cfgrd", "cfgwr", "cfg_fn1"):
@@ -97,6 +100,12 @@ def _gen(rng: random.Random, i: int) -> tuple[bytes, dict]:
                                                   cpl_id=0, byte_count=bc & 0xFFF or 4096, lower_addr=la,
                                                   cpl_status=st), data=data)
         return _with_pre(t, pre), e
+    if k == "cfg_no_ohc":
+        # a Cfg request must carry OHC-A3; without it the request is an Unsupported Request (§2.2.1.2)
+        hdr = fields.to_bytes("tlp_cfg", fields.pack("tlp_cfg", tlp_type=0x04, length=1, ohc=0, requester_id=rid,
+                                                        tag=tag, dest_bdf=0x0100, reg_num=rng.randrange(1024)))
+        e.update(route="ic", cls="NP", ic=dict(kind=K_CPL, status=1, tag=tag, req_id=rid), ur=1)
+        return _with_pre(tlpmod.Tlp(hdr), pre), e
     if k == "mwr_out":
         t = tlpmod.mem_write(BAR2 + (1 << BAR2_BITS), rng.randbytes(8))
         e.update(route="drop", ur=1)
@@ -139,13 +148,7 @@ class _Ports:
         raise AttributeError(name)
 
 
-@cocotb.test()
-async def tl_rx_random(dut):
-    d = _Ports(dut)
-    seed = int(os.environ.get("SEED", "3"))
-    rng = random.Random(seed)
-    n_tlps = int(os.environ.get("N_TLPS", "1500"))
-    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+async def _reset(dut, d) -> None:
     dut.rst_n.value = 0
     d.rx_tlp_valid.value = 0
     d.rx_tlp.value = 0
@@ -161,6 +164,11 @@ async def tl_rx_random(dut):
     d.ic_ready.value = 0
     await ClockCycles(dut.clk, 3)
     dut.rst_n.value = 1
+
+
+async def run_stream(dut, rng: random.Random, n_tlps: int, tasks: list) -> None:
+    """Send n_tlps random TLPs and check everything that comes out (see the module docstring)."""
+    d = _Ports(dut)
 
     tlps = [_gen(rng, i) for i in range(n_tlps)]
     # sender credits (what the DUT advertised), limits from the DUT's CREDITS_ALLOCATED outputs
@@ -183,6 +191,15 @@ async def tl_rx_random(dut):
     async def feeder():
         packer = flitmodel.FlitPacker()
         areas = deque()
+        prefix_tids: set[int] = set()
+
+        def take_ready():
+            # finished flits; ev_prefix pulses once per 16-DW chunk (0-15, 16-31, 32-47, 48-58) holding a prefix
+            for a, slots in packer.flits_ready():
+                chunks = {min(k // 16, 3) for k, sl in enumerate(slots)
+                          if sl.kind == "tlp" and sl.ref in prefix_tids and sl.dw == 0}
+                exp_ev["prefix"] += len(chunks)
+                areas.append(a)
         p_app_sent = 0
         i = 0
         while i < len(tlps) or areas or packer._cur:
@@ -203,15 +220,15 @@ async def tl_rx_random(dut):
                 tx[(k, "D")].consume(dd)
                 if rng.random() < 0.2:
                     packer.idle()
-                packer.push(b)
+                tid = packer.push(b)
+                if e["prefix"]:
+                    prefix_tids.add(tid)
                 e["p_before"] = p_app_sent
                 if e["route"] == "app" and e["cls"] == "P":
                     p_app_sent += 1
                 for key in ("mal", "ur", "msg"):
                     if e.get(key):
                         exp_ev[{"mal": "malformed"}.get(key, key)] += 1
-                if e["prefix"]:
-                    exp_ev["prefix"] += 1
                 if e["route"] == "app":
                     order[e["cls"]].append(i)
                 if e["route"] == "cfg":
@@ -219,10 +236,10 @@ async def tl_rx_random(dut):
                 if e["route"] in ("cfg", "ic"):
                     exp_ic.append((i, e))
                 i += 1
-                areas.extend(a for a, _ in packer.flits_ready())
+                take_ready()
             if not areas and packer._cur and (i >= len(tlps) or rng.random() < 0.3):
                 packer.flush()
-                areas.extend(a for a, _ in packer.flits_ready())
+                take_ready()
             if areas:
                 d.rx_tlp.value = int.from_bytes(areas.popleft(), "little")
                 d.rx_tlp_valid.value = 1
@@ -267,7 +284,7 @@ async def tl_rx_random(dut):
                 max(0, cfg_wait - 1)
             await RisingEdge(dut.clk)
 
-    cocotb.start_soon(sinks())
+    tasks.append(cocotb.start_soon(sinks()))
     await feeder()
     for _ in range(200):
         await ClockCycles(dut.clk, 100)
@@ -308,8 +325,7 @@ async def tl_rx_random(dut):
     assert ev["overflow"] == 0
     for k in ("malformed", "ur", "msg"):
         assert ev[k] == exp_ev[k], (k, ev, exp_ev)
-    # ev_prefix pulses once per 16-DW chunk, however many prefixes the chunk holds
-    assert 0 < ev["prefix"] <= exp_ev["prefix"], (ev, exp_ev)
+    assert ev["prefix"] == exp_ev["prefix"] and ev["prefix"] > 0, (ev, exp_ev)
     # ---- all credits back: the sender can use the full advertisement again
     ah, ad = int(d.alloc_h.value), int(d.alloc_d.value)
     for c, k in enumerate(("P", "NP", "CPL")):
@@ -317,10 +333,58 @@ async def tl_rx_random(dut):
         tx[(k, "D")].update_limit((ad >> (12 * c)) & 0xFFF)
         assert tx[(k, "H")].can_send(ADV[k][0]) and tx[(k, "D")].can_send(ADV[k][1]), k
     dut._log.info("app %s cfg %d ic %d events %s", {k: len(v) for k, v in got.items()}, len(got_cfg), len(got_ic), ev)
+    for t in tasks:
+        t.cancel()
+    tasks.clear()
+
+
+def _seed(dut) -> random.Random:
+    seed = int(os.environ.get("RX_SEED", "3"))
+    dut._log.info("seed %d (rerun with SEED=n)", seed)
+    return random.Random(seed)
+
+
+@cocotb.test()
+async def tl_rx_random(dut):
+    rng = _seed(dut)
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    await _reset(dut, _Ports(dut))
+    await run_stream(dut, rng, int(os.environ.get("N_TLPS", "1500")), [])
+
+
+@cocotb.test()
+async def tl_rx_reset_mid_traffic(dut):
+    """Reset while flits are arriving and TLPs wait in the rings: afterwards nothing old comes out,
+    all credits are back at the advertised values, and a new stream is handled correctly."""
+    rng = _seed(dut)
+    d = _Ports(dut)
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    await _reset(dut, d)
+    tasks: list = []
+    run = cocotb.start_soon(run_stream(dut, rng, 3000, tasks))
+    await ClockCycles(dut.clk, rng.randint(2000, 6000))
+    run.cancel()
+    for t in tasks:
+        t.cancel()
+    d.rx_tlp_valid.value = 0
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 3)
+    for name in ("app_valid", "cfg_valid", "ic_valid"):
+        assert int(getattr(d, name).value) == 0, f"{name} during reset"
+    ah, ad = int(d.alloc_h.value), int(d.alloc_d.value)
+    for c, k in enumerate(("P", "NP", "CPL")):
+        assert (ah >> (8 * c)) & 0xFF == ADV[k][0] and (ad >> (12 * c)) & 0xFFF == ADV[k][1], f"{k} credits after reset"
+    dut.rst_n.value = 1
+    for _ in range(50):
+        await RisingEdge(dut.clk)
+        for name in ("app_valid", "cfg_valid", "ic_valid"):
+            assert int(getattr(d, name).value) == 0, f"stale {name} after reset"
+    await run_stream(dut, rng, 400, [])
 
 
 def test_tl_rx():
     params = {"P_HDR": ADV["P"][0], "P_DATA": ADV["P"][1], "NP_HDR": ADV["NP"][0], "NP_DATA": ADV["NP"][1],
               "CPL_HDR": ADV["CPL"][0], "CPL_DATA": ADV["CPL"][1], "BAR0_BITS": BAR0_BITS, "BAR2_BITS": BAR2_BITS}
     run_cocotb(filelist="rtl/ctrl/tl/tl.f", toplevel="p6_tl_rx", test_module="dv.test.tl.test_tl_rx",
-               parameters=params, build_name="p6_tl_rx")
+               parameters=params, build_name="p6_tl_rx", expect_tests=2, defines={"P6_CHECKS": 1},
+               build_args=["--assert"], extra_env={"RX_SEED": os.environ.get("SEED", "3")})

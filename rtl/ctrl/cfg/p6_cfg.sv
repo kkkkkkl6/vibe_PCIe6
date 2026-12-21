@@ -60,7 +60,12 @@ module p6_cfg #(
   // one access per request: issue in the first cycle, then wait for the acknowledge
   logic issue;
   assign issue = req_valid_i && !busy_q;
-  always_comb for (int i = 0; i < 4; i++) biten[8*i+:8] = {8{req_be_i[i]}};
+  always_comb begin
+    for (int i = 0; i < 4; i++) biten[8*i+:8] = {8{req_be_i[i]}};
+    // PMCSR (44h): a write of an unsupported power state (D1 = 01b, D2 = 10b) is discarded and the
+    // state does not change (§7.5.2.2)
+    if (req_reg_i == 10'h011 && (req_wdata_i[1:0] == 2'b01 || req_wdata_i[1:0] == 2'b10)) biten[1:0] = 2'b00;
+  end
 
   p6_cfg_regs u_regs (
       .clk                 (clk),
