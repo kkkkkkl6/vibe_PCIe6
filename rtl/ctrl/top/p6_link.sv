@@ -54,9 +54,13 @@ module p6_link
     output dllp_fc_t                 rx_upd,
     output logic                     rx_ofc_valid,
     output logic [31:0]              rx_ofc,
+    // directed by higher layers
+    input  logic                     retrain_req,    // go to Recovery (Retrain Link or similar)
+    input  logic                     hot_reset_req,  // Downstream Port: Hot Reset
     // status
     output ltssm_t                   ltssm_state,
     output logic                     link_up,
+    output logic                     hot_reset,      // LTSSM in Hot Reset
     output logic [4:0]               link_width,
     output logic                     flit_mode,
     output logic [NUM_LANES-1:0]     lanes_configured,
@@ -74,11 +78,12 @@ module p6_link
     output logic                     ev_rx_invalid,
     output logic                     ev_protocol_err,
     output logic                     ev_rollover,
+    output logic                     ev_seq_tmo,     // 256 flits in the Sequence Number Handshake
     output logic                     ev_flit_cut
 );
 
   logic [8*256-1:0] tx_flit, rx_flit;
-  logic tx_take, rx_flit_valid;
+  logic tx_take, rx_flit_valid, idle_hs, retrain;
 
   /* verilator lint_off PINCONNECTEMPTY */
   p6_mac #(
@@ -112,6 +117,10 @@ module p6_link
       .tx_flit_take    (tx_take),
       .rx_flit         (rx_flit),
       .rx_flit_valid   (rx_flit_valid),
+      .retrain         (retrain),
+      .hot_reset_req   (hot_reset_req),
+      .idle_hs         (idle_hs),
+      .hot_reset       (hot_reset),
       .ltssm_state     (ltssm_state),
       .link_up         (link_up),
       .link_width      (link_width),
@@ -136,6 +145,13 @@ module p6_link
       .rst_n_o(srst_n)
   );
 
+  // Recovery is directed by the flit layer (REPLAY_NUM rollover, Sequence Number Handshake timeout)
+  // and by the higher layer. Registered: the flit layer reacts to idle_hs in the same clock.
+  always_ff @(posedge pclk or negedge srst_n) begin
+    if (!srst_n) retrain <= 1'b0;
+    else retrain <= retrain_req || ev_rollover || ev_seq_tmo;
+  end
+
   logic [8*14-1:0] idle_tail;
   p6_idle_flit u_idle (.tail_o(idle_tail));
 
@@ -150,6 +166,7 @@ module p6_link
       .rst_n            (srst_n),
       .link_up_i        (link_up),
       .in_l0_i          (ltssm_state == ST_L0),
+      .idle_hs_i        (idle_hs),
       .idle_tail_i      (idle_tail),
       .tx_take_i        (tx_take),
       .tx_flit_o        (tx_flit),
@@ -173,7 +190,8 @@ module p6_link
       .ev_nak_tx_o      (ev_nak_tx),
       .ev_rx_invalid_o  (ev_rx_invalid),
       .ev_protocol_err_o(ev_protocol_err),
-      .rollover_o       (ev_rollover)
+      .rollover_o       (ev_rollover),
+      .seq_tmo_o        (ev_seq_tmo)
   );
 
   dllp_fc_t [5:0] rfc;

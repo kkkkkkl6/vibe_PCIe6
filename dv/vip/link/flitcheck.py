@@ -6,7 +6,8 @@ Rules checked (section of the PCIe 6.0 spec):
   FC-CRC   the flit passes FEC + CRC (valid flit)                                  §4.2.3.4.2.1, §4.2.3.4.3-4
   FC-RSV   Flit Usage 00b/01b, DLLP Payload Type 0 (this port sends no Optimized_Update_FC), no
            Selective Nak (not supported yet)                                       Table 4-17
-  FC-IDLE  before L0 only IDLE Flits (all zero, seq 0); in L0 no IDLE Flit          §4.2.3.4.2.1.1, Table 4-16
+  FC-IDLE  outside L0 (Configuration.Idle, Recovery.Idle) only IDLE Flits (all zero); in L0 no
+           IDLE Flit                                                               §4.2.3.4.2.1.1, Table 4-16
   FC-SEQ   Sequence Number Handshake: 3 Explicit flits then 1 Ack/Nak, repeated     §4.2.3.4.2.1.2
   FC-EXPL  at most 6 Explicit flits in a row                                        §4.2.3.4.2.1.3
   FC-PRIOR "Prior Flit was Payload" matches the previous flit                       Table 4-17
@@ -71,6 +72,11 @@ class FlitChecker:
             if not idle:
                 self._err("FC-IDLE", "non-IDLE Flit before L0")
             self.counts["idle"] += 1
+            # an IDLE Flit (Configuration.Idle, Recovery.Idle) is not a Payload Flit and not an Explicit
+            # flit; the Sequence Number Handshake starts over after it (§4.2.3.4.2.1.1-2)
+            self.prior_payload = False
+            self.consec_expl = 0
+            self.seq_phase_pos = 0
             return
         if idle:
             self._err("FC-IDLE", "IDLE Flit in L0")

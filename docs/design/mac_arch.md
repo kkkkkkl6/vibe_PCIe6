@@ -1,6 +1,6 @@
-# Logical PHY (MAC) architecture, 2.5 GT/s (M5)
+# Logical PHY (MAC) architecture, 2.5 GT/s (M5, M8)
 
-The MAC trains the Link to L0 over a PIPE 7.1 SerDes-architecture interface ([phy_arch.md](phy_arch.md)). In Configuration.Idle and L0 it sends the flits the flit layer gives it and passes received flits up (see [link_arch.md](link_arch.md)); in Non-Flit Mode it sends Idle data. Rates above 2.5 GT/s come in M8.
+The MAC trains the Link to L0 over a PIPE 7.1 SerDes-architecture interface ([phy_arch.md](phy_arch.md)). In Configuration.Idle, Recovery.Idle and L0 it sends the flits the flit layer gives it and passes received flits up (see [link_arch.md](link_arch.md)); in Non-Flit Mode it sends Idle data. Recovery and Hot Reset were added in M8; rates above 2.5 GT/s come later in M8.
 
 ## 1. Structure
 
@@ -68,9 +68,25 @@ A stamp of whole words (the first design) could not tell these apart. A lane tha
 | Configuration.Lanenum.Accept | 4.2.7.3.3 | TS1 | DSP: numbers match, or are reversed (lane reversal) → Complete; a smaller group matches → narrower Link. USP: matching TS2 → Complete |
 | Configuration.Complete | 4.2.7.3.5 | TS2 with the agreed numbers; unused lanes idle | 8 TS2 with matching numbers on all lanes, 16 TS2 sent, deskew done |
 | Configuration.Idle | 4.2.7.3.6 | IDLE Flits or Idle data | 2 IDLE Flits received and 4 sent after the first (Flit Mode); 8 Idle symbols received and 16 sent (Non-Flit) |
-| L0 | 4.2.7.5 | IDLE Flits / Idle data with SKPs | — |
+| L0 | 4.2.7.5 | IDLE Flits / Idle data with SKPs | TS1 / TS2 on a configured lane, directed (`retrain`: REPLAY_NUM rollover, Sequence Number Handshake timeout, Retrain Link; `hot_reset_req` on a Downstream Port), or Electrical Idle detected on all configured lanes for 128 µs (permitted by 4.2.7.5) → Recovery.RcvrLock |
+| Recovery.RcvrLock | 4.2.7.4.1 | TS1 with the configured Link and Lane numbers | 8 consecutive TS1/TS2 with our numbers and speed_change = 0 on all configured lanes → RcvrCfg. 24 ms: Configuration (a TS with our numbers arrived) or Detect |
+| Recovery.RcvrCfg | 4.2.7.4.4 | TS2, same numbers; Hot Reset bit set by a Downstream Port directed to Hot Reset (Flit Mode) | 8 consecutive TS2 with our numbers, same rate ID, speed_change = 0 on all configured lanes, 16 TS2 sent after one received, deskew done → Recovery.Idle. 48 ms → Detect |
+| Recovery.Idle | 4.2.7.4.5 | IDLE Flits / Idle data | Hot Reset if directed (Downstream Port), if the 8 TS2 of RcvrCfg had the Hot Reset bit (Upstream Port, Flit Mode), or on 2 TS1 with it (Upstream Port, Non-Flit Mode). 2 TS1 with Lane PAD → Configuration. Same L0 rule as Configuration.Idle. 2 ms → RcvrLock once, then Detect |
+| Hot Reset | 4.2.7.11 | TS1 with the Hot Reset bit and the configured numbers; LinkUp = 0 | Directed (Downstream Port): 2 TS1 with the Hot Reset bit → Detect (unless still directed). Not directed: such TS1 restart the 2 ms timer; 2 ms without them → Detect |
 
-All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or when all lanes receive two TS1 with PAD Link and Lane numbers.
+All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or when all lanes receive two TS1 with PAD Link and Lane numbers. Configuration.Idle goes to Recovery.RcvrLock after 2 ms, once (idle_to_rlock_transitioned is set to FFh at 2.5 GT/s), then to Detect.
+
+**Recovery details**
+
+| Item | Rule | Spec |
+|---|---|---|
+| LinkUp | Stays 1 through Recovery and through Configuration entered from Recovery; 0 in Hot Reset | 4.2.7.3.6, 4.2.7.11 |
+| Configuration from Recovery | The configured lanes become the active lanes; Flit_Mode_Enabled is not set again (only while LinkUp = 0) | 4.2.7.3.1, 4.2.7.3.2 |
+| Deskew | Cleared on entry to Recovery.RcvrLock; must be done before leaving Recovery.RcvrCfg (8b/10b) | 4.2.7.4.4 |
+| "Identical" TS | Same type, Link and Lane numbers, rate ID and Hot Reset bit (the bits the state rules compare) | 4.2.7.4, 4.2.7.11 |
+| IDLE Flit Handshake | `idle_hs` pulses when Configuration.Idle or Recovery.Idle is entered; the flit layer restarts its handshake phases | 4.2.3.4.2.1.1 |
+| Polling.Configuration exit | 8 consecutive TS2 "are received": once seen in the state it counts, even if the partner already sends the TS1 of Configuration. The M5 version required the last 8 to be TS2 at the moment the 16th TS2 was sent, which failed when the partner was ahead (found by the Hot Reset test) | 4.2.7.2.3 |
+| Speed change | directed_speed_change stays 0; Recovery.Speed and Recovery.Equalization come with 64 GT/s | 4.2.7.4.2, 4.2.7.4.3 |
 
 **Counting received TS.** For each lane, `cnt` counts consecutive identical TS (same type, Link, Lane and rate ID) that meet the current state's condition for that lane. It restarts at every state change. "Two consecutive" is `cnt ≥ 2`, "eight" is `cnt ≥ 8`.
 
@@ -86,8 +102,9 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 
 | Feature | Spec | Milestone |
 |---|---|---|
-| Recovery, speed change, equalization, 64 GT/s (1b/1b, PAM4, Gray coding, precoding) | 4.2.7.4, 4.2.3.1 | M8 |
-| Hot Reset, Disabled, Loopback, Polling.Compliance | 4.2.7.2.2, 4.2.7.9–4.2.7.11 | M8 (Hot Reset), later for the others |
+| Recovery.Speed, Recovery.Equalization, 64 GT/s (1b/1b, PAM4, Gray coding, precoding) | 4.2.7.4.2–4.2.7.4.3, 4.2.3.1 | M8 (next stages) |
+| Disabled, Loopback, Polling.Compliance; Recovery.RcvrCfg → Configuration (partner-initiated width change in Flit Mode); directed Configuration / Disabled / Loopback from Recovery.Idle | 4.2.7.2.2, 4.2.7.4.4, 4.2.7.9–4.2.7.10 | Later. A partner that starts a width change makes this side time out in Recovery.RcvrCfg (48 ms) and train again from Detect |
+| EIOS reception (L0 → Recovery without L0s) | 4.2.7.5 | M10 (with L0s / L1) |
 | L0s, L1, L2, L0p | 4.2.7.6–4.2.7.8, 4.2.6.7 | M10 |
 | Clock offset (SRNS/SRIS ppm): SKP add/remove in the elastic buffer | 4.2.8 | When the channel model gets ppm |
 | Crosslinks, upconfigure, Modified TS1/TS2 | 4.2.5.1, 4.2.7.3 | Not in v1.0 |
@@ -101,7 +118,7 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 | `LINK_NUM` | Link number a Downstream Port sends | 0 |
 | `LANE_REVERSAL` | Optional lane reversal supported | 1 |
 | `FLIT_MODE` | Advertise Flit Mode | 1 |
-| `FAST_SIM` | Short timeouts for simulation (12 ms → 2 µs, 2 ms → 40 µs, ...) | 0 |
+| `FAST_SIM` | Short timeouts for simulation (12 ms → 2 µs, 2 ms → 40 µs, 24 ms → 200 µs, 48 ms → 400 µs, 128 µs → 16 µs, ...) | 0 |
 
 ## 5. Status outputs
 
@@ -112,12 +129,15 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 | `lanes_configured`, `lane_logical` | Which physical lanes are in the Link and their logical numbers |
 | `rx_locked`, `rx_inverted`, `deskew_ok` | Per-lane symbol lock and polarity, lane deskew done |
 | `to_detect`, `rx_code_err`, `rx_flit_cut`, `rx_misalign` | Pulses for counters and tests |
+| `hot_reset`, `idle_hs` | LTSSM in Hot Reset; pulse when Configuration.Idle or Recovery.Idle is entered (to the flit layer) |
+
+Inputs `retrain` (go to Recovery from L0) and `hot_reset_req` (Downstream Port: start and hold a Hot Reset) are the "directed" requests of §4.2.7.5 and §4.2.7.11.
 
 ## 6. Verification
 
 | Test | File | Shows |
 |---|---|---|
-| `test_mac_train` | `dv/test/mac/test_mac_train.py` | The RTL MAC trains with the VIP over PIPE: x1, x4, x16 as Endpoint; x4, x16 as Root Port; skew + polarity + lane reversal; x8 DUT with a x4 partner; Non-Flit Mode; reversal done by the DUT; a reversed board where neither side can reverse (no L0, back to Detect). Each passing case checks L0 on both ends, width and mode, Lane numbers across each wire, polarity per lane, error-free IDLE Flits both ways, no PIPE rule broken (VIP PIPE monitor), and every LTSSM state visited |
+| `test_mac_train` | `dv/test/mac/test_mac_train.py` | The RTL MAC trains with the VIP over PIPE: x1, x4, x16 as Endpoint; x4, x16 as Root Port; skew + polarity + lane reversal; x8 DUT with a x4 partner; Non-Flit Mode; reversal done by the DUT; a reversed board where neither side can reverse (no L0, back to Detect). Each passing case checks L0 on both ends, width and mode, Lane numbers across each wire, polarity per lane, error-free IDLE Flits both ways, no PIPE rule broken (VIP PIPE monitor), and every LTSSM state visited. M8 cases: Recovery started by the VIP (TS1 in L0) or by the DUT (`retrain`), as Endpoint and Root Port, Flit and Non-Flit Mode; Hot Reset directed by the VIP (DUT Endpoint, Flit and Non-Flit Mode) and by the DUT (Root Port). Both ends must take the Recovery / Hot Reset path and come back to L0 with the same checks |
 | `test_symalign` | `dv/test/symalign/test_symalign.py` | `p6_rx_symalign` vs. a Python model: random TS, data and SKP Ordered Sets with 1–5 SKPs |
 | `test_rx_align`, `test_ts_parse` | `dv/test/mac_blocks/test_rx_front.py` | `p6_rx_align` vs. a bit-level model: random comma offsets, polarity, lock loss on Electrical Idle and `unlock_i`. `p6_rx_ts_parse` vs. a model that decides from word contents: TS0 detection, TS1/TS2 fields, PAD Link / Lane, inverted TS identifiers (D21.5 / D26.5) |
 | `test_rx_lane_stamps` | `dv/test/mac_blocks/test_rx_front.py` | Two `p6_rx_lane`s (`tb_rx_lane2.sv`) get the same TS1 stream at different random bit positions; for every TS the difference of their stamps equals the real difference in arrival symbol time |
@@ -126,6 +146,7 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 | `test_tx` | `dv/test/mac_blocks/test_mac_ctrl.py` | `p6_tx`: every output bit decoded per lane by the VIP receiver (comma lock, 8b/10b with disparity, Ordered Sets, descrambling). TS1/TS2 fields per lane, SKP every 1180–1538 symbol times, Electrical Idle on unused lanes, flits rebuilt from the lanes equal the flits taken (x4, x2, x1, random lane order), Idle data 00h |
 | `test_pipe_ctrl` | `dv/test/mac_blocks/test_mac_ctrl.py` | `p6_pipe_ctrl` with a PHY responder with random delays: Reset# held 16 PCLKs, PowerDown changes only after PhyStatus, receiver detection only in P1, detected-lane mask equals RxStatus 011b per lane |
 | `test_ltssm` | `dv/test/mac_blocks/test_mac_ctrl.py` | `p6_ltssm` with a scripted partner: full path to L0 with the transmitter settings of every state (TS type, PAD / Link / Lane numbers); every timeout (Polling.Active, Polling.Configuration, Linkwidth.Start, each Configuration substate) goes to Detect after exactly its FAST_SIM length; partial receiver detection (same lanes twice → Polling on those lanes, different lanes → Detect); all-PAD TS1 in Linkwidth.Accept → Detect |
+| `test_ltssm_recovery` | `dv/test/mac_blocks/test_mac_ctrl.py` | `p6_ltssm`, M8: Recovery from L0 on a received TS1, when directed and on inferred Electrical Idle (after exactly 128 µs FAST_SIM length); transmitter settings and Training Control in each Recovery state and Hot Reset; one `idle_hs` pulse per Idle substate; Recovery.RcvrLock 24 ms timeout → Detect (silent partner) or Configuration (a TS with our numbers on one lane), then back to L0 with LinkUp held; Recovery.RcvrCfg 48 ms timeout; Configuration.Idle and Recovery.Idle 2 ms timeouts (first to RcvrLock, then Detect); Recovery.Idle → Configuration on Lane PAD; Hot Reset from the TS2 Hot Reset bit (Flit Mode, no IDLE Flit sent first) and from two TS1 with it (Non-Flit), held while the partner sends them, left 2 ms after the last |
 
 **Formal proofs** (`make formal`, k-induction, all inputs):
 
@@ -134,6 +155,6 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 | `p6_rx_symalign` | `p6_rx_symalign` | Buffer never over- or under-runs; words go out only with 8 symbols; no symbol lost or reordered between a COM and the next Ordered Set (tracked symbol reaches the output port at its place) |
 | `p6_rx_deskew` | `p6_rx_deskew` (x2) | FIFO occupancy ≤ depth; pops only from non-empty configured lanes; aligned reads take one word from every configured lane; data integrity of a tracked word |
 | `p6_mac_ctrl` | `p6_pipe_ctrl`, `p6_tx`, `p6_rx_data`, `p6_rx_align` | PIPE handshake rules (PowerDown only P0/P1, TxDetectRx only in P1 with nothing pending, no PowerDown change while one is pending); transmit unit lengths and SKP spacing counter, flit taken only at a flit unit start; flit word counter bounds; comma offset inside the window |
-| `p6_ltssm` | `p6_ltssm` (x2) | Only the allowed state transitions; every timeout leads to a state change; LinkUp only in Configuration.Idle / L0; Electrical Idle in Detect; configured lanes non-empty and a subset of the detected lanes |
+| `p6_ltssm` | `p6_ltssm` (x2) | Only the allowed state transitions (Figures 4-49 to 4-52, incl. Recovery and Hot Reset); every timeout leads to a state change; LinkUp never in Detect, Polling or Hot Reset, always in L0 and Recovery; an Idle substate goes to RcvrLock at most once before L0 (idle_to_rlock_transitioned); Hot Reset sends TS1 with the Hot Reset bit; Electrical Idle in Detect; configured lanes non-empty and a subset of the detected lanes |
 
-**Known gaps.** Recovery, Hot Reset, Disabled and Loopback are M8. The LTSSM block test does not cover Polling.Compliance entry from a received Compliance Receive bit.
+**Known gaps.** Disabled and Loopback are not built (Hot Reset is). The LTSSM block test does not cover Polling.Compliance entry from a received Compliance Receive bit. The Recovery paths of a Downstream Port (DUT as Root Port) are tested over PIPE against the VIP, not by the scripted block test, which plays a Downstream Port partner.

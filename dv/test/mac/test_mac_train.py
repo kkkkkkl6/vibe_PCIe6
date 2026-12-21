@@ -7,6 +7,11 @@
 Each test checks: both ends in L0 at the expected width and mode; Lane numbers agree across every
 wire; one polarity fix per inverted wire on both ends; error-free IDLE Flits in L0 in both
 directions; no PIPE rule broken; every LTSSM state of the path visited (FSM state coverage).
+
+M8 cases add an action once L0 is reached: Recovery started by the VIP (TS1 in L0) or by the DUT
+(retrain input), or a Hot Reset directed by whichever end is the Downstream Port. Both ends must
+pass Recovery.RcvrLock / RcvrCfg / Idle (and Hot Reset, Detect, a new training) and come back to
+L0 with the same checks (§4.2.7.4, §4.2.7.11).
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ from pyuvm import ConfigDB, uvm_env, uvm_test
 from dv.common.runner import run_cocotb
 from dv.vip.link.channel import ChannelConfig, LinkChannel
 from dv.vip.link.config import LinkConfig, Role
-from dv.vip.link.partner import IDLE_FLIT, L0
+from dv.vip.link.partner import HOT_RESET, IDLE_FLIT, L0, RCV_CFG, RCV_IDLE, RCV_LOCK
 from dv.vip.pipe.agents import LinkPartnerComp, PipePhyAgent
 from dv.vip.pipe.pipe_if import PipeIf
 
@@ -36,8 +41,12 @@ L0_CYCLES = 1_500
 # p6_mac_pkg::ltssm_t
 STATES = ["Detect.Quiet", "Detect.Active", "Polling.Active", "Polling.Configuration",
           "Configuration.Linkwidth.Start", "Configuration.Linkwidth.Accept", "Configuration.Lanenum.Wait",
-          "Configuration.Lanenum.Accept", "Configuration.Complete", "Configuration.Idle", "L0"]
+          "Configuration.Lanenum.Accept", "Configuration.Complete", "Configuration.Idle", "L0",
+          "Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Idle", "Hot Reset"]
 ST_L0 = STATES.index("L0")
+TRAIN_STATES = set(range(ST_L0 + 1))
+RCV_STATES = {STATES.index(s) for s in ("Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Idle")}
+ST_HR = STATES.index("Hot Reset")
 
 
 class MacEnv(uvm_env):
@@ -102,10 +111,43 @@ class MacTrain(uvm_test):
                 break
         self.logger.info("DUT %s x%d, VIP %s x%d; DUT path %s", STATES[int(dut.ltssm_state.value)],
                          int(dut.link_width.value), vip.state, vip.width, [STATES[s] for s in self.visited[:14]])
+        act = self.cfg.get("action")
+        if act and expect_l0:
+            await self._action(act, vip)
         self.l0_flits_before = vip.stats["idle_flits_rx"]
         self.in_l0_check = True
         await ClockCycles(dut.pclk, L0_CYCLES)
         self.drop_objection()
+
+    async def _action(self, act: str, vip):
+        """M8: Recovery or Hot Reset from L0, then back to L0."""
+        dut = cocotb.top
+        n0 = len(self.visited)
+        self.logger.info("action: %s", act)
+        if act == "vip_retrain":
+            vip.retrain()
+        elif act == "dut_retrain":
+            dut.retrain.value = 1
+            await ClockCycles(dut.pclk, 1)
+            dut.retrain.value = 0
+        elif act == "hot_reset":
+            # the Downstream Port is directed to Hot Reset and lets go once it is there (§4.2.7.11)
+            if self.cfg["dut_dsp"]:
+                dut.hot_reset_req.value = 1
+                while int(dut.ltssm_state.value) != ST_HR:
+                    await ClockCycles(dut.pclk, 1)
+                dut.hot_reset_req.value = 0
+            else:
+                vip.set_hot_reset(True)
+                while vip.state != HOT_RESET:
+                    await ClockCycles(dut.pclk, 1)
+                vip.set_hot_reset(False)
+        for _ in range(MAX_CYCLES // 100):
+            await ClockCycles(dut.pclk, 100)
+            if int(dut.ltssm_state.value) == ST_L0 and vip.state == L0 and len(self.visited) > n0:
+                break
+        self.after = [STATES[s] for s in self.visited[n0:]]
+        self.logger.info("DUT path after %s: %s", act, self.after)
 
     def check_phase(self):
         c = self.cfg
@@ -145,19 +187,35 @@ class MacTrain(uvm_test):
         if c["vip_flit"]:
             got = vip.stats["idle_flits_rx"] - self.l0_flits_before
             assert got >= L0_CYCLES * 4 * width // 256 // 2, f"VIP got only {got} IDLE Flits in L0"
-        # FSM state coverage: every state on the way to L0
-        assert set(self.visited) == set(range(len(STATES))), \
-            f"states not visited: {[STATES[s] for s in set(range(len(STATES))) - set(self.visited)]}"
+        # FSM state coverage: every state on the way to L0, and the Recovery / Hot Reset states of the action
+        want = set(TRAIN_STATES)
+        act = c.get("action")
+        if act:
+            want |= RCV_STATES
+            rcv = ["Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Idle"]
+            assert self.after[:3] == rcv, f"DUT path after {act}: {self.after}"
+            for t in ((L0, RCV_LOCK), (RCV_LOCK, RCV_CFG), (RCV_CFG, RCV_IDLE)):
+                assert t in vip.transitions, f"VIP transition {t} not taken"
+            if act == "hot_reset":
+                want.add(ST_HR)
+                assert self.after[3:5] == ["Hot Reset", "Detect.Quiet"] and self.after[-1] == "L0", self.after
+                assert (RCV_IDLE, HOT_RESET) in vip.transitions and vip.stats["hot_resets"] == 1
+            else:
+                assert self.after == rcv + ["L0"], self.after
+                assert vip.stats["recoveries"] == 1
+        assert set(self.visited) == want, \
+            f"states not visited: {[STATES[s] for s in want - set(self.visited)]}, " \
+            f"unexpected: {[STATES[s] for s in set(self.visited) - want]}"
         self.logger.info("DUT LTSSM transitions: %s",
                          sorted(f"{STATES[a]} -> {STATES[b]}" for a, b in self.transitions))
 
 
 # ---------------------------------------------------------------------------- pytest
 def _case(lanes, dut_dsp=False, impaired=True, reversal=False, vip_lanes=None, vip_flit=True,
-          dut_reversal=True, vip_reversal=True, expect_l0=True, expect_width=None):
+          dut_reversal=True, vip_reversal=True, expect_l0=True, expect_width=None, action=None):
     return dict(lanes=lanes, vip_lanes=vip_lanes or lanes, dut_dsp=dut_dsp, impaired=impaired, reversal=reversal,
                 vip_flit=vip_flit, dut_reversal=dut_reversal, vip_reversal=vip_reversal, expect_l0=expect_l0,
-                expect_width=expect_width or min(lanes, vip_lanes or lanes))
+                expect_width=expect_width or min(lanes, vip_lanes or lanes), action=action)
 
 
 CASES = {
@@ -171,6 +229,14 @@ CASES = {
     "x4_usp_nonflit": _case(4, vip_flit=False),
     "x4_usp_rev_vip_no_rev": _case(4, reversal=True, vip_reversal=False),
     "x4_usp_rev_none": _case(4, reversal=True, vip_reversal=False, dut_reversal=False, expect_l0=False),
+    # M8: Recovery and Hot Reset
+    "x4_usp_rcv_vip": _case(4, reversal=True, action="vip_retrain"),
+    "x16_usp_rcv_dut": _case(16, action="dut_retrain"),
+    "x4_dsp_rcv_dut": _case(4, dut_dsp=True, reversal=True, action="dut_retrain"),
+    "x1_usp_rcv_nonflit": _case(1, vip_flit=False, action="vip_retrain"),
+    "x4_usp_hot_reset": _case(4, action="hot_reset"),
+    "x4_dsp_hot_reset": _case(4, dut_dsp=True, action="hot_reset"),
+    "x4_usp_hot_reset_nonflit": _case(4, vip_flit=False, action="hot_reset"),
 }
 
 
@@ -182,4 +248,5 @@ def test_mac_train(name):
     build = "p6_mac_x{}_{}{}".format(c["lanes"], "dsp" if c["dut_dsp"] else "usp", "" if c["dut_reversal"] else "_norev")
     run_cocotb(filelist="rtl/ctrl/mac/p6_mac.f", toplevel="p6_mac", test_module="dv.test.mac.test_mac_train",
                parameters=params, build_name=build, testcase="MacTrain",
-               extra_env={"MAC_TEST_CFG": json.dumps(c)}, expect_tests=1)
+               extra_env={"MAC_TEST_CFG": json.dumps(c)}, expect_tests=1, defines={"P6_CHECKS": 1},
+               build_args=["--assert"])

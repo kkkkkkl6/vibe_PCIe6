@@ -3,13 +3,17 @@
 One tick = one Symbol time. Each tick the partner
   1. takes 10 bits per lane from its port, locks and decodes them, deskews the lanes and parses
      Ordered Sets and data (lane.py);
-  2. runs the LTSSM (Detect, Polling, Configuration, L0; §4.2.7.1-4.2.7.3, §4.2.7.5);
+  2. runs the LTSSM (Detect, Polling, Configuration, L0, Recovery, Hot Reset; §4.2.7.1-4.2.7.5,
+     §4.2.7.11);
   3. sends one symbol per lane: TS1/TS2, SKP Ordered Sets, IDLE Flits or Idle data.
 
 The port is either a channel (DirectPort) or a PIPE adapter (dv/vip/pipe). Not modeled yet:
-Polling.Compliance, Loopback, Disabled, Hot Reset, Recovery, crosslinks, Modified TS1/TS2,
-upconfigure, rates above 2.5 GT/s. A path that would enter one of these goes to Detect and is
-logged as a warning.
+Polling.Compliance, Loopback, Disabled, Recovery.Speed / Equalization, crosslinks, Modified TS1/TS2,
+upconfigure, link width changes through Recovery, rates above 2.5 GT/s. A path that would enter one
+of these goes to Detect and is logged as a warning.
+
+Directed actions for tests: retrain() (Recovery from L0), set_hot_reset(True) (Downstream Port:
+Hot Reset). The FlitLink asks for Recovery on a REPLAY_NUM rollover (flit_link.recovery_req).
 """
 
 from __future__ import annotations
@@ -38,9 +42,14 @@ CFG_LN_ACCEPT = "Configuration.Lanenum.Accept"
 CFG_COMPLETE = "Configuration.Complete"
 CFG_IDLE = "Configuration.Idle"
 L0 = "L0"
+RCV_LOCK = "Recovery.RcvrLock"
+RCV_CFG = "Recovery.RcvrCfg"
+RCV_IDLE = "Recovery.Idle"
+HOT_RESET = "Hot Reset"
 STATES = (DETECT_QUIET, DETECT_ACTIVE, POLLING_ACTIVE, POLLING_CONFIG, CFG_LW_START, CFG_LW_ACCEPT,
-          CFG_LN_WAIT, CFG_LN_ACCEPT, CFG_COMPLETE, CFG_IDLE, L0)
-_TS2_STATES = (POLLING_CONFIG, CFG_COMPLETE)
+          CFG_LN_WAIT, CFG_LN_ACCEPT, CFG_COMPLETE, CFG_IDLE, L0, RCV_LOCK, RCV_CFG, RCV_IDLE, HOT_RESET)
+_TS2_STATES = (POLLING_CONFIG, CFG_COMPLETE, RCV_CFG)
+_RCV_STATES = (RCV_LOCK, RCV_CFG, RCV_IDLE, HOT_RESET)
 _CFG_STATES = (CFG_LW_START, CFG_LW_ACCEPT, CFG_LN_WAIT, CFG_LN_ACCEPT, CFG_COMPLETE)
 
 IDLE_FLIT = flitmodel.build(NOP_DW * flitmodel.TLP_DW, bytes(6))  # Table 4-16: NOP TLPs, DLP all 0
@@ -74,9 +83,14 @@ class LinkPartner:
         self.transitions: set[tuple[str, str]] = set()
         self.warnings: list[str] = []
         self.stats = dict(polarity_flips=0, rx_os_errors=0, flits_rx=0, flits_bad=0, idle_flits_rx=0,
-                          flits_tx=0, lane_misaligned=0, flit_cut=0, l0_errors=0, deskews=0)
+                          flits_tx=0, lane_misaligned=0, flit_cut=0, l0_errors=0, deskews=0, recoveries=0,
+                          hot_resets=0)
         self.on_state: list[Callable[[str, str], None]] = []
         self.flit_link = None   # optional FlitLink (flit retry + Data Link Layer); None: IDLE Flits only
+        self.retrain_req = False     # directed: go to Recovery from L0
+        self.hot_reset_req = False   # directed (Downstream Port): Hot Reset
+        self.last_rx_t = 0           # last tick a configured lane was not electrically idle
+        self.l0_ts_rx = False        # a TS arrived on a configured lane in L0
         self.state = ""
         self.unit_kind, self.unit_cols, self.unit_len, self.upos = "EI", [None] * n, 1, 1
         self.since_skp = 0
@@ -115,6 +129,8 @@ class LinkPartner:
         self.flit_buf = bytearray()
         self.det_first: list[bool] | None = None
         self.det_retry_at: int | None = None
+        self.i2r = 0                       # idle_to_rlock_transitioned
+        self.hr_directed = False           # Hot Reset bit seen in the TS2 of Recovery.RcvrCfg
 
     def _goto(self, new: str) -> None:
         old = self.state
@@ -136,7 +152,13 @@ class LinkPartner:
         self.idle_rx_consec = 0
         self.idle_rx_any = False
         self.idle_tx_after_rx = 0
+        self.pc_rx8 = False      # Polling.Configuration: eight consecutive TS2 seen
+        self.rx_own = False      # Recovery.RcvrLock: a TS with our Link / Lane numbers arrived
+        self.rx_sc = 0           # ... and its speed_change bit
+        self.hr_t = self.t       # Hot Reset: start of the 2 ms timer
         self.dirty = True
+        if new in (CFG_IDLE, RCV_IDLE) and self.flit_link is not None:
+            self.flit_link.enter_idle_handshake()      # §4.2.3.4.2.1.1
         if new == DETECT_QUIET:
             self._reset_link()
             self.port.set_power("P1")
@@ -153,6 +175,22 @@ class LinkPartner:
             self._deskew_t = None
         elif new == CFG_IDLE:
             self.link_up = True
+        elif new == CFG_LW_START and old in _RCV_STATES:
+            # §4.2.7.3.1: from Recovery, the lanes of the configured Link are the active lanes
+            self.active = [i in self.logical for i in range(n)]
+        elif new == L0:
+            self.i2r = 0                           # §4.2.7.3.6, §4.2.7.4.5
+        elif new == RCV_LOCK:
+            if old == L0:
+                self.stats["recoveries"] += 1
+        elif new == RCV_CFG:
+            self.deskew_done = False               # §4.2.7.4.4: deskew before leaving (8b/10b)
+            self._deskew_t = None
+        elif new == HOT_RESET:
+            self.stats["hot_resets"] += 1
+            self.link_up = False                   # §4.2.7.11: LinkUp = 0b
+            if self.flit_link is not None:
+                self.flit_link.set_link(False, False)
         for fn in self.on_state:
             fn(old, new)
 
@@ -174,6 +212,8 @@ class LinkPartner:
             rx = self.lane_rx[i]
             if valid:
                 self.ei_exit[i] = True
+                if i in self.logical:
+                    self.last_rx_t = t
             elif not rx.locked and not rx.nb:
                 continue
             syms = rx.push(bits, valid, 10)
@@ -187,6 +227,9 @@ class LinkPartner:
                     self._rx_event(i, ev)
         if self.rx_data or self._os_seen:
             self._rx_symbol_time()
+        if self.state == L0 and (self.retrain_req or self.hot_reset_req or self._ei_inferred() or
+                                 (self.flit_link is not None and self.flit_link.recovery_req)):
+            self.dirty = True
         self._step()
         self._tx()
         self.t += 1
@@ -207,6 +250,8 @@ class LinkPartner:
             self.rx_any_ts = True
             if ts.kind == 2:
                 self.rx_ts2 = True
+            if self.state == L0 and i in self.logical:
+                self.l0_ts_rx = True
             self._os_seen = True
         elif kind in ("SKP", "EIOS"):
             self._os_seen = True
@@ -293,7 +338,7 @@ class LinkPartner:
             if self.t - self.t_enter < self._timeout_ticks():
                 return
         self.dirty = False
-        getattr(self, "_st_" + self.state.replace(".", "_").lower())()
+        getattr(self, "_st_" + self.state.replace(".", "_").replace(" ", "_").lower())()
 
     def _timeout_ticks(self) -> int:
         st = self.state
@@ -303,8 +348,12 @@ class LinkPartner:
             return self.cfg.ticks("polling_config")
         if st == CFG_LW_START:
             return self.cfg.ticks("cfg_lw_start")
-        if st in (CFG_LW_ACCEPT, CFG_LN_WAIT, CFG_LN_ACCEPT, CFG_COMPLETE, CFG_IDLE):
+        if st in (CFG_LW_ACCEPT, CFG_LN_WAIT, CFG_LN_ACCEPT, CFG_COMPLETE, CFG_IDLE, RCV_IDLE, HOT_RESET):
             return self.cfg.ticks("cfg_2ms")
+        if st == RCV_LOCK:
+            return self.cfg.ticks("rcv_lock")
+        if st == RCV_CFG:
+            return self.cfg.ticks("rcv_cfg")
         return 1 << 62
 
     def _timed_out(self) -> bool:
@@ -368,11 +417,14 @@ class LinkPartner:
 
     def _st_polling_configuration(self) -> None:
         pred = lambda ts: ts.kind == 2 and ts.link is None and ts.lane is None  # noqa: E731
-        lanes = [i for i in self._act() if self._consec(i, 8, pred)]
-        if lanes and self.ts2_tx_after_rx2 >= 16:
+        # §4.2.7.2.3: eight consecutive TS2 "are received" on any lane: once seen in this state it
+        # counts, even if the partner has moved on and sends the TS1 of Configuration now
+        if any(self._consec(i, 8, pred) for i in self._act()):
+            self.pc_rx8 = True
+        if self.pc_rx8 and self.ts2_tx_after_rx2 >= 16:
             for i in self._act():
-                # Flit Mode Supported in the TS2s this lane received (a late lane may have fewer than 8)
-                ts2 = [ts for ts in islice(reversed(self.hist[i]), 8) if pred(ts)]
+                # Flit Mode Supported in the last TS2s this lane received (a late lane may have fewer)
+                ts2 = [ts for ts in self.hist[i] if pred(ts)][-8:]
                 self.rx_flit_ok[i] = bool(ts2) and all(ts.flit_mode_supported for ts in ts2)
             self._goto(CFG_LW_START)
         elif self._timed_out():
@@ -586,22 +638,138 @@ class LinkPartner:
         elif spread < self.cfg.max_deskew:
             self._deskew_t = None             # still misaligned: measure again
 
-    def _st_configuration_idle(self) -> None:
+    def _idle_done(self) -> bool:
+        """L0 condition of Configuration.Idle / Recovery.Idle at 8b/10b (§4.2.7.3.6, §4.2.7.4.5)."""
         if self.flit_mode_enabled:
-            done = self.idle_rx_consec >= 2 and self.idle_tx_after_rx >= 4
+            return self.idle_rx_consec >= 2 and self.idle_tx_after_rx >= 4
+        return self.idle_rx_consec >= 8 and self.idle_tx_after_rx >= 16
+
+    def _idle_timeout(self) -> None:
+        """2 ms in Configuration.Idle / Recovery.Idle: Recovery.RcvrLock unless
+        idle_to_rlock_transitioned is FFh (set to FFh at 2.5 GT/s), else Detect."""
+        if self.i2r < 0xFF:
+            self.i2r = 0xFF
+            self._goto(RCV_LOCK)
         else:
-            done = self.idle_rx_consec >= 8 and self.idle_tx_after_rx >= 16
-        if done:
+            self._to_detect(f"{self.state} timeout")
+
+    def _st_configuration_idle(self) -> None:
+        if self._idle_done():
             self._goto(L0)
         elif self._timed_out():
-            self._to_detect("Configuration.Idle timeout (Recovery not modeled)")
+            self._idle_timeout()
+
+    def _ei_inferred(self) -> bool:
+        """§4.2.7.5: Electrical Idle on all configured lanes (no signal) for 128 µs permits Recovery."""
+        return self.t - self.last_rx_t >= self.cfg.ticks("ei_infer")
 
     def _st_l0(self) -> None:
-        pass
+        """§4.2.7.5: Recovery on a received TS1/TS2, when directed, or on inferred Electrical Idle."""
+        fl = self.flit_link
+        why = None
+        if self.l0_ts_rx:
+            why = "TS received"
+        elif self.retrain_req:
+            why = "directed"
+        elif self.hot_reset_req and self.cfg.role == Role.DOWNSTREAM:
+            why = "directed (Hot Reset)"
+        elif fl is not None and fl.recovery_req:
+            why = "flit layer (REPLAY_NUM rollover / handshake timeout)"
+        elif self._ei_inferred():
+            why = "Electrical Idle on all lanes"
+        if why:
+            self.log.info("t=%d L0 -> Recovery: %s", self.t, why)
+            self.l0_ts_rx = False
+            self.retrain_req = False
+            if fl is not None:
+                fl.recovery_req = False
+            self._goto(RCV_LOCK)
+
+    # ---------------------------------------------------------------- Recovery (§4.2.7.4)
+    def _own(self, i: int, ts: TrainingSet) -> bool:
+        """The Link and Lane numbers set in Configuration, as lane i sends them."""
+        return ts.link == self.link_num and ts.lane == self.logical.get(i)
+
+    def _st_recovery_rcvrlock(self) -> None:
+        lanes = self.cfg_lanes
+        for i in lanes:
+            ts = self.last_ts[i]
+            if ts is not None and self.last_ts_emit[i] > self.t_enter and self._own(i, ts):
+                self.rx_own, self.rx_sc = True, ts.rate_id >> 7
+        # eight consecutive TS1/TS2, our numbers, speed_change = directed_speed_change (0 here)
+        pred = lambda ts, i: self._own(i, ts) and not ts.rate_id >> 7  # noqa: E731
+        if all(self._consec(i, 8, lambda ts, i=i: pred(ts, i)) for i in lanes):
+            self._goto(RCV_CFG)
+        elif self._timed_out():
+            # 24 ms at 2.5 GT/s, no speed change: Configuration if a TS with our numbers and
+            # speed_change = 0 arrived, else Detect
+            if self.rx_own and not self.rx_sc:
+                self._goto(CFG_LW_START)
+            else:
+                self._to_detect("Recovery.RcvrLock timeout")
+
+    def _st_recovery_rcvrcfg(self) -> None:
+        lanes = self.cfg_lanes
+        self._deskew()
+        pred = lambda ts, i: ts.kind == 2 and self._own(i, ts) and not ts.rate_id >> 7  # noqa: E731
+        ok = all(self._consec(i, 8, lambda ts, i=i: pred(ts, i)) for i in lanes)
+        same_ids = all(len({ts.rate_id for ts in islice(reversed(self.hist[i]), 8)}) == 1 for i in lanes)
+        if ok and same_ids and self.ts2_tx_after_rx2 >= 16 and self.deskew_done:
+            # Flit Mode: the Hot Reset bit in the eight TS2 on any lane directs this port to Hot Reset
+            self.hr_directed = self.flit_mode_enabled and any(
+                all(ts.hot_reset for ts in islice(reversed(self.hist[i]), 8)) for i in lanes)
+            self._goto(RCV_IDLE)
+        elif self._timed_out():
+            self._to_detect("Recovery.RcvrCfg timeout")     # 48 ms at 2.5 GT/s
+
+    def _st_recovery_idle(self) -> None:
+        lanes = self.cfg_lanes
+        dsp = self.cfg.role == Role.DOWNSTREAM
+        if dsp:
+            hr = self.hot_reset_req
+        elif self.flit_mode_enabled:
+            hr = self.hr_directed
+        else:                                   # Non-Flit Mode: two TS1 with the Hot Reset bit
+            hr = any(self._consec(i, 2, lambda ts, i=i: ts.kind == 1 and ts.hot_reset and self._own(i, ts))
+                     for i in lanes)
+        if hr:
+            self._goto(HOT_RESET)
+        elif any(self._consec(i, 2, lambda ts: ts.kind == 1 and ts.lane is None) for i in lanes):
+            self._goto(CFG_LW_START)
+        elif self._idle_done():
+            self._goto(L0)
+        elif self._timed_out():
+            self._idle_timeout()
+
+    def _st_hot_reset(self) -> None:
+        """§4.2.7.11. Directed (Downstream Port): two TS1 with the Hot Reset bit end it, unless the
+        test holds hot_reset_req. Not directed: such TS1 restart the 2 ms timer."""
+        lanes = self.cfg_lanes
+        got = [i for i in lanes if self.last_ts_emit[i] > self.hr_t and
+               self._consec(i, 2, lambda ts, i=i: ts.kind == 1 and ts.hot_reset and self._own(i, ts))]
+        if got:
+            if self.cfg.role == Role.DOWNSTREAM:
+                if not self.hot_reset_req:
+                    self._goto(DETECT_QUIET)
+                    return
+            self.hr_t = self.t
+        if self.t - self.hr_t >= self.cfg.ticks("cfg_2ms"):
+            self._goto(DETECT_QUIET)
+
+    # ---------------------------------------------------------------- directed actions
+    def retrain(self) -> None:
+        """Directed: go from L0 to Recovery (like the Retrain Link bit)."""
+        self.retrain_req = True
+        self.dirty = True
+
+    def set_hot_reset(self, on: bool) -> None:
+        """Directed (Downstream Port): Hot Reset; held while on."""
+        self.hot_reset_req = on
+        self.dirty = True
 
     # ================================================================ transmit
     def _tx_lanes(self) -> list[bool]:
-        if self.state in (CFG_COMPLETE, CFG_IDLE, L0):
+        if self.state in (CFG_COMPLETE, CFG_IDLE, L0) + _RCV_STATES:
             on = [False] * self.n
             for i in self.cfg_lanes:
                 on[i] = True
@@ -623,9 +791,19 @@ class LinkPartner:
             if i in self.tx_lane:
                 return self.link_num, self.tx_lane[i]
             return None, None
-        if st == CFG_COMPLETE:
+        if st == CFG_COMPLETE or st in _RCV_STATES:
             return self.link_num, self.logical[i]
         return None, None
+
+    def _ts_ctrl(self) -> int:
+        """TS symbol 5 (Training Control): Hot Reset bit in Hot Reset, and in the TS2 of
+        Recovery.RcvrCfg of a Downstream Port directed to Hot Reset in Flit Mode (§4.2.7.4.4)."""
+        if self.state == HOT_RESET:
+            return 1
+        if self.state == RCV_CFG and self.cfg.role == Role.DOWNSTREAM and self.flit_mode_enabled and \
+                self.hot_reset_req:
+            return 1
+        return 0
 
     def _next_unit(self) -> None:
         self.upos = 0
@@ -641,7 +819,7 @@ class LinkPartner:
             self.unit_cols = [SKP_OS if on[i] else None for i in range(n)]
             self.since_skp = 0
             return
-        if st in (CFG_IDLE, L0):
+        if st in (CFG_IDLE, RCV_IDLE, L0):
             if self.idle_rx_any:
                 self.idle_tx_after_rx += 1
             if self.flit_mode_enabled:                   # IDLE Flits striped over the lanes (§4.2.3)
@@ -660,11 +838,12 @@ class LinkPartner:
                 self.unit_cols = [(0,) if on[i] else None for i in range(n)]
             return
         kind = 2 if st in _TS2_STATES else 1
+        ctrl = self._ts_ctrl()
         cols = []
         for i in range(n):
             if on[i]:
                 link, lane = self._ts_numbers(i)
-                cols.append(TrainingSet(kind, link, lane, self.my_rate_id).symbols())
+                cols.append(TrainingSet(kind, link, lane, self.my_rate_id, ctrl).symbols())
             else:
                 cols.append(None)
         self.unit_kind, self.unit_cols, self.unit_len = "TS", cols, 16

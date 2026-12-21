@@ -31,20 +31,24 @@ package p6_mac_pkg;
     logic [7:0] ctrl;     // symbol 5
   } ts_t;
 
-  // LTSSM states (§4.2.6, §4.2.7). Not modeled yet: Polling.Compliance, Recovery, L0s, L1, L2,
-  // Disabled, Loopback, Hot Reset (planned in M8-M10).
-  typedef enum logic [3:0] {
-    ST_DETECT_QUIET   = 4'd0,
-    ST_DETECT_ACTIVE  = 4'd1,
-    ST_POLLING_ACTIVE = 4'd2,
-    ST_POLLING_CONFIG = 4'd3,
-    ST_CFG_LW_START   = 4'd4,
-    ST_CFG_LW_ACCEPT  = 4'd5,
-    ST_CFG_LN_WAIT    = 4'd6,
-    ST_CFG_LN_ACCEPT  = 4'd7,
-    ST_CFG_COMPLETE   = 4'd8,
-    ST_CFG_IDLE       = 4'd9,
-    ST_L0             = 4'd10
+  // LTSSM states (§4.2.6, §4.2.7). Not modeled yet: Polling.Compliance, L0s, L1, L2, Disabled,
+  // Loopback (M10 and later). Recovery.Speed and Recovery.Equalization come with 64 GT/s (M8).
+  typedef enum logic [4:0] {
+    ST_DETECT_QUIET   = 5'd0,
+    ST_DETECT_ACTIVE  = 5'd1,
+    ST_POLLING_ACTIVE = 5'd2,
+    ST_POLLING_CONFIG = 5'd3,
+    ST_CFG_LW_START   = 5'd4,
+    ST_CFG_LW_ACCEPT  = 5'd5,
+    ST_CFG_LN_WAIT    = 5'd6,
+    ST_CFG_LN_ACCEPT  = 5'd7,
+    ST_CFG_COMPLETE   = 5'd8,
+    ST_CFG_IDLE       = 5'd9,
+    ST_L0             = 5'd10,
+    ST_RCV_LOCK       = 5'd11,  // Recovery.RcvrLock (§4.2.7.4.1)
+    ST_RCV_CFG        = 5'd12,  // Recovery.RcvrCfg (§4.2.7.4.4)
+    ST_RCV_IDLE       = 5'd13,  // Recovery.Idle (§4.2.7.4.5)
+    ST_HOT_RESET      = 5'd14   // Hot Reset (§4.2.7.11)
   } ltssm_t;
 
   // What the transmitter sends (sampled at the start of each unit)

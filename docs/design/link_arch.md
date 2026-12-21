@@ -39,7 +39,9 @@
 | `fc_alloc_h`, `fc_alloc_d` | 3×8, 3×12 | From the TL: CREDITS_ALLOCATED for P, NP, Cpl, sent in UpdateFC |
 | `rx_upd_valid`, `rx_upd` | 1, 32 | Received UpdateFC DLLP (in DL_Active) |
 | `rx_ofc_valid`, `rx_ofc` | 1, 32 | Received Optimized_Update_FC |
-| `ev_*` | 1 each | Pulses: replay started, replay timeout, Nak sent, invalid flit received, protocol error, REPLAY_NUM rollover, flit cut by an Ordered Set |
+| `ev_*` | 1 each | Pulses: replay started, replay timeout, Nak sent, invalid flit received, protocol error, REPLAY_NUM rollover, Sequence Number Handshake timeout, flit cut by an Ordered Set |
+| `retrain_req`, `hot_reset_req` | 1, 1 | Directed: go to Recovery; Downstream Port: Hot Reset (M8) |
+| `hot_reset` | 1 | LTSSM in Hot Reset (LinkUp = 0) |
 
 MAC ↔ flit layer: the MAC takes `tx_flit` when a flit starts on the wire (`tx_flit_take`). The flit layer then decides and builds the next flit within 2 PCLKs; the next take is at least 4 PCLKs later (x16). Received flits come up whole (`rx_flit_valid`). Before L0 the flit layer offers IDLE Flits, which the LTSSM needs in Configuration.Idle.
 
@@ -55,14 +57,24 @@ MAC ↔ flit layer: the MAC takes `tx_flit` when a flit starts on the wire (`tx_
 | Nak Ignore Window | `NAK_IGNORE` flits (default 4) after the replayed flit NAK_IGNORE_FLIT_SEQ_NUM + 1 is sent |
 | Flit check | FEC correction (`p6_fec_dec`), then CRC (`p6_flit_crc`); valid = CRC good, no uncorrectable ECC group, Flit Usage not Reserved |
 
+**Recovery (M8).**
+
+| Item | Implementation | Spec |
+|---|---|---|
+| Entering Recovery | The flit layer asks the LTSSM for Recovery (`retrain`, registered) on a REPLAY_NUM rollover and when it is still in the Sequence Number Handshake Phase after sending 256 flits (8b/10b) | 4.2.3.4.2.1.7, 4.2.3.4.2.1.2 |
+| During Recovery | No flits are sent or received; LinkUp stays 1, so the DLL stays in DL_Active and the retry state is kept | 4.2.7.4 |
+| Recovery.Idle (and Configuration.Idle) | `idle_hs`: both directions go back to the IDLE Flit Handshake Phase. The counts that end the Sequence Number Handshake start over; "Prior Flit was Payload" and the runs of Explicit / Nak flits restart (IDLE Flits are none of these). Sequence numbers, the TX Retry Buffer and the receiver's numbers are kept | 4.2.3.4.2.1.1, Table 4-17 |
+| The flit waiting in `tx_flit` | It was decided at the last take in L0 and never sent. It is replaced by an IDLE Flit; if it was a Payload Flit (new or replayed), it is sent first after the handshake from the TX Retry Buffer, marked as a replay in progress but without a FLIT_REPLAY_NUM change, so the receiver sees the numbers in order | Implementation choice |
+| After Recovery | L0: Sequence Number Handshake (3 Explicit + 1 Ack/Nak), then Normal Flit Exchange; anything lost on the way is Nak'ed and replayed | 4.2.3.4.2.1.2 |
+| Starting a replay | Flit Replay Transmit Rule 0: REPLAY_SCHEDULED, not REPLAY_IN_PROGRESS, CONSECUTIVE_TX_NAK_FLITS 0 or > 2, FLIT_REPLAY_NUM below the limit; the replay starts on an Explicit flit. Until M8 the RTL and the VIP also required the first Explicit flit of a group in the Sequence Number Handshake; with Naks pending on both sides after Recovery that deadlocked (the Nak run is always 1 there). Removed: it is not a spec condition | 4.2.3.4.2.1.7 |
+
 **Implementation choice (not a spec rule).** An Ack can purge flits that were waiting to be replayed, so the next Payload Flit's number may not follow the last one sent. Such a flit is always sent with an explicit Flit Sequence Number, and NOP Flits are sent until an explicit flit is allowed. Without this, the receiver's IMPLICIT_RX_FLIT_SEQ_NUM lags: it drops the new flits as duplicates and later accepts one under the wrong number. The VIP self-test found this case; both the RTL and the VIP use the rule.
 
 **Not built yet**
 
 | Feature | Spec | Milestone |
 |---|---|---|
-| Selective Nak and Selective Replay, RX Retry Buffer | 4.2.3.4.2.1.5–.7 | M8 |
-| Recovery on REPLAY_NUM rollover or after 256 flits in the Sequence Number Handshake | 4.2.3.4.2.1.2, .7 | M8 (flagged on `ev_rollover` now) |
+| Selective Nak and Selective Replay, RX Retry Buffer | 4.2.3.4.2.1.5–.7 | M8 (later stage) |
 | Flit_Marker (nullified / poisoned TLPs), PTM bit | Table 4-19 | M7, M9 |
 | Data Link Protocol Error logging into AER | 6.2 | M9 (pulsed on `ev_protocol_err` now) |
 
@@ -88,17 +100,19 @@ MAC ↔ flit layer: the MAC takes `tx_flit` when a flit starts on the wire (`tx_
 
 | Test | File | Shows |
 |---|---|---|
-| `test_link_dll` | `dv/test/link/test_link_dll.py` | `p6_link` against the VIP (link partner + `FlitLink`) over PIPE, x1/x4/x16, Endpoint and Root Port. Both sides reach DL_Active; each records the other's Feature bits and all six InitFC values; every Payload Flit arrives once and in order in both directions. Error cases: one bad byte per flit (FEC corrects, no replay); several bad bytes towards the DUT or both ways (CRC fails, Nak, replay); nothing valid either way for a while (replay timeout) |
+| `test_link_dll` | `dv/test/link/test_link_dll.py` | `p6_link` against the VIP (link partner + `FlitLink`) over PIPE, x1/x4/x16, Endpoint and Root Port. Both sides reach DL_Active; each records the other's Feature bits and all six InitFC values; every Payload Flit arrives once and in order in both directions. Error cases: one bad byte per flit (FEC corrects, no replay); several bad bytes towards the DUT or both ways (CRC fails, Nak, replay); nothing valid either way for a while (replay timeout). M8: Recovery directed by either end while Payload Flits flow (also with CRC errors, twice in one run); nothing valid in one direction until the sender's REPLAY_NUM rolls over, which must start Recovery (both directions, so both the RTL and the VIP rollover are checked). Each run checks the number of Recoveries on both ends, at most one cut flit per Recovery, one IDLE Flit Handshake per Recovery, and the data scoreboard |
 | `test_flit_link` | `dv/test/vip/test_flit_link.py` | The VIP flit layer against itself, same checks, without a simulator |
-| `test_flit_dll` | `dv/test/flit_dll/test_flit_dll.py` | `p6_flit_link` + `p6_dll` (no MAC) exchanging flits with the VIP `FlitLink`. Every flit the DUT sends is checked by the VIP `FlitChecker` (CRC, reserved bits, IDLE Flits, sequence numbers, explicit-number runs ≤ 6, Prior Flit bit, Ack / Nak contents, DLLP type for the DL state). Cases: 2200 clean flits (the 10-bit sequence numbers wrap twice), 1100 flits with errors both ways (Nak, replay), a blackout in both directions (replay timeout), link drop mid-traffic (IDLE Flits, DL_Inactive, a new epoch with fresh numbers) |
+| `test_flit_dll` | `dv/test/flit_dll/test_flit_dll.py` | `p6_flit_link` + `p6_dll` (no MAC) exchanging flits with the VIP `FlitLink`. Every flit the DUT sends is checked by the VIP `FlitChecker` (CRC, reserved bits, IDLE Flits, sequence numbers, explicit-number runs ≤ 6, Prior Flit bit, Ack / Nak contents, DLLP type for the DL state). Cases: 2200 clean flits (the 10-bit sequence numbers wrap twice), 1100 flits with errors both ways (Nak, replay), a blackout in both directions (replay timeout), link drop mid-traffic (IDLE Flits, DL_Inactive, a new epoch with fresh numbers). M8: Recovery four times (two back to back) and three times with flit errors: no flits for a while, then `idle_hs` (both sides restart the handshake, IDLE Flits, then L0); a Sequence Number Handshake that never ends (every flit to the DUT corrupted): one Recovery request, right after the 256th flit sent in the phase. This test found the RTL skipping the number of the flit that was waiting when Recovery started (fixed, see above) |
 
 **Formal proofs** (`make formal`, k-induction):
 
 | Job | Block | Proven |
 |---|---|---|
-| `p6_flit_link` | `p6_flit_link` (retry buffer depth 4; CRC / FEC black-boxed) | Buffer count ≤ depth, replay pointer inside the buffer; sequence numbers never 0; oldest stored flit = ACKD_FLIT_SEQ_NUM + 1 and oldest + count = NEXT_TX_FLIT_SEQ_NUM; TLPs taken only in DL_Active; numbering of every flit sent (new, NOP, Ack / Nak, implicit, explicit during the handshake phases); a delivered flit is NEXT_EXPECTED + 1; a replayed flit carries the stored bytes |
+| `p6_flit_link` | `p6_flit_link` (retry buffer depth 4; CRC / FEC black-boxed) | Buffer count ≤ depth, replay pointer inside the buffer; sequence numbers never 0; oldest stored flit = ACKD_FLIT_SEQ_NUM + 1 and oldest + count = NEXT_TX_FLIT_SEQ_NUM; TLPs taken only in DL_Active; numbering of every flit sent (new, NOP, Ack / Nak, implicit, explicit during the handshake phases); a delivered flit is NEXT_EXPECTED + 1; a replayed flit carries the stored bytes. M8: after `idle_hs` both directions are in the IDLE Flit Handshake Phase, the waiting flit is an IDLE Flit, Prior Flit and the Explicit / Nak runs are cleared; the handshake flit counter runs only in the Sequence Number Handshake Phase and the timeout pulse comes only from there |
 | `p6_dll` | `p6_dll` | Legal DL states and only the allowed transitions; LinkUp = 0 → DL_Inactive; the DLLP sent matches the state (Feature, InitFC1, InitFC2, UpdateFC, NOP2) |
 
 **Shared reading of the spec.** The rule for when a flit must carry an explicit sequence number after a gap (§4.2.3.4.2.1.2) was written from the same reading into both the RTL and the VIP `FlitLink`. The `FlitChecker` checks the numbers that result, but a wrong reading shared by both would not be caught.
 
-Error injection changes flit bytes before scrambling, so framing and Ordered Sets are not hit (there is no Recovery until M8). Error rates stay low enough that a flit is not lost three times in a row; three replays without progress is a REPLAY_NUM rollover, which per spec needs Recovery.
+Error injection changes flit bytes before scrambling, so framing and Ordered Sets are not hit. Random error rates stay low enough that a flit is not lost three times in a row; the REPLAY_NUM rollover → Recovery path is tested on purpose with a one-way burst.
+
+**Shared reading of the spec (M8).** On a new IDLE Flit Handshake the counts that end the Sequence Number Handshake Phase (Explicit flits sent, Acks sent after an Explicit flit was received) start over in both the RTL and the VIP; §4.2.3.4.2.1.1 says the Port "enters this phase" but does not say so in words.

@@ -8,7 +8,12 @@
   p6_pipe_ctrl  PIPE handshakes against a PHY responder with random delays (PIPE §8.2, §8.3, §8.7)
   p6_ltssm      scripted partner: the full path to L0 with the transmitter settings expected in each
                 state, every timeout path with its exact length (§4.2.7, FAST_SIM timers), partial
-                receiver detection (§4.2.7.1.2), all-PAD exit (§4.2.7.3.2)
+                receiver detection (§4.2.7.1.2), all-PAD exit (§4.2.7.3.2). Recovery and Hot Reset
+                (M8): entry from L0 on a received TS1, when directed and on inferred Electrical Idle;
+                the transmitter settings, Hot Reset bit and IDLE Flit Handshake pulse of each state;
+                every Recovery timeout and where it leads (§4.2.7.4); Recovery.Idle -> Configuration
+                on Lane PAD; Hot Reset entered from the TS2 Hot Reset bit (Flit Mode) and from two
+                TS1 with it (Non-Flit Mode), held by the partner's TS1, left 2 ms after (§4.2.7.11)
 """
 
 from __future__ import annotations
@@ -286,10 +291,11 @@ async def pipe_ctrl_random(dut):
 
 
 # =============================================================================== p6_ltssm
-ST = ["DQ", "DA", "PA", "PC", "LWS", "LWA", "LNW", "LNA", "COMPLETE", "IDLE", "L0"]
-T = dict(QUIET=125, PA=12_500, PC=25_000, LWS=12_500, CFG=2_500)  # FAST_SIM timeouts (PCLKs)
+ST = ["DQ", "DA", "PA", "PC", "LWS", "LWA", "LNW", "LNA", "COMPLETE", "IDLE", "L0", "RL", "RC", "RI", "HR"]
+T = dict(QUIET=125, PA=12_500, PC=25_000, LWS=12_500, CFG=2_500,  # FAST_SIM timeouts (PCLKs)
+         RL=12_500, RC=25_000, EI=1_000)
 TIMEOUT = dict(PA=T["PA"], PC=T["PC"], LWS=T["LWS"], LWA=T["CFG"], LNW=T["CFG"], LNA=T["CFG"],
-               COMPLETE=T["CFG"], IDLE=T["CFG"])
+               COMPLETE=T["CFG"])
 LINK = 7
 
 
@@ -304,19 +310,45 @@ class Partner:
     """A Downstream Port partner seen through the LTSSM's inputs, answering what the DUT (an Upstream
     Port) shows in each state. stop: state name after which the partner goes silent."""
 
-    def __init__(self, dut, stop=None, pad_in_lwa=False):
+    def __init__(self, dut, stop=None, pad_in_lwa=False, rate=0x2F):
         self.dut, self.stop, self.pad_in_lwa = dut, stop, pad_in_lwa
         self.silent = False
+        self.rate = rate          # TS symbol 4: bit 0 = Flit Mode Supported
+        # Recovery / Hot Reset behavior (M8)
+        self.l0_ts1 = False       # send TS1 in L0 (the partner entered Recovery)
+        self.rl = "ts1"           # Recovery.RcvrLock: "ts1", "silent", "lane0" (one lane only)
+        self.rc = "ts2"           # Recovery.RcvrCfg: "ts2", "ts1" (no progress)
+        self.rc_hr = False        # Hot Reset bit in the TS2 of Recovery.RcvrCfg
+        self.ri = "flits"         # Recovery.Idle: "flits", "silent", "hr_ts1", "pad"
+        self.hr_send = True       # Hot Reset: send TS1 with the Hot Reset bit
+        self.ei = False           # all lanes electrically idle
+        self.dk_delay = 0         # Recovery.RcvrCfg: lane-to-lane deskew done only after this many PCLKs
 
     def ts_for(self, st: str, lane: int):
         if self.silent:
             return None
         if st == "PA":
-            return ts_pack(0, None, None)
+            return ts_pack(0, None, None, self.rate)
         if st == "PC":
-            return ts_pack(1, None, None)
+            return ts_pack(1, None, None, self.rate)
+        if st == "L0":
+            return ts_pack(0, LINK, lane) if self.l0_ts1 else None
+        if st == "RL":
+            if self.rl == "silent" or (self.rl == "lane0" and lane != 0):
+                return None
+            return ts_pack(0, LINK, lane)
+        if st == "RC":
+            return ts_pack(1, LINK, lane, ctrl=int(self.rc_hr)) if self.rc == "ts2" else ts_pack(0, LINK, lane)
+        if st == "RI":
+            if self.ri == "hr_ts1":
+                return ts_pack(0, LINK, lane, ctrl=1)
+            if self.ri == "pad":
+                return ts_pack(0, LINK, None)
+            return None
+        if st == "HR":
+            return ts_pack(0, LINK, lane, ctrl=1) if self.hr_send else None
         if st == "LWS":
-            return ts_pack(0, LINK, None)
+            return ts_pack(0, LINK, None, self.rate)
         if st == "LWA":
             return ts_pack(0, None, None) if self.pad_in_lwa else ts_pack(0, LINK, lane)
         if st in ("LNW", "LNA", "COMPLETE"):
@@ -324,8 +356,9 @@ class Partner:
         return None
 
 
-async def ltssm_env(dut, partner: Partner, det_masks: list[int], log: list):
-    """Runs the environment: PIPE handshakes, TS sent/received every 4 PCLKs, IDLE Flits."""
+async def ltssm_env(dut, partner: Partner, det_masks: list[int], log: list, hs: list | None = None):
+    """Runs the environment: PIPE handshakes, TS sent/received every 4 PCLKs, IDLE Flits / Idle data.
+    hs collects (cycle, state) of every idle_hs_o pulse."""
     k = 0
     det = list(det_masks)
     pwr_delay = 0
@@ -350,20 +383,30 @@ async def ltssm_env(dut, partner: Partner, det_masks: list[int], log: list):
             dut.det_done_i.value = 1
             dut.det_mask_i.value = det.pop(0) if len(det) > 1 else det[0]
             partner.det_at = None
+        if hs is not None and int(dut.idle_hs_o.value):
+            hs.append((len(log) - 1, st))
         mode = int(dut.tx_mode_o.value)
         dut.ts_sent_i.value = int(mode in (TX_TS1, TX_TS2) and k % 4 == 0)
         dut.flit_sent_i.value = int(mode == TX_FLIT and k % 4 == 0)
-        dut.rx_idle_i.value = 0 if st not in ("DQ", "DA") or partner.p0_seen() else 0xF
+        dut.idle_sent_i.value = int(mode == TX_IDLE and k % 4 == 0)
+        dut.rx_idle_i.value = 0xF if partner.ei else (0 if st not in ("DQ", "DA") or partner.p0_seen() else 0xF)
         dut.ts_valid_i.value = 0
         dut.idle_flit_i.value = 0
-        if k % 4 == 2 and not partner.silent:
+        dut.idle_word_i.value = 0
+        if k % 4 == 2 and not partner.silent and not partner.ei:
             tss = [partner.ts_for(st, l) for l in range(NL)]
-            if tss[0] is not None:
-                dut.ts_i.value = sum(t << (35 * l) for l, t in enumerate(tss))
-                dut.ts_valid_i.value = 0xF
-            if st in ("IDLE", "L0"):
-                dut.idle_flit_i.value = 1
-        dut.deskew_ok_i.value = int(st == "COMPLETE")
+            mask = sum(1 << l for l, t in enumerate(tss) if t is not None)
+            if mask:
+                dut.ts_i.value = sum((t or 0) << (35 * l) for l, t in enumerate(tss))
+                dut.ts_valid_i.value = mask
+            elif st in ("IDLE", "L0") or (st == "RI" and partner.ri == "flits"):
+                flit = partner.rate & 1
+                dut.idle_flit_i.value = flit
+                dut.idle_word_i.value = 1 - flit
+        if st == "RC" and (len(log) < 2 or log[-2] != "RC"):
+            partner.rc_at = len(log)
+        dk_rc = st == "RC" and len(log) - getattr(partner, "rc_at", 0) >= partner.dk_delay
+        dut.deskew_ok_i.value = int(st == "COMPLETE" or dk_rc)
 
 
 def _p0_seen(self):
@@ -375,7 +418,8 @@ Partner.p0_seen = _p0_seen
 
 async def ltssm_reset(dut):
     for s in ("phy_ready_i", "pwr_ok_i", "det_done_i", "det_mask_i", "rx_idle_i", "ts_valid_i", "ts_i",
-              "deskew_ok_i", "idle_flit_i", "bad_flit_i", "idle_word_i", "ts_sent_i", "flit_sent_i", "idle_sent_i"):
+              "deskew_ok_i", "idle_flit_i", "bad_flit_i", "idle_word_i", "ts_sent_i", "flit_sent_i", "idle_sent_i",
+              "retrain_i", "hot_reset_req_i"):
         getattr(dut, s).value = 0
     dut.rx_idle_i.value = 0xF
     dut.rst_n.value = 0
@@ -416,7 +460,7 @@ async def ltssm_scenarios(dut):
             await ClockCycles(dut.clk, 2)  # let the environment log the state
             break
     path = [s for s, _ in visits(log)]
-    assert path == ST, f"path to L0: {path}"
+    assert path == ST[:ST.index("L0") + 1], f"path to L0: {path}"
     for st, (mode, lpad, npad) in expected_tx.items():
         got = seen_tx[st]
         assert got[0] == mode, f"{st}: tx mode {got[0]}, expected {mode}"
@@ -481,6 +525,199 @@ async def ltssm_scenarios(dut):
     env.kill()
 
 
+async def _until(dut, log, cond, limit, what):
+    for _ in range(limit):
+        await RisingEdge(dut.clk)
+        if cond():
+            await Timer(1, unit="ps")
+            return
+    raise AssertionError(f"{what}: not reached in {limit} PCLKs; path {[s for s, _ in visits(log)][-12:]}")
+
+
+async def _to_l0(dut, partner, log, hs=None):
+    await ltssm_reset(dut)
+    env = cocotb.start_soon(ltssm_env(dut, partner, [0xF], log, hs))
+    await _until(dut, log, lambda: log and log[-1] == "L0", 40_000, "L0")
+    return env
+
+
+def _tx(dut):
+    return (int(dut.tx_mode_o.value), int(dut.tx_link_pad_o.value), int(dut.tx_lane_pad_o.value),
+            int(dut.tx_link_o.value), int(dut.tx_lane_o.value), int(dut.ctrl_o.value), int(dut.tx_on_o.value))
+
+
+@cocotb.test()
+async def ltssm_recovery(dut):
+    """Recovery and Hot Reset (§4.2.7.4, §4.2.7.5, §4.2.7.11), FAST_SIM timers."""
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    lanes = [0, 1, 2, 3]
+
+    def check_ts_tx(st, mode, ctrl):
+        m, lp, npad, link, lane, c, on = _tx(dut)
+        assert m == mode, f"{st}: tx mode {m}, expected {mode}"
+        assert lp == 0 and npad == 0 and link == LINK, f"{st}: Link PAD {lp:x} Lane PAD {npad:x} Link {link}"
+        assert [(lane >> (8 * l)) & 0xFF for l in range(NL)] == lanes, f"{st}: Lane numbers"
+        assert c == ctrl, f"{st}: Training Control {c:#x}, expected {ctrl:#x}"
+        assert on == 0xF, f"{st}: lanes on {on:x}"
+
+    # ---- 1. partner enters Recovery: TS1 arrives in L0 -> RcvrLock -> RcvrCfg -> Idle -> L0,
+    #         with the settings of each state; one IDLE Flit Handshake pulse per Idle substate
+    log, hs = [], []
+    p = Partner(dut)
+    env = await _to_l0(dut, p, log, hs)
+    assert [s for _, s in hs] == ["COMPLETE"], f"idle_hs pulses before L0: {hs}"
+    n0 = len(log)
+    p.l0_ts1 = True
+    await _until(dut, log, lambda: log[-1] == "RL", 200, "Recovery.RcvrLock after a TS1 in L0")
+    p.l0_ts1 = False
+    check_ts_tx("RL", TX_TS1, 0)
+    assert int(dut.link_up_o.value) == 1 and int(dut.hot_reset_o.value) == 0
+    await _until(dut, log, lambda: log[-1] == "RC", 2_000, "Recovery.RcvrCfg")
+    check_ts_tx("RC", TX_TS2, 0)
+    await _until(dut, log, lambda: log[-1] == "RI", 2_000, "Recovery.Idle")
+    assert int(dut.tx_mode_o.value) == TX_FLIT and int(dut.link_up_o.value) == 1
+    await _until(dut, log, lambda: log[-1] == "L0", 2_000, "L0 after Recovery")
+    path = [s for s, _ in visits(log[n0:])]
+    assert path == ["L0", "RL", "RC", "RI", "L0"], f"Recovery path {path}"
+    # §4.2.7.4.4 (8b/10b): lane-to-lane deskew done before Recovery.RcvrCfg is left; here it takes 600 PCLKs
+    p.dk_delay = 600
+    n0 = len(log)
+    p.l0_ts1 = True
+    await _until(dut, log, lambda: log[-1] == "RL", 200, "Recovery.RcvrLock (slow deskew)")
+    p.l0_ts1 = False
+    await _until(dut, log, lambda: log[-1] == "L0", 4_000, "L0 after Recovery with a slow deskew")
+    v = visits(log[n0:])
+    rc = [i for i, (st, _) in enumerate(v) if st == "RC"][0]
+    assert v[rc + 1][1] - v[rc][1] >= 600, f"Recovery.RcvrCfg left before deskew was done: {v}"
+    p.dk_delay = 0
+    assert [s for _, s in hs] == ["COMPLETE", "RC"], f"idle_hs pulses: {hs}"
+    # ---- 2. directed: retrain_i in L0 -> Recovery (and back to L0)
+    n0 = len(log)
+    dut.retrain_i.value = 1
+    await RisingEdge(dut.clk)
+    dut.retrain_i.value = 0
+    await _until(dut, log, lambda: log[-1] == "L0" and "RL" in log[n0:], 4_000, "L0 after a directed Recovery")
+    # ---- 3. Electrical Idle inferred on all configured lanes for 128 us (FAST_SIM: T_EI) -> Recovery
+    n0 = len(log)
+    p.ei = True
+    await _until(dut, log, lambda: log[-1] == "RL", T["EI"] + 50, "Recovery on inferred Electrical Idle")
+    v = visits(log[n0:])
+    assert v[0][0] == "L0" and v[1][0] == "RL" and T["EI"] <= v[1][1] <= T["EI"] + 4, f"inferred EI after {v}"
+    p.ei = False
+    await _until(dut, log, lambda: log[-1] == "L0", 4_000, "L0 after inferred Electrical Idle")
+    env.kill()
+
+    # ---- 4. Recovery.RcvrLock timeouts (24 ms): partner silent -> Detect; partner sends TS1 with our
+    #         numbers on one lane only (never eight on all lanes) -> Configuration.Linkwidth.Start
+    for mode, nxt in (("silent", "DQ"), ("lane0", "LWS")):
+        log = []
+        p = Partner(dut)
+        env = await _to_l0(dut, p, log)
+        p.rl = mode
+        dut.retrain_i.value = 1
+        await RisingEdge(dut.clk)
+        dut.retrain_i.value = 0
+        await _until(dut, log, lambda: len(visits(log)) >= 2 and visits(log)[-2][0] == "RL", T["RL"] + 100,
+                     f"Recovery.RcvrLock timeout ({mode})")
+        v = visits(log)
+        assert v[-1][0] == nxt and v[-1][1] - v[-2][1] == T["RL"] + 1, f"RcvrLock ({mode}) -> {v[-1]}, {v[-2]}"
+        if nxt == "LWS":
+            assert int(dut.link_up_o.value) == 1, "LinkUp must stay 1 on Recovery -> Configuration"
+            assert int(dut.tx_on_o.value) == 0xF
+            # the partner goes on with Configuration: the Link comes back to L0 with LinkUp held
+            p.rl = "ts1"
+            await _until(dut, log, lambda: log[-1] == "L0", 20_000, "L0 after Recovery -> Configuration")
+            path = [s for s, _ in visits(log)]
+            assert path[-7:] == ["LWS", "LWA", "LNW", "LNA", "COMPLETE", "IDLE", "L0"], path
+        env.kill()
+
+    # ---- 5. Recovery.RcvrCfg timeout (48 ms at 2.5 GT/s): partner keeps sending TS1 -> Detect
+    log = []
+    p = Partner(dut)
+    env = await _to_l0(dut, p, log)
+    p.rc = "ts1"
+    p.l0_ts1 = True
+    await _until(dut, log, lambda: len(visits(log)) >= 2 and visits(log)[-2][0] == "RC", T["RC"] + 20_000,
+                 "Recovery.RcvrCfg timeout")
+    v = visits(log)
+    assert v[-1][0] == "DQ" and v[-1][1] - v[-2][1] == T["RC"] + 1, f"RcvrCfg timeout: {v[-3:]}"
+    env.kill()
+
+    # ---- 6. Idle substates time out (2 ms): first to Recovery.RcvrLock (idle_to_rlock_transitioned
+    #         becomes FFh at 2.5 GT/s), the second time to Detect (§4.2.7.3.6, §4.2.7.4.5)
+    log = []
+    p = Partner(dut)
+    p.ri = "silent"
+    env = await _to_l0(dut, p, log)
+    p.l0_ts1 = True
+    await _until(dut, log, lambda: log[-1] == "RI", 4_000, "Recovery.Idle")
+    p.l0_ts1 = False
+    await _until(dut, log, lambda: log[-1] == "DQ", 3 * T["CFG"] + 4_000, "Detect after two Idle timeouts")
+    v = visits(log)
+    names = [s for s, _ in v]
+    i = names.index("RI")
+    assert names[i:i + 5] == ["RI", "RL", "RC", "RI", "DQ"], names[i:]
+    assert v[i + 1][1] - v[i][1] == T["CFG"] + 1 and v[i + 4][1] - v[i + 3][1] == T["CFG"] + 1
+    env.kill()
+    # Configuration.Idle: the partner never sends IDLE Flits -> Recovery.RcvrLock after 2 ms
+    log = []
+    p = Partner(dut, stop="IDLE")
+    await ltssm_reset(dut)
+    env = cocotb.start_soon(ltssm_env(dut, p, [0xF], log))
+    await _until(dut, log, lambda: len(visits(log)) >= 2 and visits(log)[-2][0] == "IDLE", 40_000,
+                 "Configuration.Idle timeout")
+    v = visits(log)
+    assert v[-1][0] == "RL" and v[-1][1] - v[-2][1] == T["CFG"] + 1, f"Configuration.Idle timeout -> {v[-2:]}"
+    env.kill()
+
+    # ---- 7. Recovery.Idle -> Configuration: two TS1 with Lane number PAD
+    log = []
+    p = Partner(dut)
+    p.ri = "pad"
+    env = await _to_l0(dut, p, log)
+    p.l0_ts1 = True
+    await _until(dut, log, lambda: log[-1] == "LWS", 4_000, "Configuration from Recovery.Idle")
+    assert [s for s, _ in visits(log)][-3:] == ["RC", "RI", "LWS"]
+    assert int(dut.link_up_o.value) == 1
+    env.kill()
+
+    # ---- 8. Hot Reset, Flit Mode: Hot Reset bit in the TS2 of Recovery.RcvrCfg -> Recovery.Idle ->
+    #         Hot Reset at once (no L0), LinkUp = 0, TS1 with the Hot Reset bit; the partner's TS1 hold
+    #         it; 2 ms after they stop -> Detect
+    log = []
+    p = Partner(dut)
+    p.rc_hr = True
+    env = await _to_l0(dut, p, log)
+    p.l0_ts1 = True
+    await _until(dut, log, lambda: log[-1] == "HR", 4_000, "Hot Reset (Flit Mode)")
+    assert [s for s, _ in visits(log)][-4:] == ["RL", "RC", "RI", "HR"]
+    assert sum(1 for s in log if s == "RI") <= 2, "Recovery.Idle must go to Hot Reset at once"
+    check_ts_tx("HR", TX_TS1, 1)
+    assert int(dut.link_up_o.value) == 0 and int(dut.hot_reset_o.value) == 1
+    await ClockCycles(dut.clk, 3 * T["CFG"])          # held by the partner's TS1 for 3 x 2 ms
+    assert log[-1] == "HR", "Hot Reset must be held while TS1 with the Hot Reset bit arrive"
+    n_stop = len(log)
+    p.hr_send = False
+    await _until(dut, log, lambda: log[-1] == "DQ", T["CFG"] + 100, "Detect after Hot Reset")
+    dur = len(log) - 1 - n_stop
+    assert T["CFG"] - 8 <= dur <= T["CFG"] + 4, f"Hot Reset left {dur} PCLKs after the last TS1"
+    env.kill()
+
+    # ---- 9. Hot Reset, Non-Flit Mode: two TS1 with the Hot Reset bit in Recovery.Idle
+    log = []
+    p = Partner(dut, rate=0x2E)        # no Flit Mode Supported
+    p.ri = "hr_ts1"
+    env = await _to_l0(dut, p, log)
+    assert int(dut.flit_mode_o.value) == 0
+    p.l0_ts1 = True
+    await _until(dut, log, lambda: log[-1] == "HR", 4_000, "Hot Reset (Non-Flit Mode)")
+    assert [s for s, _ in visits(log)][-2:] == ["RI", "HR"]
+    check_ts_tx("HR", TX_TS1, 1)
+    p.hr_send = False
+    await _until(dut, log, lambda: log[-1] == "DQ", T["CFG"] + 200, "Detect after Hot Reset (Non-Flit)")
+    env.kill()
+
+
 # =============================================================================== pytest
 def test_tx():
     run_cocotb(filelist="dv/test/mac_blocks/tx.f", toplevel="p6_tx", parameters={"NL": NL},
@@ -495,4 +732,10 @@ def test_pipe_ctrl():
 def test_ltssm():
     run_cocotb(filelist="dv/test/mac_blocks/ltssm.f", toplevel="p6_ltssm",
                parameters={"NL": NL, "FAST_SIM": 1}, test_module="dv.test.mac_blocks.test_mac_ctrl",
-               testcase="ltssm_scenarios", expect_tests=1)
+               testcase="ltssm_scenarios", expect_tests=1, defines={"P6_CHECKS": 1}, build_args=["--assert"])
+
+
+def test_ltssm_recovery():
+    run_cocotb(filelist="dv/test/mac_blocks/ltssm.f", toplevel="p6_ltssm",
+               parameters={"NL": NL, "FAST_SIM": 1}, test_module="dv.test.mac_blocks.test_mac_ctrl",
+               testcase="ltssm_recovery", expect_tests=1, defines={"P6_CHECKS": 1}, build_args=["--assert"])

@@ -8,6 +8,11 @@ Cases:
   errors     UR completions (read outside the BARs, Cfg to Function 1, MSE Clear), a malformed TLP
              (MWr longer than Max_Payload_Size) dropped and flagged, and traffic still fine after
   backpressure  the application is slow and often refuses Non-Posted requests; small VIP credits
+  recovery   (M8) Recovery entered by the VIP and by the DUT while random reads and writes run: no TLP
+             lost or repeated, no credit error, all requests complete (§4.2.7.4, §4.2.3.4.2.1.1)
+  hot_reset  (M8) the Root Port directs a Hot Reset after traffic: the Endpoint passes Hot Reset, its
+             configuration registers return to their defaults (DL_Down of an Upstream Port, §2.9.1),
+             the Link trains again, the Root Complex enumerates again and traffic is checked again
 """
 
 from __future__ import annotations
@@ -75,7 +80,9 @@ class CoreTest(uvm_test):
         self.app = AppMemory(cocotb.top, random.Random(c["seed"] + 2), BAR_BITS,
                              ready_prob=c.get("ready_prob", 1.0), np_ok_prob=c.get("np_ok_prob", 1.0))
         self.ev = dict(malformed=0, ur=0, msg=0, rx_overflow=0, prefix=0, fc_err=0, protocol_err=0, rollover=0,
-                       replay=0, rx_invalid=0)
+                       replay=0, rx_invalid=0, seq_tmo=0)
+        self.dut_recoveries = 0
+        self.hot_reset_seen = False
         self.logger.info("test config (seed included; rerun with SEED=n): %s", c)
         if c.get("crc"):
             # flits with 4 bad bytes in both directions: CRC fails, Nak, replay (§4.2.3.4.2) under the TLPs
@@ -99,8 +106,19 @@ class CoreTest(uvm_test):
 
     async def _watch(self):
         dut = cocotb.top
+        prev = 0
         while True:
             await RisingEdge(dut.pclk)
+            st = int(dut.ltssm_state.value)
+            if prev == 10 and st == 11:          # L0 -> Recovery.RcvrLock
+                self.dut_recoveries += 1
+            prev = st
+            if int(dut.hot_reset.value) and not self.hot_reset_seen:
+                self.hot_reset_seen = True
+                await ClockCycles(dut.pclk, 10)  # LinkUp register + reset synchronizer; Hot Reset lasts >= 2 ms
+                # §2.9.1: DL_Down of an Upstream Port resets the PCI Express registers
+                self.cfg_in_reset = (int(dut.cfg_mse.value), int(dut.cfg_bme.value), int(dut.cfg_own_id.value),
+                                     int(dut.link_up.value), int(dut.dl_up.value))
             for k in self.ev:
                 self.ev[k] += int(getattr(dut, "ev_" + k).value)
 
@@ -116,11 +134,38 @@ class CoreTest(uvm_test):
                              f"tl {self.tl.stats} q {[len(q) for q in self.tl.q.values()]} app {self.app.stats} "
                              f"ev {self.ev} dut tx count {int(dut.tx_tlp_count.value)}")
 
+    async def _retrains(self):
+        """Recovery while the random reads / writes run: VIP, DUT, VIP."""
+        dut = cocotb.top
+        vip = self.env.vip.partner
+        self.rcv_busy = []
+        for k, who in enumerate(("vip", "dut", "vip")):
+            await ClockCycles(dut.pclk, 1_500)
+            while not (int(dut.ltssm_state.value) == 10 and vip.in_l0 and self.fl.tx_phase == "NORMAL"):
+                await ClockCycles(dut.pclk, 10)
+            self.logger.info("Recovery %d started by the %s", k + 1, who)
+            self.rcv_busy.append(self.rc.busy)       # requests still running
+            if who == "vip":
+                vip.retrain()
+            else:
+                dut.retrain_req.value = 1
+                await RisingEdge(dut.pclk)
+                dut.retrain_req.value = 0
+
+    async def _wait_dl_active(self):
+        dut = cocotb.top
+        for _ in range(2000):
+            await ClockCycles(dut.pclk, 100)
+            if self.fl.dl == DL_ACTIVE and int(dut.dl_state.value) == 4:
+                return
+        raise AssertionError("no DL_Active")
+
     async def run_phase(self):
         self.raise_objection()
         dut = cocotb.top
         c = self.cfg
         cocotb.start_soon(Clock(dut.pclk, PCLK_NS, unit="ns").start())
+        dut.retrain_req.value = 0
         dut.rst_n.value = 0
         await ClockCycles(dut.pclk, 5)
         dut.rst_n.value = 1
@@ -137,8 +182,34 @@ class CoreTest(uvm_test):
         self.res = {}
         if c["case"] == "errors":
             await self._run_seq(self._errors(), 400_000)
+        rcv_task = cocotb.start_soon(self._retrains()) if c["case"] == "recovery" else None
         await self._run_seq(self.rc.random_rw(c["n"], self.rng, max_reads=c.get("max_reads", 16),
                                               results=self.res), c.get("cycles", 3_000_000))
+        if rcv_task is not None:
+            await rcv_task
+        if c["case"] == "hot_reset":
+            # the Root Port (VIP) is directed to Hot Reset and lets go once it is there (§4.2.7.11)
+            vip = self.env.vip.partner
+            self.enum1 = dict(self.rc.enum)
+            vip.set_hot_reset(True)
+            for _ in range(20_000):
+                await ClockCycles(dut.pclk, 10)
+                if vip.state == "Hot Reset":
+                    break
+            vip.set_hot_reset(False)
+            for _ in range(20_000):
+                await ClockCycles(dut.pclk, 10)
+                if self.hot_reset_seen and int(dut.hot_reset.value) == 0:
+                    break
+            await self._wait_dl_active()
+            assert not self.rc.outstanding, self.rc.outstanding
+            # the application behind the BARs resets with the link: its memory starts empty again, as the
+            # Root Complex expects after a new enumeration
+            self.app.mem = {b: Memory() for b in BAR_BITS}
+            await self._run_seq(self.rc.enumerate_ep(), 400_000)
+            self.res = {}
+            await self._run_seq(self.rc.random_rw(c["n"], self.rng, max_reads=c.get("max_reads", 16),
+                                                  results=self.res), c.get("cycles", 3_000_000))
         await ClockCycles(dut.pclk, 500)
         self.logger.info("enum %s", {k: v for k, v in self.rc.enum.items() if k != "bars"})
         self.logger.info("bars %s", self.rc.enum.get("bars"))
@@ -194,6 +265,20 @@ class CoreTest(uvm_test):
         assert self.app.stats["mrd"] >= r["reads"] and self.app.stats["mwr"] >= r["writes"], self.app.stats
         ev = self.ev
         assert ev["rx_overflow"] == 0 and ev["fc_err"] == 0 and ev["protocol_err"] == 0 and ev["rollover"] == 0, ev
+        assert ev["seq_tmo"] == 0, ev
+        vip = self.env.vip.partner
+        if c["case"] == "recovery":
+            assert self.rcv_busy == [True] * 3, f"Recovery not during traffic: {self.rcv_busy}"
+            assert self.dut_recoveries == 3 == vip.stats["recoveries"], (self.dut_recoveries, vip.stats)
+            assert self.fl.stats["idle_handshakes"] == 4, self.fl.stats
+        else:
+            assert self.dut_recoveries == (1 if c["case"] == "hot_reset" else 0), self.dut_recoveries
+        if c["case"] == "hot_reset":
+            assert self.hot_reset_seen and vip.stats["hot_resets"] == 1, vip.stats
+            assert self.cfg_in_reset == (0, 0, 0, 0, 0), \
+                f"in Hot Reset: MSE, BME, Bus/Device, LinkUp, DL_Up = {self.cfg_in_reset}"
+            bars = lambda en: [(b["index"], b["base"], b["size"]) for b in en["bars"]]  # noqa: E731
+            assert self.enum1.get("done") and bars(self.enum1) == bars(e), (bars(self.enum1), bars(e))
         assert self.tl.stats["rx_overflow"] == 0
         if c["case"] == "errors":
             assert self.err == dict(mrd_outside=1, cfg_fn1=1, mrd_mse_off=1, mrd_after=0), self.err
@@ -214,6 +299,8 @@ CASES = {
     "x16_enum_rw": dict(lanes=16, case="enum_rw", n=1000),
     "x4_errors": dict(lanes=4, case="errors", n=200),
     "x4_crc_errors": dict(lanes=4, case="enum_rw", n=400, crc=0.04),
+    "x4_recovery": dict(lanes=4, case="recovery", n=1000),
+    "x4_hot_reset": dict(lanes=4, case="hot_reset", n=200),
     "x4_backpressure": dict(lanes=4, case="backpressure", n=400, ready_prob=0.4, np_ok_prob=0.5,
                             idle_prob=0.5, rc_adv={"P": [8, 40], "NP": [4, 4], "CPL": [8, 40]},
                             dut_fc=dict(P_HDR=8, P_DATA=40, NP_HDR=4, NP_DATA=4, CPL_HDR=8, CPL_DATA=40)),

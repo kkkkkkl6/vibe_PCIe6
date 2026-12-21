@@ -17,7 +17,10 @@ SPEC_TIMEOUTS_US = {
     "polling_active": 24_000,
     "polling_config": 48_000,
     "cfg_lw_start": 24_000,    # Configuration.Linkwidth.Start
-    "cfg_2ms": 2_000,          # other Configuration substates
+    "cfg_2ms": 2_000,          # other Configuration substates, Recovery.Idle, Hot Reset
+    "rcv_lock": 24_000,        # Recovery.RcvrLock
+    "rcv_cfg": 48_000,         # Recovery.RcvrCfg
+    "ei_infer": 128,           # L0: Electrical Idle inferred (§4.2.5.4)
 }
 FAST_TIMEOUTS_US = {
     "detect_quiet": 2,
@@ -26,6 +29,9 @@ FAST_TIMEOUTS_US = {
     "polling_config": 400,
     "cfg_lw_start": 200,
     "cfg_2ms": 40,
+    "rcv_lock": 200,
+    "rcv_cfg": 400,
+    "ei_infer": 16,
 }
 
 

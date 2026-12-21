@@ -112,6 +112,7 @@ class TransactionLayer:
     # =============================================================== TX
     def send(self, tlp) -> None:
         """Queue a TLP (refmodel.tlp.Tlp or bytes)."""
+        self.check_link()
         b = tlp.to_bytes() if isinstance(tlp, tlpmod.Tlp) else bytes(tlp)
         k = fc_class(b)
         if k is None:
@@ -178,6 +179,7 @@ class TransactionLayer:
 
     def _pull_area(self) -> bytes | None:
         """Called by the flit layer when it can send a Payload Flit: 236 TLP bytes or None."""
+        self.check_link()
         while True:
             self.areas.extend(a for a, _ in self.packer.flits_ready())
             if self.areas:
@@ -199,6 +201,7 @@ class TransactionLayer:
 
     # =============================================================== RX
     def _rx_area(self, area: bytes) -> None:
+        self.check_link()
         for t in self.extractor.feed(area):
             k = fc_class(t)
             h, d = tlp_credits(t)
@@ -213,6 +216,7 @@ class TransactionLayer:
 
     def service(self) -> list[bytes]:
         """TLPs for the owner, in arrival order; their buffer space is freed now."""
+        self.check_link()
         out = []
         if self.rx_q and self.rng.random() < self.cfg.service_prob:
             while self.rx_q and len(out) < self.cfg.service_max:
@@ -229,6 +233,7 @@ class TransactionLayer:
     # =============================================================== FC DLLPs
     def _next_dllp(self) -> int:
         """UpdateFC (shared) for the next type with finite credits, rotating P, NP, Cpl."""
+        self.check_link()
         for _ in range(3):
             k = FC_TYPES[self.upd_idx % 3]
             self.upd_idx += 1
@@ -263,6 +268,8 @@ class TransactionLayer:
 
     # =============================================================== link status
     def check_link(self) -> None:
-        """Call once per flit: on Physical LinkUp = 0 everything goes back to its defaults."""
-        if not self.fl.link_up and self.tx_fc is not None:
+        """Physical LinkUp = 0 (DL_Down) since the last call: everything goes back to its defaults
+        (§2.9.1). Uses the FlitLink's reset count, since LinkUp may already be 1 again."""
+        if self.link_epoch is not None and self.link_epoch != self.fl.epoch:
             self._reset()
+        self.link_epoch = self.fl.epoch

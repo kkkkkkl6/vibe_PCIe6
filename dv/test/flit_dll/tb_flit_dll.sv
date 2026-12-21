@@ -10,6 +10,7 @@ module tb_flit_dll
     input  logic             rst_n,
     input  logic             link_up,
     input  logic             in_l0,
+    input  logic             idle_hs,          // LTSSM enters Configuration.Idle / Recovery.Idle
     input  logic             tx_take,
     output logic [8*256-1:0] tx_flit,
     input  logic             rx_flit_valid,
@@ -27,7 +28,8 @@ module tb_flit_dll
     output logic             ev_nak_tx,
     output logic             ev_rx_invalid,
     output logic             ev_protocol_err,
-    output logic             ev_rollover
+    output logic             ev_rollover,
+    output logic             ev_seq_tmo
 );
 
   logic [8*14-1:0] idle_tail;
@@ -46,6 +48,7 @@ module tb_flit_dll
       .rst_n            (rst_n),
       .link_up_i        (link_up),
       .in_l0_i          (in_l0),
+      .idle_hs_i        (idle_hs),
       .idle_tail_i      (idle_tail),
       .tx_take_i        (tx_take),
       .tx_flit_o        (tx_flit),
@@ -69,7 +72,8 @@ module tb_flit_dll
       .ev_nak_tx_o      (ev_nak_tx),
       .ev_rx_invalid_o  (ev_rx_invalid),
       .ev_protocol_err_o(ev_protocol_err),
-      .rollover_o       (ev_rollover)
+      .rollover_o       (ev_rollover),
+      .seq_tmo_o        (ev_seq_tmo)
   );
 
   p6_dll u_dll (

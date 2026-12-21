@@ -4,6 +4,9 @@
   phases, Flit Sequence Numbers, Ack / Standard Nak scheduling, the Ack/Nak/Discard rules, the TX
   Retry Buffer, replay on Nak and on replay timeout. The variable names are the spec's.
   Selective Nak is not modeled yet (M8): this side never sends one and treats one as an error.
+  Recovery: the partner calls enter_idle_handshake() when its LTSSM enters Configuration.Idle or
+  Recovery.Idle; recovery_req is raised on a REPLAY_NUM rollover (§4.2.3.4.2.1.7) and after 256
+  flits in the Sequence Number Handshake Phase (§4.2.3.4.2.1.2) and taken by the partner in L0.
 
   Data Link Layer (§3.2-3.4): DL_Inactive -> DL_Feature -> DL_Init (FC_INIT1, FC_INIT2) ->
   DL_Active, the Data Link Feature DLLP, and the six InitFC1 / InitFC2 DLLPs of Flit Mode.
@@ -108,7 +111,8 @@ class FlitLink:
         self.errors: list[str] = []
         self.stats = dict(tx_flits=0, tx_payload=0, tx_nop=0, tx_replayed=0, tx_acks=0, tx_naks=0,
                           rx_flits=0, rx_invalid=0, rx_payload_ok=0, rx_naks=0, rx_acks=0, replays=0,
-                          replay_timeouts=0, discarded=0, protocol_errors=0)
+                          replay_timeouts=0, discarded=0, protocol_errors=0, rollovers=0, seq_timeouts=0,
+                          idle_handshakes=0)
         self.link_up = False
         self.in_l0 = False
         self._reset()
@@ -117,9 +121,12 @@ class FlitLink:
     def _reset(self) -> None:
         """DL_Inactive: everything back to its default value (§3.2.1, §4.2.3.4.2.1 Flags and Counters)."""
         self.dl = DL_INACTIVE
+        self.epoch = getattr(self, "epoch", -1) + 1   # counts link resets (DL_Inactive), for the TL
         self.tx_phase = PH_IDLE
         self.rx_phase = PH_IDLE
         self.rx_idle_run = 0
+        self.recovery_req = False   # this side asks its LTSSM for Recovery
+        self.seq_phase_flits = 0    # flits sent in the Sequence Number Handshake Phase
         # transmitter
         self.NEXT_TX_FLIT_SEQ_NUM = 1
         self.TX_ACKNAK_FLIT_SEQ_NUM = 1023
@@ -176,6 +183,26 @@ class FlitLink:
             self._dl_goto(DL_FEATURE)   # this Port supports the Data Link Feature Exchange (§3.2.1)
         if in_l0 and self.tx_phase == PH_IDLE:
             self.tx_phase = PH_SEQ       # §4.2.3.4.2.1.1: the Transmitter moves on when the LTSSM enters L0
+
+    def enter_idle_handshake(self) -> None:
+        """§4.2.3.4.2.1.1: 'A Port enters this phase when the LTSSM enters Configuration.Idle or
+        Recovery.Idle'. Both directions start the handshake again; sequence numbers, the TX Retry
+        Buffer and the receiver's numbers are kept. The counts that end the Sequence Number
+        Handshake Phase start over."""
+        self.tx_phase = PH_IDLE
+        self.rx_phase = PH_IDLE
+        self.rx_idle_run = 0
+        self.tx_explicit_nz = 0
+        self.tx_acks_nz_after_rx = 0
+        self.rx_explicit_nz_seen = False
+        self.seq_phase_flits = 0
+        self.recovery_req = False
+        # IDLE Flits are sent now: the next flit's prior flit is not a Payload Flit, and runs of
+        # Explicit / Nak flits are broken
+        self.prior_tx_payload = False
+        self.CONSECUTIVE_TX_EXPLICIT_SEQ_NUM_FLITS = 0
+        self.CONSECUTIVE_TX_NAK_FLITS = 0
+        self.stats["idle_handshakes"] += 1
 
     # =============================================================== Data Link Layer: DLLPs
     def _dllp_fc(self, kind: int, shared: bool, fc: Fc) -> int:
@@ -237,12 +264,17 @@ class FlitLink:
         if self.tx_phase == PH_IDLE:
             return IDLE_FLIT
         self.tx_count += 1
+        if self.tx_phase == PH_SEQ:
+            self.seq_phase_flits += 1
+            if self.seq_phase_flits == 256:     # §4.2.3.4.2.1.2 (8b/10b): still in this phase -> Recovery
+                self.stats["seq_timeouts"] += 1
+                self.recovery_req = True
         cmd = self._choose_cmd()
         explicit = cmd == ReplayCmd.EXPLICIT_SEQ
-        # Flit Replay Transmit Rules 0 / 2: a scheduled replay starts on an Explicit flit
+        # Flit Replay Transmit Rules 0 / 2 (§4.2.3.4.2.1.7): a scheduled replay starts on an Explicit flit
+        # when CONSECUTIVE_TX_NAK_FLITS is 0 or > 2; no other condition, also in the handshake phase
         if explicit and self.REPLAY_SCHEDULED and not self.REPLAY_IN_PROGRESS and \
-                (self.CONSECUTIVE_TX_NAK_FLITS == 0 or self.CONSECUTIVE_TX_NAK_FLITS > 2) and \
-                (self.tx_phase == PH_NORMAL or self.CONSECUTIVE_TX_EXPLICIT_SEQ_NUM_FLITS == 0):
+                (self.CONSECUTIVE_TX_NAK_FLITS == 0 or self.CONSECUTIVE_TX_NAK_FLITS > 2):
             if self.FLIT_REPLAY_NUM < self.cfg.max_replay_num:
                 self.FLIT_REPLAY_NUM += 2      # 2.5 GT/s: incremented by 2
                 self.REPLAY_IN_PROGRESS = True
@@ -253,7 +285,9 @@ class FlitLink:
             else:
                 self.FLIT_REPLAY_NUM = (self.FLIT_REPLAY_NUM + 2) % 8
                 self.REPLAY_SCHEDULED = False
-                self._err("REPLAY_NUM Rollover: the Port must enter Recovery (not modeled)")
+                self.stats["rollovers"] += 1          # REPLAY_NUM Rollover: the Port must enter Recovery
+                self.recovery_req = True
+                self.log.info("REPLAY_NUM rollover: Recovery requested")
         # flit contents
         hold = not explicit and self._gap()   # see _gap(): no Payload Flit with an implicit number now
         if hold:

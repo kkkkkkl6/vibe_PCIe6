@@ -268,7 +268,8 @@ class RootComplex:
     # =============================================================== enumeration
     def enumerate_ep(self):
         """Generator: enumerate the Endpoint at bus ep_bus. Results in self.enum."""
-        e = self.enum
+        self.enum = e = {}       # a new enumeration starts from nothing (e.g. after a Hot Reset)
+        self.ep_id = None        # not known until the first CfgWr (again after a reset of the Endpoint)
         r = yield self.cfg_rd(0x00)
         if r.status != CPL_SC:
             self._err(f"CfgRd of Vendor ID failed, status {r.status}")

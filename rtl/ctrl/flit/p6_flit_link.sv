@@ -10,8 +10,11 @@
 // The variable names are the spec's (flags and counters of §4.2.3.4.2.1). The TX Retry Buffer is a
 // circular buffer of the unacknowledged Payload Flits (TLP bytes only); their Flit Sequence Numbers
 // are consecutive, so only the oldest one is stored (head_seq_q). MAX_UNACKNOWLEDGED_FLITS = DEPTH.
-// Not built yet: Selective Nak (received ones are logged as errors), Flit_Marker, Recovery entry on
-// REPLAY_NUM rollover (flagged on rollover_o).
+// The IDLE Flit Handshake Phase is entered again when the LTSSM enters Configuration.Idle or
+// Recovery.Idle (idle_hs_i); the retry state is kept. Recovery is requested (rollover_o, seq_tmo_o) on
+// a REPLAY_NUM rollover (§4.2.3.4.2.1.7) and after 256 flits in the Sequence Number Handshake Phase
+// (§4.2.3.4.2.1.2, 8b/10b). Not built yet: Selective Nak (received ones are logged as errors),
+// Flit_Marker.
 module p6_flit_link
   import p6_fields_pkg::*;
 #(
@@ -25,6 +28,7 @@ module p6_flit_link
     // from the MAC / LTSSM
     input  logic              link_up_i,
     input  logic              in_l0_i,
+    input  logic              idle_hs_i,       // LTSSM enters Configuration.Idle / Recovery.Idle
     input  logic [8*14-1:0]   idle_tail_i,     // CRC + ECC of an IDLE Flit (p6_idle_flit)
     input  logic              tx_take_i,
     output logic [8*256-1:0]  tx_flit_o,
@@ -51,7 +55,8 @@ module p6_flit_link
     output logic              ev_nak_tx_o,
     output logic              ev_rx_invalid_o,
     output logic              ev_protocol_err_o,
-    output logic              rollover_o       // REPLAY_NUM rollover: Recovery needed (not built yet)
+    output logic              rollover_o,      // REPLAY_NUM rollover: the Port must enter Recovery
+    output logic              seq_tmo_o        // 256 flits in the Sequence Number Handshake: Recovery
 );
 
   localparam int unsigned AW = $clog2(DEPTH);
@@ -106,6 +111,10 @@ module p6_flit_link
   logic [3:0] expl_nz_q;                // Explicit flits sent with a non-zero number (to 9)
   logic [1:0] acks_nz_q;                // Ack flits sent with a non-zero number, after one was received
   logic rx_expl_nz_q;
+  logic [8:0] seq_cnt_q;                // flits sent in the Sequence Number Handshake Phase
+  // the flit decided at the last take and now waiting in tx_flit_o (see idle_hs_i)
+  logic bld_q, bld_idle_q, bld_payload_q, bld_prior_q, bld_new_q;
+  logic [9:0] lw_prev_q;                // last_wire_q before that flit was decided
   // TX Retry Buffer
   logic [8*236-1:0] mem[DEPTH];
   logic [AW-1:0] head_q;
@@ -395,8 +404,9 @@ module p6_flit_link
         else want = (RS_d || RIP_d || CE_d != 0 || gap(RIP_d, rp_d, cnt_d, head_seq_d, NEXT_TX_d, last_wire_q) ||
                      NAK_IGNORE_d != 0) && CE_d < 3'd3 && (CN_d == 0 || CN_d > 3'd2);
         b_cmd = want ? CMD_EXPL : (NAK_SCHED_d ? CMD_NAK : CMD_ACK);
-        // Flit Replay Transmit Rules 0 / 2: a scheduled replay starts on an Explicit flit
-        if (want && RS_d && !RIP_d && (CN_d == 0 || CN_d > 3'd2) && (tx_phase_d == PH_NORMAL || CE_d == 0)) begin
+        // Flit Replay Transmit Rules 0 / 2: a scheduled replay starts on an Explicit flit when
+        // CONSECUTIVE_TX_NAK_FLITS is 0 or > 2 (no other condition, also in the Sequence Number Handshake)
+        if (want && RS_d && !RIP_d && (CN_d == 0 || CN_d > 3'd2)) begin
           RS_d = 1'b0;
           if (32'(REPLAY_NUM_d) < MAX_REPLAY_NUM) begin
             REPLAY_NUM_d = REPLAY_NUM_d + 3'd2;  // incremented by 2 at 2.5 GT/s
@@ -465,6 +475,37 @@ module p6_flit_link
       end
     end
 
+    // ------------------------------------------------------------- LTSSM enters Configuration.Idle or
+    // Recovery.Idle: IDLE Flit Handshake Phase again, both directions (§4.2.3.4.2.1.1). The handshake
+    // counters start over; sequence numbers and the TX Retry Buffer are kept.
+    if (idle_hs_i) begin
+      tx_phase_d = PH_IDLE;
+      // The flit decided at the last take in L0 was never sent (the LTSSM left L0 first). If it is a
+      // Payload Flit, it goes out first after the handshake, from the TX Retry Buffer (not a replay:
+      // FLIT_REPLAY_NUM does not change), so the receiver sees the numbers in order.
+      if (bld_payload_q && !bld_idle_q) begin
+        if (bld_new_q) begin
+          if (cnt_d != 0) begin
+            rp_d = cnt_d - 1'b1;
+            RIP_d = 1'b1;
+          end
+        end else if (rp_d != 0) begin
+          rp_d = rp_d - 1'b1;
+          RIP_d = 1'b1;
+        end
+        last_wire_d = lw_prev_q;
+      end
+      // IDLE Flits go out now: they are not Payload, Explicit or Nak flits (Table 4-17)
+      prior_d = 1'b0;
+      CE_d = '0;
+      CN_d = '0;
+      rx_phase_d = 1'b0;
+      rx_idle_run_d = '0;
+      expl_nz_d = '0;
+      acks_nz_d = '0;
+      rx_expl_nz_d = 1'b0;
+    end
+
     // ------------------------------------------------------------- Physical LinkUp = 0: DL_Inactive
     if (!link_up_i) begin
       tx_phase_d = PH_IDLE;
@@ -507,7 +548,6 @@ module p6_flit_link
   end
 
   // =================================================================== build the next flit
-  logic bld_q, bld_idle_q, bld_payload_q, bld_prior_q;
   logic [1:0] bld_cmd_q;
   logic [9:0] bld_seq_q;
   logic [31:0] bld_dllp_q;
@@ -564,6 +604,7 @@ module p6_flit_link
       expl_nz_q     <= '0;
       acks_nz_q     <= '0;
       rx_expl_nz_q  <= 1'b0;
+      seq_cnt_q     <= '0;
       head_q        <= '0;
       cnt_q         <= '0;
       rp_q          <= '0;
@@ -578,6 +619,8 @@ module p6_flit_link
       bld_q         <= 1'b0;
       bld_idle_q    <= 1'b1;
       bld_payload_q <= 1'b0;
+      bld_new_q     <= 1'b0;
+      lw_prev_q     <= 10'd1023;
       bld_prior_q   <= 1'b0;
       bld_cmd_q     <= '0;
       bld_seq_q     <= '0;
@@ -610,6 +653,9 @@ module p6_flit_link
       expl_nz_q     <= expl_nz_d;
       acks_nz_q     <= acks_nz_d;
       rx_expl_nz_q  <= rx_expl_nz_d;
+      // flits sent in the Sequence Number Handshake Phase (§4.2.3.4.2.1.2: Recovery after 256)
+      if (tx_phase_d != PH_SEQ) seq_cnt_q <= '0;
+      else if (build && seq_cnt_q != 9'h1FF) seq_cnt_q <= seq_cnt_q + 9'd1;
       head_q        <= head_d;
       cnt_q         <= cnt_d;
       rp_q          <= rp_d;
@@ -626,13 +672,20 @@ module p6_flit_link
       if (build) begin
         bld_idle_q    <= tx_phase_d == PH_IDLE;
         bld_payload_q <= b_payload;
+        bld_new_q     <= b_new;
+        lw_prev_q     <= last_wire_q;
         bld_prior_q   <= prior_q;
         bld_cmd_q     <= b_cmd;
         bld_seq_q     <= b_seq;
         bld_dllp_q    <= dllp_i;
         bld_tlp_q     <= b_new ? tx_tlp_i : (b_payload ? mem[b_idx] : '0);
+      end else if (idle_hs_i) begin
+        bld_payload_q <= 1'b0;  // the waiting flit is replaced by an IDLE Flit (and resent, see above)
+        bld_new_q     <= 1'b0;
       end
-      if (!link_up_i) tx_flit_o <= {idle_tail_i, 1936'b0};
+      // an IDLE Flit is loaded while LinkUp = 0 and when the IDLE Flit Handshake Phase starts again
+      // (a Payload Flit decided before Recovery is sent again from the TX Retry Buffer, see above)
+      if (!link_up_i || idle_hs_i) tx_flit_o <= {idle_tail_i, 1936'b0};
       else if (bld_q) tx_flit_o <= bld_idle_q ? {idle_tail_i, 1936'b0} : {ecc_tx, crc_tx, body};
       rx_tlp_valid_o  <= deliver;
       rx_dllp_valid_o <= dllp_v;
@@ -652,6 +705,9 @@ module p6_flit_link
   assign ev_rx_invalid_o = r_v_q && rx_phase_q && !(r_ok_q && r_dlp_q.flit_usage inside {2'd0, 2'd1});
   assign ev_protocol_err_o = ev_perr;
   assign rollover_o = ev_roll;
+  // §4.2.3.4.2.1.2: still in this phase after sending 256 flits (8b/10b): seq_cnt_q counts decided
+  // flits, so the 257th decision means 256 were taken by the MAC
+  assign seq_tmo_o = build && tx_phase_d == PH_SEQ && seq_cnt_q == 9'd256;
 
 `ifdef FORMAL
   // --- Formal properties (dv/formal/p6_flit_link.sby). CRC / FEC are black boxes there, so the
@@ -671,7 +727,7 @@ module p6_flit_link
       assert (rp_q <= cnt_q);
       if (RIP_q) assert (rp_q < cnt_q);
       assert (seq_ok(NEXT_TX_q) && seq_ok(ACKD_q) && seq_ok(head_seq_q) && seq_ok(NEXT_EXP_q));
-      assert (seq_ok(TX_ACKNAK_q) && seq_ok(last_wire_q));
+      assert (seq_ok(TX_ACKNAK_q) && seq_ok(last_wire_q) && seq_ok(lw_prev_q));
       assert (tx_phase_q != 2'd3);
       // the TX Retry Buffer holds exactly the flits after ACKD_FLIT_SEQ_NUM, up to NEXT_TX - 1
       assert (head_seq_q == sadd(ACKD_q, 10'd1));
@@ -691,6 +747,29 @@ module p6_flit_link
       if (b_payload && b_cmd != CMD_EXPL) assert (b_own == sadd(last_wire_q, 10'd1));
       if (tx_phase_d == PH_SEQ && CE_q < 3'd3 && tx_phase_q == PH_SEQ) assert (b_cmd == CMD_EXPL);
     end
+  end
+
+  // ---- IDLE Flit Handshake entered again with Configuration.Idle / Recovery.Idle (§4.2.3.4.2.1.1):
+  // both directions back in that phase, the next flit loaded is an IDLE Flit, and no Payload Flit
+  // is noted as the prior flit; Recovery is requested from the Sequence Number Handshake only
+  logic f_hs_q;
+  logic [8*14-1:0] f_tail_q;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_hs_q   <= 1'b0;
+      f_tail_q <= '0;
+    end else begin
+      f_hs_q   <= idle_hs_i;
+      f_tail_q <= idle_tail_i;
+    end
+  end
+  always_comb begin
+    if (rst_n && f_hs_q) begin
+      assert (tx_phase_q == PH_IDLE && !rx_phase_q && !prior_q && CE_q == 0 && CN_q == 0);
+      assert (tx_flit_o == {f_tail_q, 1936'b0});
+    end
+    if (rst_n && seq_cnt_q != 0) assert (tx_phase_q == PH_SEQ);
+    if (rst_n && seq_tmo_o) assert (link_up_i && tx_phase_q == PH_SEQ && !idle_hs_i);
   end
 
   // ---- receive: accepted flits are consecutive and valid Payload Flits

@@ -7,6 +7,12 @@ answers like a link partner. The scoreboard compares the TLP areas in both direc
 Cases: clean runs long enough for Flit Sequence Numbers to wrap 1023 -> 1 several times, corrupted
 flits both ways (Nak + replay), a blackout (replay timeout), and Physical LinkUp dropping in the
 middle of traffic (DL_Inactive, everything restarts from the defaults).
+M8: Recovery in the middle of traffic, with and without flit errors: no flits for a while
+(Recovery.RcvrLock / RcvrCfg), then idle_hs (the LTSSM enters Recovery.Idle): both sides go back to
+the IDLE Flit Handshake Phase, exchange IDLE Flits, and resume in L0 with the Sequence Number
+Handshake (§4.2.3.4.2.1.1-2). The checker sees every flit; nothing is lost or repeated.
+Sequence Number Handshake timeout: no valid flit reaches the DUT after L0, so it stays in that phase;
+it must ask for Recovery right after its 256th flit in the phase (§4.2.3.4.2.1.2, 8b/10b).
 """
 
 from __future__ import annotations
@@ -49,9 +55,10 @@ class Env:
         self.link_up = 1
         self.in_l0 = 0
         self.blackout = False
-        self.ev = dict(replay=0, timeout=0, nak_tx=0, rx_invalid=0, protocol_err=0, rollover=0)
+        self.to_dut_off = False                     # every VIP -> DUT flit corrupted
+        self.ev = dict(replay=0, timeout=0, nak_tx=0, rx_invalid=0, protocol_err=0, rollover=0, seq_tmo=0)
         rate = cfg.get("rate", 0.0)
-        self.vip.tx_corrupt = lambda f, i: (_corrupt(self.rng, f, 8) if self.blackout else
+        self.vip.tx_corrupt = lambda f, i: (_corrupt(self.rng, f, 8) if self.blackout or self.to_dut_off else
                                             _corrupt(self.rng, f, 4) if self.rng.random() < rate else None)
         self.vip.rx_corrupt = lambda f: (_corrupt(self.rng, f, 8) if self.blackout else
                                          _corrupt(self.rng, f, 4) if self.rng.random() < rate else None)
@@ -93,7 +100,7 @@ async def flit_dll(dut):
     env = Env(dut, cfg)
     n = cfg["flits"]
     cocotb.start_soon(Clock(dut.clk, 4, unit="ns").start())
-    for s in ("link_up", "in_l0", "tx_take", "rx_flit_valid", "tx_tlp_valid"):
+    for s in ("link_up", "in_l0", "idle_hs", "tx_take", "rx_flit_valid", "tx_tlp_valid"):
         getattr(dut, s).value = 0
     dut.rx_flit.value = 0
     dut.tx_tlp.value = 0
@@ -107,8 +114,29 @@ async def flit_dll(dut):
     drop_at = cfg.get("drop")
     blackout_at = cfg.get("blackout")
     l0_slot = 8
+    rcv_slots = list(cfg.get("recover", ()))
+    recoveries = 0
+    seq_taken, tmo_at = 0, None                       # DUT flits taken in the Sequence Number Handshake
+    env.to_dut_off = bool(cfg.get("seq_block"))
     for _ in range(cfg["max_slots"]):
         slot += 1
+        if rcv_slots and slot == rcv_slots[0]:
+            # Recovery: L0 left, no flits while TS1 / TS2 are exchanged, then Recovery.Idle (idle_hs)
+            rcv_slots.pop(0)
+            recoveries += 1
+            env.in_l0 = 0
+            await FallingEdge(dut.clk)
+            dut.in_l0.value = 0
+            env.vip.set_link(True, False)
+            await ClockCycles(dut.clk, 20 * SLOT)
+            await FallingEdge(dut.clk)
+            dut.idle_hs.value = 1
+            env.vip.enter_idle_handshake()
+            await FallingEdge(dut.clk)
+            dut.idle_hs.value = 0
+            assert int(dut.flit_phase.value) == 0, "DUT not back in the IDLE Flit Handshake Phase"
+            built = dict(dl=int(dut.dl_state.value), l0=False, normal=False)
+            l0_slot = slot + 6
         if drop_at and slot == drop_at:                        # Physical LinkUp = 0 in the middle of traffic
             env.link_up = 0
             await FallingEdge(dut.clk)
@@ -136,6 +164,8 @@ async def flit_dll(dut):
         # DUT -> VIP: the flit on tx_flit is taken now
         f = int(dut.tx_flit.value).to_bytes(256, "little")
         env.chk.check(f, in_l0=built["l0"], dl_state=built["dl"], normal_phase=built["normal"])
+        if built["l0"] and not built["normal"]:
+            seq_taken += 1
         env.vip.rx_flit(f)
         dut.tx_take.value = 1
         # VIP -> DUT
@@ -150,6 +180,10 @@ async def flit_dll(dut):
         if len(env.vip.tlp_source) < 4 and len(env.vip.sent_tlp_areas) - env.vip_sent_mark[-1] < n:
             env.vip.tlp_source.append(env.new_area())
         await ClockCycles(dut.clk, SLOT - 2)
+        if env.ev["seq_tmo"] and tmo_at is None:
+            tmo_at = seq_taken
+        if env.to_dut_off and seq_taken >= cfg["seq_block"]:
+            env.to_dut_off = False
         vip_sent = len(env.vip.sent_tlp_areas) - env.vip_sent_mark[-1]
         vip_got = len(env.vip.delivered) - env.vip_deliv_mark[-1]
         done_in = len(env.dut_out[-1]) >= vip_sent >= n and vip_got >= len(env.dut_in[-1]) >= n
@@ -164,6 +198,13 @@ async def flit_dll(dut):
     assert int(dut.dl_state.value) == 4 and env.vip.dl == DL_ACTIVE
     assert int(dut.flit_phase.value) == 2 and env.vip.tx_phase == "NORMAL"
     assert env.ev["protocol_err"] == 0 and env.ev["rollover"] == 0, env.ev
+    if cfg.get("seq_block"):
+        # one request, right after the 256th flit sent in the phase
+        assert env.ev["seq_tmo"] == 1 and tmo_at == 256, (env.ev, tmo_at)
+    else:
+        assert env.ev["seq_tmo"] == 0, env.ev
+    assert recoveries == len(cfg.get("recover", ())) and env.vip.stats["idle_handshakes"] == recoveries, \
+        (recoveries, env.vip.stats)
     # FC values recorded by the DUT = values the VIP advertised
     rfc = int(dut.remote_fc.value)
     for i in range(6):
@@ -198,6 +239,9 @@ CASES = {
     "wrap_errors": dict(flits=1100, wrap=1, rate=0.04, max_slots=12_000),
     "timeout": dict(flits=300, blackout=200, blackout_len=96, max_slots=6_000, rto=64),
     "link_drop": dict(flits=300, drop=250, max_slots=6_000),
+    "recovery": dict(flits=400, recover=[120, 260, 270, 420], max_slots=6_000),
+    "recovery_errors": dict(flits=600, rate=0.04, recover=[150, 300, 450], max_slots=8_000),
+    "seq_timeout": dict(flits=100, seq_block=300, max_slots=4_000),
 }
 
 

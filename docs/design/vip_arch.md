@@ -1,4 +1,4 @@
-# VIP architecture (M4: PIPE agent, link partner, link channel; M6: flit layer and DLL; M7: Transaction Layer and Root Complex)
+# VIP architecture (M4: PIPE agent, link partner, link channel; M6: flit layer and DLL; M7: Transaction Layer and Root Complex; M8: Recovery, Hot Reset)
 
 The VIP is the controller's test partner. It is written in Python (cocotb + pyuvm) and shares no code with the RTL. It uses the Python reference models (`refmodel/`) for 8b/10b, the scrambler, flits and the generated field definitions.
 
@@ -33,8 +33,8 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 | `LinkPartner` | `link/partner.py` | Behavioral model | PCIe VIP device (link partner) | A full logical PHY at 2.5 GT/s: LTSSM, TS1/TS2, SKP, lane deskew, polarity, lane reversal, IDLE Flits / Idle data. Root Port (`Role.DOWNSTREAM`) or Endpoint (`Role.UPSTREAM`) |
 | `LaneRx`, `LaneParser`, `LaneTx` | `link/lane.py` | — | Serial/PIPE receiver of the VIP | Comma alignment, polarity inversion, 8b/10b decode with disparity check, Ordered Set parsing, descrambling |
 | `LinkChannel` | `link/channel.py` | — | Serial link / interconnect model | Bit streams per lane with skew, polarity, lane reversal, missing lanes, random bit errors |
-| `FlitLink` | `link/flitlink.py` | Behavioral model (plugs into `LinkPartner.flit_link`) | DLL / flit layer of the PCIe VIP | Flit retry (handshake phases, Flit Sequence Numbers, Ack / Standard Nak, TX Retry Buffer, replay on Nak and timeout) and the Data Link Layer (DL states, Feature Exchange, InitFC1/InitFC2). Hooks: `tlp_source`, `delivered`, `tx_corrupt` / `rx_corrupt` for error injection. See [link_arch.md](link_arch.md) |
-| `FlitChecker` | `link/flitcheck.py` | Scoreboard / checker | Protocol checker of the PCIe VIP | Checks every flit a device sends: CRC, reserved bits, IDLE Flit contents, sequence numbers against what was sent before, explicit-number runs, Prior Flit bit, Ack / Nak contents, DLLP type for the DL state. Written apart from `FlitLink` |
+| `FlitLink` | `link/flitlink.py` | Behavioral model (plugs into `LinkPartner.flit_link`) | DLL / flit layer of the PCIe VIP | Flit retry (handshake phases, Flit Sequence Numbers, Ack / Standard Nak, TX Retry Buffer, replay on Nak and timeout) and the Data Link Layer (DL states, Feature Exchange, InitFC1/InitFC2). M8: `enter_idle_handshake()` (called by the partner in Configuration.Idle / Recovery.Idle), `recovery_req` on REPLAY_NUM rollover and after 256 flits in the Sequence Number Handshake. Hooks: `tlp_source`, `delivered`, `tx_corrupt` / `rx_corrupt` for error injection. See [link_arch.md](link_arch.md) |
+| `FlitChecker` | `link/flitcheck.py` | Scoreboard / checker | Protocol checker of the PCIe VIP | Checks every flit a device sends: CRC, reserved bits, IDLE Flit contents, sequence numbers against what was sent before, explicit-number runs, Prior Flit bit, Ack / Nak contents, DLLP type for the DL state. An IDLE Flit (Configuration.Idle, Recovery.Idle) breaks the Prior Flit and Explicit runs and restarts the Sequence Number Handshake pattern. Written apart from `FlitLink` |
 | `TransactionLayer` | `tl/tl.py` | Behavioral model (on `FlitLink`'s TL hooks) | TL of the PCIe VIP | P / NP / Cpl queues with the ordering rules (§2.4.1), shared credit gate in blocks of 4, packing with `refmodel.flit.FlitPacker`, TLP extraction, receive credit accounting and overflow check, UpdateFC in every flit, UpdateFC / Optimized_Update_FC handling. An infinite shared type is advertised and recognized as scale 00b / value 0 (Table 3-2 row 3); any other value 0 is reported as an error. Knobs: credits advertised, random NOPs, slow receiver |
 | `RootComplex` | `tl/rc.py` | Sequencer + scoreboard | Root Complex model / requester + PCIe VIP scoreboard | Config and memory requests, tags, completion checks (Requester ID, Completer ID, status, Byte Count, Lower Address). Sequences are generators: `enumerate_ep()` (IDs, capability walk, PCI Express Capability, BAR sizing and assignment, MSE / BME) and `random_rw()` (random reads / writes checked against a shadow memory). Serves Endpoint DMA from host memory |
 | `EndpointModel` | `tl/ep_model.py` | Behavioral model | Endpoint model | Type 0 config space written from the spec, BAR decode, memory, UR. Used to test the Root Complex VIP-against-VIP |
@@ -62,7 +62,13 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 | Configuration.Lanenum.Accept | 4.2.7.3.3 | TS1 | DSP: numbers match, or are reversed and it can reverse → Complete; subset → narrower Link. USP: 2 TS2 that match → Complete | ✅ |
 | Configuration.Complete | 4.2.7.3.5 | TS2 with the agreed numbers; unused lanes go idle | 8 TS2 with matching numbers and same rate ID on all lanes, 16 TS2 sent, deskew done | ✅ |
 | Configuration.Idle | 4.2.7.3.6 | IDLE Flits (Flit Mode) or Idle data | Flit Mode: 2 IDLE Flits received and 4 sent after the first; Non-Flit: 8 Idle symbol times and 16 sent | ✅ |
-| L0 | 4.2.7.5 | IDLE Flits / Idle data, SKP every 1180 Symbol times at a flit boundary | — | ✅ |
+| L0 | 4.2.7.5 | IDLE Flits / Idle data, SKP every 1180 Symbol times at a flit boundary | TS1/TS2 on a configured lane, `retrain()`, `set_hot_reset(True)` (Downstream Port), `FlitLink.recovery_req`, or no signal on the configured lanes for 128 µs → Recovery.RcvrLock | ✅ (M8) |
+| Recovery.RcvrLock | 4.2.7.4.1 | TS1, configured Link / Lane numbers | 8 consecutive TS1/TS2 with our numbers, speed_change 0, on all configured lanes → RcvrCfg; 24 ms → Configuration (a TS with our numbers came) or Detect | ✅ (M8) |
+| Recovery.RcvrCfg | 4.2.7.4.4 | TS2; Hot Reset bit when a Downstream Port is directed to Hot Reset (Flit Mode) | 8 consecutive TS2 with our numbers, one rate ID, on all configured lanes, 16 TS2 sent after one received, deskew done → Recovery.Idle (notes the Hot Reset bit); 48 ms → Detect | ✅ (M8) |
+| Recovery.Idle | 4.2.7.4.5 | IDLE Flits / Idle data | Hot Reset (directed, TS2 bit in Flit Mode, 2 TS1 with it in Non-Flit Mode); 2 TS1 with Lane PAD → Configuration; L0 like Configuration.Idle; 2 ms → RcvrLock once, then Detect | ✅ (M8) |
+| Hot Reset | 4.2.7.11 | TS1 with the Hot Reset bit; LinkUp = 0 (FlitLink back to DL_Inactive) | Directed: 2 TS1 with the bit → Detect unless still directed; not directed: those TS1 restart the 2 ms timer, 2 ms without → Detect | ✅ (M8) |
+
+Polling.Configuration (M8 fix): "eight consecutive TS2 are received" counts once seen in the state, even when the partner already sends the TS1 of Configuration. The RTL had the same race (see [mac_arch.md](mac_arch.md) §3).
 
 **Lane rules used by the partner**
 
@@ -79,11 +85,11 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 
 | Feature | Spec | Planned |
 |---|---|---|
-| Recovery, speed change, equalization, 1b/1b, 64 GT/s | 4.2.7.4, 4.2.3.1 | M8 |
-| Hot Reset, Disabled, Loopback, Polling.Compliance | 4.2.7.2.2, 4.2.7.9–4.2.7.11 | With the RTL features that need them |
+| Recovery.Speed, equalization, 1b/1b, 64 GT/s | 4.2.7.4.2–4.2.7.4.3, 4.2.3.1 | M8 (next stages) |
+| Disabled, Loopback, Polling.Compliance, width change through Recovery | 4.2.7.2.2, 4.2.7.9–4.2.7.10 | With the RTL features that need them |
 | Modified TS1/TS2, Alternate Protocols, upconfigure, crosslinks | 4.2.5.1, 4.2.5.2 | Not in v1.0 |
 | Clock offset (ppm) and SKP removal by an elastic buffer | 4.2.8 | With the RTL elastic buffer (M5) |
-| UpdateFC, credit accounting, TLP traffic, Selective Nak | 3.4, 4.2.3.4.2 | M7, M8 |
+| Selective Nak | 4.2.3.4.2 | M8 (later stage) |
 
 ## 4. Link channel
 
@@ -157,5 +163,6 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 | `test_flit_link` | `test_flit_link.py` | `FlitLink` against itself: DL_Active, Feature and InitFC values, every Payload Flit once and in order, with FEC-corrected bytes, CRC errors both ways (Nak + replay) and a replay timeout |
 | `test_tl_vip` | `test_tl_vip.py` | Root Complex + TL against the Endpoint model + TL over the full VIP link: enumeration and 1,000 random reads / writes (x4, x16; 300 at x1) with a clean scoreboard; small credits and a slow receiver on both sides (credit stalls, UpdateFC); UR completions; wire order of each TL checked against §2.4.1; directed ordering test with credit-blocked Posted and Non-Posted TLPs |
 | `test_completer` | `test_completer.py` | Completer rules: Byte Count, Lower Address, RCB / MPS splits, data reassembly |
+| `test_recovery` | `test_recovery.py` | M8, two partners with FlitLinks: Recovery directed on either side under traffic (x1, x4, x16), three Recoveries in one run, every TLP area once and in order, the handshake run again; REPLAY_NUM rollover (all flits one way corrupted) enters Recovery after exactly 3 replays; 256 flits in the Sequence Number Handshake ask for Recovery; Hot Reset directed by the Downstream Port in Flit and Non-Flit Mode (both ends in Hot Reset, DL_Inactive, train again, fresh traffic from sequence number 1) |
 
 Run them with `make test TEST=dv/test/vip`. `SEED=n` changes the channel's random skew and polarity.

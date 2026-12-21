@@ -1,11 +1,18 @@
-// Link Training and Status State Machine at 2.5 GT/s (§4.2.6, §4.2.7.1-4.2.7.3, §4.2.7.5).
+// Link Training and Status State Machine at 2.5 GT/s (§4.2.6, §4.2.7.1-4.2.7.5, §4.2.7.11).
 // States: Detect.Quiet/Active, Polling.Active/Configuration, Configuration.Linkwidth.Start/Accept,
-// Lanenum.Wait/Accept, Complete, Idle, L0. Downstream (IS_DSP = 1) or Upstream Port lanes.
-// A path into a state that is not built yet (Polling.Compliance, Recovery, ...) goes to Detect.
+// Lanenum.Wait/Accept, Complete, Idle, L0, Recovery.RcvrLock/RcvrCfg/Idle, Hot Reset.
+// Downstream (IS_DSP = 1) or Upstream Port lanes. A path into a state that is not built yet
+// (Polling.Compliance, Disabled, Loopback, Recovery.Speed) goes to Detect.
 //
 // Received TS1/TS2 are counted per lane: cnt = number of consecutive, identical TS that match the
 // condition of the current state (and lane); it restarts on every state change. Conditions that
 // need "two/eight consecutive" TS compare cnt with 2 or 8.
+//
+// Recovery is entered from L0 when a TS1/TS2 arrives on a configured lane (§4.2.7.5), when directed
+// (retrain_i: REPLAY_NUM rollover or Sequence Number Handshake timeout from the flit layer, Retrain
+// Link; hot_reset_req_i on a Downstream Port), or when Electrical Idle is detected on all
+// configured lanes for 128 µs (§4.2.7.5). No speed change is requested yet (directed_speed_change
+// stays 0 until the 64 GT/s path is built).
 module p6_ltssm
   import p6_mac_pkg::*;
 #(
@@ -35,6 +42,9 @@ module p6_ltssm
     input  logic                  idle_flit_i,
     input  logic                  bad_flit_i,
     input  logic                  idle_word_i,
+    // directed by higher layers
+    input  logic                  retrain_i,        // go to Recovery (level or pulse, taken in L0)
+    input  logic                  hot_reset_req_i,  // Downstream Port: start / hold a Hot Reset
     // transmit
     input  logic                  ts_sent_i,
     input  logic                  flit_sent_i,
@@ -46,6 +56,7 @@ module p6_ltssm
     output logic [NL-1:0]         tx_lane_pad_o,
     output logic [NL-1:0][7:0]    tx_lane_o,
     output logic [7:0]            rate_id_o,
+    output logic [7:0]            ctrl_o,           // TS symbol 5 (Training Control)
     // configured Link
     output logic [NL-1:0]         cfg_mask_o,
     output logic [NL-1:0][3:0]    logical_o,
@@ -57,6 +68,8 @@ module p6_ltssm
     output logic                  pol_clr_o,
     output logic                  deskew_clear_o,
     output ltssm_t                state_o,
+    output logic                  hot_reset_o,    // in Hot Reset (LinkUp = 0)
+    output logic                  idle_hs_o,      // pulse: entering Configuration.Idle or Recovery.Idle
     output logic                  to_detect_o     // pulse: a timeout or failure sent the LTSSM to Detect
 );
 
@@ -67,6 +80,9 @@ module p6_ltssm
   localparam int unsigned T_PC     = FAST_SIM ? 25_000 : 3_000_000;  // 48 ms
   localparam int unsigned T_LWS    = FAST_SIM ? 12_500 : 1_500_000;  // 24 ms
   localparam int unsigned T_2MS    = FAST_SIM ? 2_500 : 125_000;     // 2 ms
+  localparam int unsigned T_RLOCK  = FAST_SIM ? 12_500 : 1_500_000;  // 24 ms, Recovery.RcvrLock
+  localparam int unsigned T_RCFG   = FAST_SIM ? 25_000 : 3_000_000;  // 48 ms, Recovery.RcvrCfg
+  localparam int unsigned T_EI     = FAST_SIM ? 1_000 : 8_000;       // 128 µs of Electrical Idle in L0
   localparam int unsigned TS1_POLL = 1024;
 
   ltssm_t st_q, st_d;
@@ -78,6 +94,7 @@ module p6_ltssm
   logic [NL-1:0][1:0] pad_cnt_q;
   ts_t [NL-1:0] last_q;
   logic [NL-1:0] flit_ok_q, rx_flit_ok_q;
+  logic pc8_q;                   // Polling.Configuration: eight consecutive TS2 were received on a lane
   logic [NL-1:0][8:0] entry_lane_q;  // {pad, lane} received when Lanenum.Wait was entered
   logic [NL-1:0] ei_exit_q;
 
@@ -94,23 +111,34 @@ module p6_ltssm
   logic idle_rx_any_q;
   logic [4:0] idle_tx_q;
 
+  // Recovery and Hot Reset
+  logic [7:0] i2r_q;             // idle_to_rlock_transitioned (§4.2.7.3.6, §4.2.7.4.5)
+  logic rx_own_q;                // Recovery.RcvrLock: a configured lane got a TS with our Link / Lane
+  logic rx_sc_q;                 // ... and the speed_change bit of the last such TS
+  logic hr_dir_q;                // Upstream Port, Flit Mode: Hot Reset bit in the 8 TS2 of Recovery.RcvrCfg
+  logic [13:0] ei_q;             // L0: PCLKs with Electrical Idle on all configured lanes
+
   // ---- counting received TS (per lane)
-  // "identical" TS: same type, Link and Lane numbers, data rate identifier (symbol 5 not compared)
+  // "identical" TS: same type, Link and Lane numbers, data rate identifier and Hot Reset bit (the
+  // other bits of symbol 5 are not compared)
   /* verilator lint_off UNUSEDSIGNAL */
   function automatic logic same_ts(input ts_t a, input ts_t b);
     same_ts = a.ts2 == b.ts2 && a.link_pad == b.link_pad && a.link == b.link && a.lane_pad == b.lane_pad &&
-              a.lane == b.lane && a.rate_id == b.rate_id;
+              a.lane == b.lane && a.rate_id == b.rate_id && a.ctrl[0] == b.ctrl[0];
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
 
-  logic [NL-1:0] match;
-  /* verilator lint_off UNUSEDSIGNAL */  // the rate ID does not enter the per-state conditions
+  logic [NL-1:0] match, own_v;
+  /* verilator lint_off UNUSEDSIGNAL */  // only some rate ID / control bits enter the conditions
   always_comb begin
     for (int l = 0; l < int'(NL); l++) begin
       ts_t t;
-      logic pad2;
+      logic pad2, own;
       t = ts_i[l];
       pad2 = t.link_pad && t.lane_pad;
+      // the Link and Lane numbers set in Configuration, as this lane transmits them
+      own = !t.link_pad && t.link == link_q && !t.lane_pad && t.lane == 8'(logical_q[l]);
+      own_v[l] = own;
       case (st_q)
         ST_POLLING_ACTIVE: match[l] = pad2 && (t.ts2 || !t.ctrl[4] || t.ctrl[2]);
         ST_POLLING_CONFIG: match[l] = pad2 && t.ts2;
@@ -124,6 +152,14 @@ module p6_ltssm
                           : (t.ts2 && !t.link_pad && t.link == link_q && !t.lane_pad && t.lane == 8'(txl_q[l]));
         ST_CFG_COMPLETE:
         match[l] = t.ts2 && !t.link_pad && t.link == link_q && !t.lane_pad && t.lane == 8'(logical_q[l]);
+        // §4.2.7.4.1: TS1 or TS2, our numbers, speed_change = directed_speed_change (0)
+        ST_RCV_LOCK: match[l] = own && !t.rate_id[7];
+        // §4.2.7.4.4: TS2, our numbers, speed_change = 0 (identical rate IDs: same_ts)
+        ST_RCV_CFG: match[l] = t.ts2 && own && !t.rate_id[7];
+        // §4.2.7.4.5: TS1 with the Hot Reset bit (Non-Flit Mode) or with Lane number PAD
+        ST_RCV_IDLE: match[l] = !t.ts2 && ((own && t.ctrl[0]) || t.lane_pad);
+        // §4.2.7.11: TS1 with the Hot Reset bit and the configured Link and Lane numbers
+        ST_HOT_RESET: match[l] = !t.ts2 && own && t.ctrl[0];
         default: match[l] = 1'b0;
       endcase
     end
@@ -247,8 +283,10 @@ module p6_ltssm
       ST_POLLING_ACTIVE: tmo = 32'(timer_q) >= T_PA;
       ST_POLLING_CONFIG: tmo = 32'(timer_q) >= T_PC;
       ST_CFG_LW_START:   tmo = 32'(timer_q) >= T_LWS;
-      ST_CFG_LW_ACCEPT, ST_CFG_LN_WAIT, ST_CFG_LN_ACCEPT, ST_CFG_COMPLETE, ST_CFG_IDLE:
+      ST_CFG_LW_ACCEPT, ST_CFG_LN_WAIT, ST_CFG_LN_ACCEPT, ST_CFG_COMPLETE, ST_CFG_IDLE, ST_RCV_IDLE, ST_HOT_RESET:
       tmo = 32'(timer_q) >= T_2MS;
+      ST_RCV_LOCK:       tmo = 32'(timer_q) >= T_RLOCK;
+      ST_RCV_CFG:        tmo = 32'(timer_q) >= T_RCFG;
       default: tmo = 1'b0;
     endcase
     // conditions that wait for late lanes (lane-to-lane skew)
@@ -276,10 +314,34 @@ module p6_ltssm
     settled = settled_cond_all || (settled_cond_any && 32'(settle_q) >= SETTLE);
   end
 
-  logic go_detect;
+  // Recovery and Hot Reset conditions
+  logic [NL-1:0] cfg_c2, cfg_c8, lpad_last;
+  logic hr_arrive, rx_ts_cfg, ei_all, idle_done, hr_go;
+  always_comb begin
+    cfg_c2 = c2 & cfg_q;
+    cfg_c8 = c8 & cfg_q;
+    for (int l = 0; l < int'(NL); l++) lpad_last[l] = last_q[l].lane_pad;
+    // a TS1 with the Hot Reset bit that makes two in a row on a configured lane (Hot Reset timer)
+    hr_arrive = 1'b0;
+    for (int l = 0; l < int'(NL); l++) if (ts_valid_i[l] && match[l] && cfg_q[l] && cnt_q[l] != 0) hr_arrive = 1'b1;
+    rx_ts_cfg = |(ts_valid_i & cfg_q);
+    ei_all = (rx_idle_i & cfg_q) == cfg_q;
+    // L0 condition of Configuration.Idle and Recovery.Idle (§4.2.7.3.6, §4.2.7.4.5, 8b/10b)
+    idle_done = flit_en_q ? (idle_rx_q >= 4'd2 && idle_tx_q >= 5'd4) : (idle_rx_q >= 4'd1 && idle_tx_q >= 5'd2);
+    // Recovery.Idle → Hot Reset (§4.2.7.4.5): directed (Downstream Port), or the Hot Reset bit in
+    // the eight TS2 of Recovery.RcvrCfg (Upstream Port, Flit Mode), or two consecutive TS1 with the
+    // Hot Reset bit (Upstream Port, Non-Flit Mode)
+    hr_go = 1'b0;
+    if (IS_DSP) hr_go = hot_reset_req_i;
+    else if (flit_en_q) hr_go = hr_dir_q;
+    else for (int l = 0; l < int'(NL); l++) if (cfg_c2[l] && last_q[l].ctrl[0] && !last_q[l].lane_pad) hr_go = 1'b1;
+  end
+
+  logic go_detect, go_rlock;
   always_comb begin
     st_d = st_q;
     go_detect = 1'b0;
+    go_rlock = 1'b0;
     case (st_q)
       ST_DETECT_QUIET: if (phy_ready_i && pwr_ok_i && (32'(timer_q) >= T_QUIET || any_rx)) st_d = ST_DETECT_ACTIVE;
       ST_DETECT_ACTIVE: begin
@@ -297,7 +359,9 @@ module p6_ltssm
         end
       end
       ST_POLLING_CONFIG: begin
-        if (|act_c8 && ts_tx_rx2_q >= 11'd16) st_d = ST_CFG_LW_START;
+        // §4.2.7.2.3: eight consecutive TS2 "are received" (at any time in this state; the partner may
+        // already send the TS1 of Configuration) and 16 TS2 were sent after receiving one
+        if ((pc8_q || |act_c8) && ts_tx_rx2_q >= 11'd16) st_d = ST_CFG_LW_START;
         else if (tmo) go_detect = 1'b1;
       end
       ST_CFG_LW_START: begin
@@ -334,12 +398,50 @@ module p6_ltssm
         else if (tmo) go_detect = 1'b1;
       end
       ST_CFG_IDLE: begin
-        if (flit_en_q ? (idle_rx_q >= 4'd2 && idle_tx_q >= 5'd4) : (idle_rx_q >= 4'd1 && idle_tx_q >= 5'd2))
-          st_d = ST_L0;
-        else if (tmo) go_detect = 1'b1;  // Recovery is not built yet
+        if (idle_done) st_d = ST_L0;
+        // §4.2.7.3.6: after 2 ms, Recovery.RcvrLock unless idle_to_rlock_transitioned is FFh
+        else if (tmo) begin
+          if (i2r_q != 8'hFF) go_rlock = 1'b1;
+          else go_detect = 1'b1;
+        end
+      end
+      // §4.2.7.5: a TS1/TS2 on a configured lane, directed (retrain, Hot Reset of a Downstream Port),
+      // or Electrical Idle detected on all configured lanes for 128 µs (§4.2.7.5 permits Recovery then)
+      ST_L0: if (rx_ts_cfg || retrain_i || (IS_DSP && hot_reset_req_i) || 32'(ei_q) >= T_EI) go_rlock = 1'b1;
+      ST_RCV_LOCK: begin
+        // §4.2.7.4.1: eight consecutive TS1/TS2 on all configured lanes with our Link / Lane numbers
+        if (cfg_c8 == cfg_q) st_d = ST_RCV_CFG;
+        else if (tmo) begin
+          // 24 ms: no speed change at 2.5 GT/s, so Configuration if a configured lane received a TS
+          // with our numbers and speed_change = 0, else Detect
+          if (rx_own_q && !rx_sc_q) st_d = ST_CFG_LW_START;
+          else go_detect = 1'b1;
+        end
+      end
+      ST_RCV_CFG: begin
+        // §4.2.7.4.4: eight consecutive TS2 on all configured lanes, 16 TS2 sent after one received,
+        // lane-to-lane deskew done (8b/10b)
+        if (cfg_c8 == cfg_q && ts_tx_rx2_q >= 11'd16 && deskew_ok_i) st_d = ST_RCV_IDLE;
+        else if (tmo) go_detect = 1'b1;  // 48 ms at 2.5 GT/s
+      end
+      ST_RCV_IDLE: begin
+        if (hr_go) st_d = ST_HOT_RESET;
+        else if (|(cfg_c2 & lpad_last)) st_d = ST_CFG_LW_START;  // two TS1 with Lane PAD
+        else if (idle_done) st_d = ST_L0;
+        else if (tmo) begin
+          if (i2r_q != 8'hFF) go_rlock = 1'b1;
+          else go_detect = 1'b1;
+        end
+      end
+      ST_HOT_RESET: begin
+        // §4.2.7.11. Directed (Downstream Port): two TS1 with the Hot Reset bit end it unless the
+        // higher layer holds it. Not directed: those TS1 keep it going (the 2 ms timer restarts).
+        if (tmo) go_detect = 1'b1;
+        else if (IS_DSP && |cfg_c2 && !hot_reset_req_i) go_detect = 1'b1;
       end
       default: ;
     endcase
+    if (go_rlock) st_d = ST_RCV_LOCK;
     if (go_detect) st_d = ST_DETECT_QUIET;
   end
 
@@ -357,6 +459,7 @@ module p6_ltssm
       last_q        <= '0;
       flit_ok_q     <= '0;
       rx_flit_ok_q  <= '0;
+      pc8_q         <= 1'b0;
       entry_lane_q  <= '0;
       ei_exit_q     <= '0;
       active_q      <= '0;
@@ -379,12 +482,29 @@ module p6_ltssm
       idle_rx_q     <= '0;
       idle_rx_any_q <= 1'b0;
       idle_tx_q     <= '0;
+      i2r_q         <= '0;
+      rx_own_q      <= 1'b0;
+      rx_sc_q       <= 1'b0;
+      hr_dir_q      <= 1'b0;
+      ei_q          <= '0;
       to_detect_o   <= 1'b0;
     end else begin
       to_detect_o <= go_detect;
-      // --- timers
-      timer_q  <= change ? '0 : (timer_q == '1 ? timer_q : timer_q + 22'd1);
+      // --- timers. Hot Reset: two TS1 with the Hot Reset bit restart the 2 ms timer (§4.2.7.11)
+      timer_q  <= (change || (st_q == ST_HOT_RESET && hr_arrive)) ? '0
+                                                                   : (timer_q == '1 ? timer_q : timer_q + 22'd1);
       settle_q <= (change || !settled_cond_any) ? '0 : (settle_q == '1 ? settle_q : settle_q + 8'd1);
+      ei_q     <= (change || st_q != ST_L0 || !ei_all) ? '0 : (ei_q == '1 ? ei_q : ei_q + 14'd1);
+      // --- Recovery.RcvrLock: a TS with our numbers on a configured lane (for the 24 ms timeout)
+      if (st_q == ST_RCV_LOCK) begin
+        for (int l = 0; l < int'(NL); l++) begin
+          if (ts_valid_i[l] && cfg_q[l] && own_v[l]) begin
+            rx_own_q <= 1'b1;
+            rx_sc_q  <= ts_i[l].rate_id[7];
+          end
+        end
+      end
+      if (st_q == ST_POLLING_CONFIG && |act_c8) pc8_q <= 1'b1;
       // --- received TS
       for (int l = 0; l < int'(NL); l++) begin
         if (!rx_idle_i[l]) ei_exit_q[l] <= 1'b1;
@@ -394,7 +514,9 @@ module p6_ltssm
             cnt_q[l] <= (cnt_q[l] != 0 && same_ts(ts_i[l], last_q[l])) ? (cnt_q[l] == 4'hF ? cnt_q[l] : cnt_q[l] + 4'd1)
                                                                        : 4'd1;
           end else cnt_q[l] <= '0;
-          flit_ok_q[l] <= ts_i[l].rate_id[0];
+          // Polling.Configuration: Flit Mode Supported bit of the last TS2 (PAD / PAD) on this lane; a
+          // TS1 sent by a partner that moved on does not clear it
+          if (st_q == ST_POLLING_CONFIG && match[l]) flit_ok_q[l] <= ts_i[l].rate_id[0];
           if (!ts_i[l].ts2 && ts_i[l].link_pad && ts_i[l].lane_pad)
             pad_cnt_q[l] <= pad_cnt_q[l] == 2'd2 ? pad_cnt_q[l] : pad_cnt_q[l] + 2'd1;
           else pad_cnt_q[l] <= '0;
@@ -411,7 +533,7 @@ module p6_ltssm
         if (rx_ts2_q && ts_tx_rx2_q != '1) ts_tx_rx2_q <= ts_tx_rx2_q + 11'd1;
       end
       if ((flit_sent_i || idle_sent_i) && idle_rx_any_q && idle_tx_q != '1) idle_tx_q <= idle_tx_q + 5'd1;
-      if (st_q == ST_CFG_IDLE || st_q == ST_L0) begin
+      if (st_q == ST_CFG_IDLE || st_q == ST_RCV_IDLE || st_q == ST_L0) begin
         if (flit_en_q) begin
           if (idle_flit_i) begin
             idle_rx_any_q <= 1'b1;
@@ -447,6 +569,10 @@ module p6_ltssm
         idle_rx_any_q <= 1'b0;
         idle_tx_q     <= '0;
         det_sent_q    <= 1'b0;
+        pc8_q         <= 1'b0;
+        rx_own_q      <= 1'b0;
+        rx_sc_q       <= 1'b0;
+        hr_dir_q      <= 1'b0;
         case (st_d)
           ST_DETECT_QUIET: begin
             active_q    <= '0;
@@ -455,14 +581,35 @@ module p6_ltssm
             flit_en_q   <= 1'b0;
             det_tried_q <= 1'b0;
             det_retry_q <= 1'b0;
+            i2r_q       <= '0;
           end
-          ST_POLLING_ACTIVE: active_q <= det_mask_i;
+          ST_POLLING_ACTIVE: begin
+            active_q  <= det_mask_i;
+            flit_ok_q <= '0;
+          end
           ST_POLLING_CONFIG: if (st_q == ST_POLLING_ACTIVE && !(32'(ts_tx_q) >= TS1_POLL && act_c8 == active_q))
             active_q <= act_c8;  // timeout path: keep the lanes that trained
           ST_CFG_LW_START: begin
-            // Flit Mode bit of the TS2s each lane received (a late lane may have fewer than 8)
-            for (int l = 0; l < int'(NL); l++) rx_flit_ok_q[l] <= flit_ok_q[l] && cnt_q[l] != 0;
+            if (st_q == ST_POLLING_CONFIG) begin
+              // Flit Mode bit of the TS2s each lane received (a late lane may have fewer than 8)
+              for (int l = 0; l < int'(NL); l++) rx_flit_ok_q[l] <= flit_ok_q[l];
+            end else begin
+              // from Recovery: the lanes of the configured Link are the active lanes (§4.2.7.3.1)
+              active_q <= cfg_q;
+            end
           end
+          ST_L0: i2r_q <= '0;  // §4.2.7.3.6, §4.2.7.4.5
+          ST_RCV_LOCK: begin
+            // §4.2.7.3.6 / §4.2.7.4.5: a 2 ms timeout in an Idle substate at 2.5 GT/s sets FFh
+            if (st_q == ST_CFG_IDLE || st_q == ST_RCV_IDLE) i2r_q <= 8'hFF;
+          end
+          ST_RCV_IDLE: begin
+            // §4.2.7.4.4: Upstream Port in Flit Mode, Hot Reset bit in the eight TS2 on any lane
+            if (!IS_DSP && flit_en_q) begin
+              for (int l = 0; l < int'(NL); l++) if (cfg_q[l] && last_q[l].ctrl[0]) hr_dir_q <= 1'b1;
+            end
+          end
+          ST_HOT_RESET: link_up_q <= 1'b0;
           ST_CFG_LW_ACCEPT: begin
             if (IS_DSP) link_q <= LINK_NUM;
             else begin
@@ -475,8 +622,9 @@ module p6_ltssm
             if (st_q == ST_CFG_LW_ACCEPT) begin
               cfg_q     <= IS_DSP ? dsp_mask : usp_mask;
               txl_q     <= IS_DSP ? dsp_num : usp_num;
-              // Flit_Mode_Enabled (§4.2.7.3.2): both sides advertised Flit Mode in Polling.Configuration
-              flit_en_q <= FLIT_MODE && (((IS_DSP ? dsp_mask : usp_mask) & ~rx_flit_ok_q) == '0);
+              // Flit_Mode_Enabled (§4.2.7.3.2): both sides advertised Flit Mode in Polling.Configuration.
+              // Only set while LinkUp = 0 (not on a pass through Configuration from Recovery).
+              if (!link_up_q) flit_en_q <= FLIT_MODE && (((IS_DSP ? dsp_mask : usp_mask) & ~rx_flit_ok_q) == '0);
             end else cfg_q <= narrow_mask;  // Downstream: narrower Link from Lanenum.Accept
           end
           ST_CFG_COMPLETE: begin
@@ -532,9 +680,21 @@ module p6_ltssm
           tx_lane_o[l] = 8'(logical_q[l]);
         end
       end
-      ST_CFG_IDLE, ST_L0: begin
+      ST_CFG_IDLE, ST_RCV_IDLE, ST_L0: begin
         tx_mode_o = flit_en_q ? TX_FLIT : TX_IDLE;
         tx_on_o = cfg_q;
+      end
+      // Recovery.RcvrLock: TS1, Recovery.RcvrCfg: TS2, Hot Reset: TS1; all with the Link and Lane
+      // numbers set in Configuration (§4.2.7.4.1, §4.2.7.4.4, §4.2.7.11)
+      ST_RCV_LOCK, ST_RCV_CFG, ST_HOT_RESET: begin
+        tx_mode_o = st_q == ST_RCV_CFG ? TX_TS2 : TX_TS1;
+        tx_on_o = cfg_q;
+        tx_link_pad_o = '0;
+        tx_link_o = link_q;
+        for (int l = 0; l < int'(NL); l++) begin
+          tx_lane_pad_o[l] = 1'b0;
+          tx_lane_o[l] = 8'(logical_q[l]);
+        end
       end
       default: ;
     endcase
@@ -543,13 +703,21 @@ module p6_ltssm
 
   // TS symbol 4: speed_change [7], autonomous change [6], Supported Link Speeds [5:1], Flit Mode [0]
   assign rate_id_o = {2'b00, LINK_SPEEDS, FLIT_MODE};
+  // TS symbol 5, Training Control: Hot Reset [0] in Hot Reset (TS1), and in the TS2 of
+  // Recovery.RcvrCfg of a Downstream Port directed to Hot Reset in Flit Mode (§4.2.7.4.4)
+  assign ctrl_o = {7'd0, st_q == ST_HOT_RESET || (IS_DSP && flit_en_q && st_q == ST_RCV_CFG && hot_reset_req_i)};
+  assign hot_reset_o = st_q == ST_HOT_RESET;
+  // §4.2.3.4.2.1.1: the flit layer enters the IDLE Flit Handshake Phase with Configuration.Idle
+  // and Recovery.Idle (combinational, so that the first flit sent there is already an IDLE Flit)
+  assign idle_hs_o = change && (st_d == ST_CFG_IDLE || st_d == ST_RCV_IDLE);
   assign cfg_mask_o = cfg_q;
   assign logical_o = logical_q;
   assign flit_mode_o = flit_en_q;
   assign link_up_o = link_up_q;
   assign pol_en_o = !link_up_q;
   assign pol_clr_o = st_q == ST_DETECT_QUIET;
-  assign deskew_clear_o = change && st_d == ST_CFG_COMPLETE;
+  // deskew again in Configuration.Complete and in Recovery (done before leaving Recovery.RcvrCfg)
+  assign deskew_clear_o = change && (st_d == ST_CFG_COMPLETE || st_d == ST_RCV_LOCK);
   assign state_o = st_q;
 
   always_comb begin
@@ -558,15 +726,32 @@ module p6_ltssm
   end
 
 `ifdef FORMAL
-  // --- Formal properties (dv/formal/p6_ltssm.sby): safety only (§4.2.6, §4.2.7) ---
   logic f_past = 1'b0;
   always_ff @(posedge clk) f_past <= 1'b1;
   always_comb if (!f_past) assume (!rst_n);
+`endif
+
+`ifdef FORMAL
+`define P6_LTSSM_ASSERTS
+`elsif P6_CHECKS
+`define P6_LTSSM_ASSERTS
+`endif
+`ifdef P6_LTSSM_ASSERTS
+  // --- Assertions, proven by dv/formal/p6_ltssm.sby and checked in the block tests (P6_CHECKS):
+  // safety only (§4.2.6, §4.2.7) ---
+  logic chk_i2r_q;  // an Idle substate already went to Recovery.RcvrLock since the last L0 / Detect
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) chk_i2r_q <= 1'b0;
+    else if (change && (st_d == ST_L0 || st_d == ST_DETECT_QUIET)) chk_i2r_q <= 1'b0;
+    else if (change && st_d == ST_RCV_LOCK && (st_q == ST_CFG_IDLE || st_q == ST_RCV_IDLE)) chk_i2r_q <= 1'b1;
+  end
+  // helper invariant for the proof: the check register follows idle_to_rlock_transitioned
+  always_comb if (rst_n && chk_i2r_q) assert (i2r_q == 8'hFF);
 
   always_comb begin
     // legal states
-    if (rst_n) assert (st_q <= ST_L0);
-    // only the transitions of the substate machines (Figures 4-49 to 4-51); any timeout or failure
+    if (rst_n) assert (st_q <= ST_HOT_RESET);
+    // only the transitions of the substate machines (Figures 4-49 to 4-52); any timeout or failure
     // goes to Detect.Quiet
     if (rst_n && change) begin
       case (st_q)
@@ -579,19 +764,32 @@ module p6_ltssm
         ST_CFG_LN_WAIT:    assert (st_d inside {ST_CFG_LN_ACCEPT, ST_DETECT_QUIET});
         ST_CFG_LN_ACCEPT:  assert (st_d inside {ST_CFG_COMPLETE, ST_CFG_LN_WAIT, ST_DETECT_QUIET});
         ST_CFG_COMPLETE:   assert (st_d inside {ST_CFG_IDLE, ST_DETECT_QUIET});
-        ST_CFG_IDLE:       assert (st_d inside {ST_L0, ST_DETECT_QUIET});
-        default:           assert (1'b0);  // L0 is left only through Recovery (M8)
+        ST_CFG_IDLE:       assert (st_d inside {ST_L0, ST_RCV_LOCK, ST_DETECT_QUIET});
+        ST_L0:             assert (st_d == ST_RCV_LOCK);
+        ST_RCV_LOCK:       assert (st_d inside {ST_RCV_CFG, ST_CFG_LW_START, ST_DETECT_QUIET});
+        ST_RCV_CFG:        assert (st_d inside {ST_RCV_IDLE, ST_DETECT_QUIET});
+        ST_RCV_IDLE:       assert (st_d inside {ST_L0, ST_HOT_RESET, ST_CFG_LW_START, ST_RCV_LOCK, ST_DETECT_QUIET});
+        ST_HOT_RESET:      assert (st_d == ST_DETECT_QUIET);
+        default:           assert (1'b0);
       endcase
     end
     // every timed wait ends: when the state's timer runs out, the state changes
     if (rst_n && tmo) assert (change);
+    // an Idle substate is left to Recovery.RcvrLock at most once before L0 (idle_to_rlock at 2.5 GT/s)
+    if (rst_n && change && st_d == ST_RCV_LOCK && (st_q == ST_CFG_IDLE || st_q == ST_RCV_IDLE)) assert (i2r_q != 8'hFF);
     if (rst_n) begin
-      // Physical LinkUp only in Configuration.Idle and L0 (§4.2.7.3.6)
-      if (link_up_q) assert (st_q == ST_CFG_IDLE || st_q == ST_L0);
+      // Physical LinkUp: set in Configuration.Idle, kept through Recovery (and Configuration entered
+      // from Recovery), 0 in Detect, Polling and Hot Reset (§4.2.7.3.6, §4.2.7.11)
+      if (link_up_q) assert (!(st_q inside {ST_DETECT_QUIET, ST_DETECT_ACTIVE, ST_POLLING_ACTIVE,
+                                            ST_POLLING_CONFIG, ST_HOT_RESET}));
+      if (st_q inside {ST_CFG_IDLE, ST_L0, ST_RCV_LOCK, ST_RCV_CFG, ST_RCV_IDLE}) assert (link_up_q);
+      // Hot Reset sends TS1 with the Hot Reset bit (§4.2.7.11)
+      if (st_q == ST_HOT_RESET && pwr_ok_i) assert (tx_mode_o == TX_TS1 && ctrl_o[0]);
       // Detect: Electrical Idle and PowerDown P1 (§4.2.7.1; PIPE §8.7)
       if (st_q == ST_DETECT_QUIET || st_q == ST_DETECT_ACTIVE) assert (tx_mode_o == TX_EI && !want_p0_o);
       // a configured Link exists from Lanenum.Wait on, with logical lanes in range
-      if (st_q inside {ST_CFG_LN_WAIT, ST_CFG_LN_ACCEPT, ST_CFG_COMPLETE, ST_CFG_IDLE, ST_L0})
+      if (st_q inside {ST_CFG_LN_WAIT, ST_CFG_LN_ACCEPT, ST_CFG_COMPLETE, ST_CFG_IDLE, ST_L0, ST_RCV_LOCK, ST_RCV_CFG,
+                       ST_RCV_IDLE, ST_HOT_RESET})
         assert (cfg_q != '0 && (cfg_q & ~active_q) == '0);
       // transmitted TS / flits only when PowerDown is P0
       if (tx_mode_o != TX_EI) assert (pwr_ok_i && want_p0_o);
@@ -600,5 +798,6 @@ module p6_ltssm
     end
   end
 `endif
+`undef P6_LTSSM_ASSERTS
 
 endmodule

@@ -46,6 +46,11 @@ module p6_mac
     output logic                     tx_flit_take,
     output logic [8*256-1:0]         rx_flit,
     output logic                     rx_flit_valid,
+    // directed by higher layers / flit layer state
+    input  logic                     retrain,        // go to Recovery (REPLAY_NUM rollover, Retrain Link, ...)
+    input  logic                     hot_reset_req,  // Downstream Port: Hot Reset
+    output logic                     idle_hs,        // pulse: entering Configuration.Idle / Recovery.Idle
+    output logic                     hot_reset,      // LTSSM in Hot Reset
     // status
     output ltssm_t                   ltssm_state,
     output logic                     link_up,
@@ -200,7 +205,7 @@ module p6_mac
   // ---- LTSSM
   tx_mode_t tx_mode;
   logic [NL-1:0] tx_on, tx_link_pad, tx_lane_pad;
-  logic [7:0] tx_link, rate_id;
+  logic [7:0] tx_link, rate_id, ts_ctrl;
   logic [NL-1:0][7:0] tx_lane;
   logic ts_sent, ts2_sent, flit_sent, idle_sent;
 
@@ -227,6 +232,8 @@ module p6_mac
       .idle_flit_i   (idle_flit),
       .bad_flit_i    (bad_flit),
       .idle_word_i   (idle_word),
+      .retrain_i     (retrain),
+      .hot_reset_req_i(hot_reset_req),
       .ts_sent_i     (ts_sent),
       .flit_sent_i   (flit_sent),
       .idle_sent_i   (idle_sent),
@@ -237,6 +244,7 @@ module p6_mac
       .tx_lane_pad_o (tx_lane_pad),
       .tx_lane_o     (tx_lane),
       .rate_id_o     (rate_id),
+      .ctrl_o        (ts_ctrl),
       .cfg_mask_o    (cfg_mask),
       .logical_o     (logical),
       .wlog2_o       (wlog2),
@@ -246,6 +254,8 @@ module p6_mac
       .pol_clr_o     (pol_clr),
       .deskew_clear_o(deskew_clear),
       .state_o       (ltssm_state),
+      .hot_reset_o   (hot_reset),
+      .idle_hs_o     (idle_hs),
       .to_detect_o   (to_detect)
   );
 
@@ -265,7 +275,7 @@ module p6_mac
       .lane_pad_i     (tx_lane_pad),
       .lane_num_i     (tx_lane),
       .rate_id_i      (rate_id),
-      .ctrl_i         (8'h00),
+      .ctrl_i         (ts_ctrl),
       .logical_i      (logical),
       .wlog2_i        (wlog2),
       .flit_i         (tx_flit),

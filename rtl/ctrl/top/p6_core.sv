@@ -1,7 +1,9 @@
 // Endpoint controller core: p6_link (MAC + flit layer + DLL) + Transaction Layer (p6_tl_tx,
 // p6_tl_rx) + configuration space (p6_cfg). PIPE on one side, the application interface on the
-// other (docs/design/tl_arch.md). The Transaction Layer is held in reset while Physical LinkUp = 0
-// (DL_Inactive); it is out of reset long before DL_Up, so no early TLP is missed.
+// other (docs/design/tl_arch.md). The Transaction Layer and the configuration registers are held in
+// reset while Physical LinkUp = 0 (DL_Inactive, which includes Hot Reset): for an Upstream Port
+// DL_Down is handled as a reset (§2.9.1, §6.6.1). They leave reset long before DL_Up, so no early
+// TLP is missed.
 module p6_core
   import p6_mac_pkg::*;
   import p6_fields_pkg::*;
@@ -74,11 +76,15 @@ module p6_core
     output logic [2:0]               dl_state,
     output logic                     dl_up,
     output logic [31:0]              tx_tlp_count,
+    // directed by the application
+    input  logic                     retrain_req,    // go to Recovery
+    output logic                     hot_reset,      // LTSSM in Hot Reset (received from the Root Port)
     // events (pulses)
     output logic                     ev_replay,
     output logic                     ev_rx_invalid,
     output logic                     ev_protocol_err,
     output logic                     ev_rollover,
+    output logic                     ev_seq_tmo,
     output logic                     ev_malformed,
     output logic                     ev_ur,
     output logic                     ev_msg,
@@ -142,8 +148,11 @@ module p6_core
       .rx_upd              (rx_upd),
       .rx_ofc_valid        (rx_ofc_valid),
       .rx_ofc              (rx_ofc),
+      .retrain_req         (retrain_req),
+      .hot_reset_req       (1'b0),   // an Endpoint only receives Hot Reset
       .ltssm_state         (ltssm_state),
       .link_up             (link_up),
+      .hot_reset           (hot_reset),
       .link_width          (link_width),
       .flit_mode           (flit_mode),
       .lanes_configured    (),
@@ -161,6 +170,7 @@ module p6_core
       .ev_rx_invalid       (ev_rx_invalid),
       .ev_protocol_err     (ev_protocol_err),
       .ev_rollover         (ev_rollover),
+      .ev_seq_tmo          (ev_seq_tmo),
       .ev_flit_cut         ()
   );
   /* verilator lint_on PINCONNECTEMPTY */
@@ -201,7 +211,7 @@ module p6_core
       .MAX_WIDTH (NUM_LANES)
   ) u_cfg (
       .clk          (pclk),
-      .rst_n        (rst_n),
+      .rst_n        (tl_rst_n),  // DL_Down / Hot Reset reset the registers (§2.9.1)
       .req_valid_i  (cfg_valid),
       .req_wr_i     (cfg_wr),
       .req_reg_i    (cfg_reg),

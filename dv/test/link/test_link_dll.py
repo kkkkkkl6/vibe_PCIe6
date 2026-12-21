@@ -9,7 +9,13 @@ injection is on flit bytes before scrambling, so framing is not disturbed):
   * 1 bad byte per flit: the FEC corrects it, no replay needed
   * several bad bytes: CRC fails, the receiver Naks, the sender replays
   * nothing valid in either direction for a while: no Ack or Nak comes back, the replay timeout
-    fires (one direction only would end in REPLAY_NUM rollover, which needs Recovery, M8)
+    fires
+M8 adds Recovery while Payload Flits flow:
+  * directed on either end (VIP retrain(), DUT retrain_req), with or without flit errors
+  * nothing valid in one direction: the sender replays until FLIT_REPLAY_NUM rolls over, which must
+    put that Port into Recovery (§4.2.3.4.2.1.7); the far end follows on the TS1 it receives
+After Recovery both ends pass the IDLE Flit and Sequence Number Handshake phases again
+(§4.2.3.4.2.1.1) and every Payload Flit still arrives exactly once and in order.
 """
 
 from __future__ import annotations
@@ -72,8 +78,11 @@ class LinkDll(uvm_test):
         for _ in range(n):
             self.fl.tlp_source.append(self.rng.randbytes(236))
         self.dut_rx: list[bytes] = []
-        self.ev = dict(replay=0, timeout=0, nak_tx=0, rx_invalid=0, protocol_err=0, rollover=0, flit_cut=0)
+        self.ev = dict(replay=0, timeout=0, nak_tx=0, rx_invalid=0, protocol_err=0, rollover=0, seq_tmo=0,
+                       flit_cut=0)
         self.blackout = False
+        self.oneway = None          # "to_dut" / "from_dut": every flit that way is corrupted
+        self.dut_recoveries = 0
         mode = c["errors"]
         p = c.get("rate", 0.05)
 
@@ -84,7 +93,7 @@ class LinkDll(uvm_test):
             return bytes(b)
 
         def to_dut(f, info):           # VIP -> DUT: the DUT must Nak, the VIP replays
-            if self.blackout:
+            if self.blackout or self.oneway == "to_dut":
                 return corrupt(f, 8)
             if mode == "fec" and self.rng.random() < 0.5:
                 return _one_byte(f, self.rng)
@@ -93,7 +102,7 @@ class LinkDll(uvm_test):
             return None
 
         def from_dut(f):               # DUT -> VIP: the VIP Naks, the DUT replays
-            if self.blackout:
+            if self.blackout or self.oneway == "from_dut":
                 return corrupt(f, 8)
             if mode == "fec" and self.rng.random() < 0.5:
                 return _one_byte(f, self.rng)
@@ -118,8 +127,14 @@ class LinkDll(uvm_test):
 
     async def _watch(self):
         dut = cocotb.top
+        prev = 0
         while True:
             await RisingEdge(dut.pclk)
+            st = int(dut.ltssm_state.value)
+            if prev == 10 and st == 11:          # L0 -> Recovery.RcvrLock
+                self.dut_recoveries += 1
+                self.oneway = None               # the one-way error burst ends when Recovery starts
+            prev = st
             if int(dut.rx_tlp_valid.value):
                 self.dut_rx.append(int(dut.rx_tlp.value).to_bytes(236, "little"))
             for k in self.ev:
@@ -132,12 +147,15 @@ class LinkDll(uvm_test):
         dut.rst_n.value = 0
         dut.tx_tlp_valid.value = 0
         dut.tx_tlp.value = 0
+        dut.retrain_req.value = 0
+        dut.hot_reset_req.value = 0
         await ClockCycles(dut.pclk, 5)
         dut.rst_n.value = 1
         cocotb.start_soon(self._watch())
         cocotb.start_soon(self._feed())
         n = self.cfg["flits"]
         blackout_done = not self.cfg.get("blackout")
+        actions_left = list(self.cfg["actions"])
         for _ in range(MAX_CYCLES // 100):
             await ClockCycles(dut.pclk, 100)
             if not blackout_done and int(dut.dl_state.value) == 4 and len(self.fl.delivered) > n // 4:
@@ -145,6 +163,20 @@ class LinkDll(uvm_test):
                 await ClockCycles(dut.pclk, self.cfg["blackout"])
                 self.blackout = False
                 blackout_done = True
+            # M8: Recovery while traffic flows (at 1/4, 2/4, ... of the flits)
+            k = len(actions_left)
+            if k and len(self.fl.delivered) > n * (len(self.cfg["actions"]) - k + 1) // (len(self.cfg["actions"]) + 1) \
+                    and int(dut.ltssm_state.value) == 10 and self.fl.tx_phase == "NORMAL":
+                act = actions_left.pop(0)
+                self.logger.info("action %s at %d VIP-delivered flits", act, len(self.fl.delivered))
+                if act == "vip_retrain":
+                    self.env.vip.partner.retrain()
+                elif act == "dut_retrain":
+                    dut.retrain_req.value = 1
+                    await RisingEdge(dut.pclk)
+                    dut.retrain_req.value = 0
+                else:                             # "to_dut" / "from_dut": REPLAY_NUM rollover
+                    self.oneway = act
             if len(self.dut_rx) >= n and len(self.fl.delivered) >= n:
                 break
         await ClockCycles(dut.pclk, 200)
@@ -183,10 +215,20 @@ class LinkDll(uvm_test):
             f"DUT received {len(self.dut_rx)} of {n} (or out of order)"
         assert fl.delivered == self.dut_tx, f"VIP received {len(fl.delivered)} of {n} (or out of order)"
         assert not fl.errors, fl.errors
-        assert self.ev["protocol_err"] == 0 and self.ev["rollover"] == 0 and self.ev["flit_cut"] == 0, self.ev
+        # Recovery: each one cuts at most one flit on each side (TS1 arrive in the middle of a flit)
+        acts = c["actions"]
+        vip = self.env.vip.partner
+        assert self.dut_recoveries == len(acts) == vip.stats["recoveries"], (self.dut_recoveries, vip.stats)
+        assert self.ev["flit_cut"] <= len(acts) and vip.stats["flit_cut"] <= len(acts), (self.ev, vip.stats)
+        assert fl.stats["idle_handshakes"] == 1 + len(acts), fl.stats
+        assert self.ev["protocol_err"] == 0 and self.ev["seq_tmo"] == 0, self.ev
+        assert self.ev["rollover"] == acts.count("from_dut"), self.ev
+        assert fl.stats["rollovers"] == acts.count("to_dut"), fl.stats
         # the error paths were really used
         e = c["errors"]
-        if e == "none" and not c.get("blackout"):
+        # no injected errors and no Recovery: nothing may be replayed (a Recovery cuts a flit in flight,
+        # which the receiver Naks, so replays are expected there)
+        if e == "none" and not c.get("blackout") and not acts:
             assert self.ev["replay"] == 0 and fl.stats["replays"] == 0 and self.ev["rx_invalid"] == 0
         if e == "fec":
             assert self.ev["rx_invalid"] == 0 and fl.stats["rx_invalid"] == 0 and self.ev["replay"] == 0
@@ -207,8 +249,9 @@ def _one_byte(f: bytes, rng: random.Random) -> bytes:
 
 
 # ---------------------------------------------------------------------------- pytest
-def _case(lanes, dut_dsp=False, reversal=True, errors="none", flits=150, **kw):
-    return dict(lanes=lanes, dut_dsp=dut_dsp, reversal=reversal, errors=errors, flits=flits, **kw)
+def _case(lanes, dut_dsp=False, reversal=True, errors="none", flits=150, actions=(), **kw):
+    return dict(lanes=lanes, dut_dsp=dut_dsp, reversal=reversal, errors=errors, flits=flits, actions=list(actions),
+                **kw)
 
 
 CASES = {
@@ -220,6 +263,13 @@ CASES = {
     "x16_crc_both": _case(16, errors="both", rate=0.08, flits=300),
     "x4_dsp_both": _case(4, dut_dsp=True, errors="both", rate=0.08),
     "x4_timeout": _case(4, errors="none", blackout=2500, timeout=128),
+    # M8: Recovery while Payload Flits flow
+    "x4_rcv_vip": _case(4, actions=["vip_retrain"]),
+    "x4_rcv_dut": _case(4, actions=["dut_retrain"]),
+    "x4_dsp_rcv_dut": _case(4, dut_dsp=True, actions=["dut_retrain"]),
+    "x16_rcv_errors": _case(16, errors="both", rate=0.08, flits=300, actions=["vip_retrain", "dut_retrain"]),
+    "x4_rollover_dut": _case(4, actions=["from_dut"]),
+    "x4_rollover_vip": _case(4, actions=["to_dut"]),
 }
 
 
@@ -231,4 +281,4 @@ def test_link_dll(name):
     build = "p6_link_x{}_{}_rto{}".format(c["lanes"], "dsp" if c["dut_dsp"] else "usp", rto)
     run_cocotb(filelist="rtl/ctrl/top/p6_link.f", toplevel="p6_link", test_module="dv.test.link.test_link_dll",
                parameters=params, build_name=build, testcase="LinkDll", extra_env={"LINK_TEST_CFG": json.dumps(c)},
-               expect_tests=1)
+               expect_tests=1, defines={"P6_CHECKS": 1}, build_args=["--assert"])
