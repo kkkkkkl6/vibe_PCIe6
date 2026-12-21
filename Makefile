@@ -35,6 +35,7 @@ UNITS := \
   p6_fec_enc:rtl/ctrl/flit/flit.f \
   p6_fec_dec:rtl/ctrl/flit/flit.f \
   p6_tx64:rtl/ctrl/mac/p6_mac.f \
+  p6_rx64_lane:rtl/ctrl/mac/p6_mac.f \
   p6_mac:rtl/ctrl/mac/p6_mac.f \
   p6_link:rtl/ctrl/top/p6_link.f \
   p6_cfg:rtl/ctrl/cfg/cfg.f \

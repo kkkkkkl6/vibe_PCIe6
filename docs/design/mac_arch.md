@@ -191,3 +191,20 @@ Field tables for TS1/TS2 (`ts_1b1b`, `ts1_1b_eq`, `ts2_1b_eq`) and TS0 (`ts0`) a
 |---|---|
 | `test_tx64` (`dv/test/mac_blocks/test_tx64.py`) | Every word decoded per Lane by an independent receiver (`refmodel.pam4.LaneRx` and a unit parser). TS identifiers and symbols 1–6 as asked (TS0 on its odd bits), valid halves, DC Balance symbols exactly when the running balance (tracked from the levels) is past ±47, otherwise the parity decoded as a scrambled symbol; TS0 only on levels 0 / 3; EIEOS before the first TS after a request and at most 32 TS apart; SKP 740–750 Blocks apart outside a Data Stream; SKP payload = LFSR payload with the receiver's own LFSR and the Data Parity computed from the received data; Data Stream: two SDS, a SKP, every flit byte equal to the flits taken, an Ordered Set after exactly the Table 4-21 number of flits, the stream ended by EIEOS + SKP. x4 with a random logical Lane order (precoding off and on), x2 on Lanes 1–2 |
 | `p6_tx64` proof (`dv/formal/p6_tx64.sby`, k-induction; scrambler and PAM4 coder black-boxed) | Unit lengths; at most 32 TS between EIEOS; the SKP spacing counter bounded; the Ordered Set slot after exactly the Table 4-21 number of flits; flits only inside a Data Stream that started with SDS + SKP; flits taken only at a FLIT unit start; Electrical Idle ends a Data Stream |
+
+**Receive RTL (`p6_rx64_lane`, `p6_pam4_dec`, `p6_scrambler`; deskew `p6_rx_deskew`).** One raw word of 32 levels per Lane per PCLK, after the elastic buffer.
+
+| Step | Rule | Spec |
+|---|---|---|
+| Block alignment | Unaligned: an exact EIEOS (32 UIs of level 0 then 32 of level 3) at any 2-bit offset sets the alignment. Aligned: an exact EIEOS at another offset moves it only in Recovery.RcvrLock (`shift_ok_i`). Locked (Data Stream): never moves. Electrical Idle: back to Unaligned | 4.2.3.1.6 |
+| Ordered Sets | Parsed one word late, so both halves of a Block are seen together. EIEOS, SKP, EIOS: 5 or more of the 8 bytes match, and symbol 0 or 8 matches; SDS: 5 of 8; anything else is a TS | 4.2.3.1.5 |
+| SKP length | After its first chunk, a chunk of SKP_END or the chunk of bytes 40–47 means one more chunk (the payload): 24 to 56 bytes | 4.2.8.3 |
+| Data Stream | An SDS followed by a SKP starts it; after `os_flits` flits the Ordered Set slot: SKP continues, EIEOS / EIOS end it, anything else is a Framing Error | 4.2.3.2, 4.2.5.7 |
+| TS | A half is valid with a TS identifier, a good parity (TS0: odd bits) and a Symbol 7 that is not 00h / FFh on the wire; reported from the valid half. After `recover_i`, TS are ignored until an EIEOS | 4.2.5.1, 4.2.3.1.6 |
+| Deskew | `p6_rx_deskew` with D = 16, 11-bit stamps, window 96 symbol times, the first word of an EIEOS as marker (EIEOS are ≥ 528 symbol times apart; LRX-SKEW is 5 ns = 80 symbol times) | 4.2.5.12, Table 8-11 |
+
+| Test | Shows |
+|---|---|
+| `test_rx64` (`dv/test/mac_blocks/test_rx64.py`) | A stream from the reference transmitter, shifted by a random number of UIs, decoded by `p6_rx64_lane`; every event compared in order with the reference receiver: TS kind and symbols (one half corrupted: reported from the other), EIEOS, SDS, SKP of 24–56 bytes with up to 3 wrong bytes in the first chunk (and a TS after each, decoded right only if the SKP was parsed right), every Data Stream word, the Ordered Set slot after exactly `os_flits` flits, EIEOS ending a stream, data in the slot as a Framing Error, TS ignored after `recover_i` until an EIEOS, realignment after the Lane slips. x4 / x16 widths with precoding, x1 without |
+
+The receive path finds and checks everything, but is not yet connected into `p6_mac`; the 64 GT/s receive flit assembly comes with that (speed change).

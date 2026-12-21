@@ -11,7 +11,10 @@
 module p6_rx_deskew
   import p6_mac_pkg::*;
 #(
-    parameter int unsigned NL = 4
+    parameter int unsigned NL    = 4,
+    parameter int unsigned D     = 8,    // words per lane FIFO (power of two)
+    parameter int unsigned SW    = 7,    // stamp width (symbol times, modulo 2^SW)
+    parameter int unsigned LIMIT = 7     // heads at most LIMIT symbol times apart are the same marker
 ) (
     input  logic                clk,
     input  logic                rst_n,
@@ -19,7 +22,7 @@ module p6_rx_deskew
     input  logic [NL-1:0]       mask_i,       // configured lanes
     input  logic [NL-1:0]       valid_i,
     input  sym_t [NL-1:0][7:0]  word_i,
-    input  logic [NL-1:0][6:0]  stamp_i,      // arrival time of each word, symbol times mod 128
+    input  logic [NL-1:0][SW-1:0] stamp_i,    // arrival time of each word, symbol times mod 2^SW
     input  logic [NL-1:0]       skp_i,
     input  logic [NL-1:0]       marker_i,
     output logic                valid_o,
@@ -30,11 +33,10 @@ module p6_rx_deskew
     output logic                misalign_o   // pulse: alignment lost
 );
 
-  localparam int unsigned D = 8;
-  localparam int unsigned AW = 3;
+  localparam int unsigned AW = $clog2(D);
 
   // entry = {skp, marker, stamp, word}
-  localparam int unsigned EW = 2 + 7 + 80;
+  localparam int unsigned EW = 2 + SW + 80;
 
   logic [EW-1:0] mem[NL][D];
   logic [AW:0] wp_q[NL], rp_q[NL];
@@ -52,12 +54,12 @@ module p6_rx_deskew
 
   // ---- read decision
   logic all_ready, all_marker, any_marker, same_ts, any_full;
-  logic signed [7:0] dmin, dmax;
-  logic [6:0] ref_stamp;
+  logic signed [SW:0] dmin, dmax;
+  logic [SW-1:0] ref_stamp;
   logic [NL-1:0] is_min;
 
   always_comb begin
-    logic signed [7:0] d;
+    logic signed [SW:0] d;
     logic first;
     all_ready = 1'b1;
     all_marker = 1'b1;
@@ -71,25 +73,25 @@ module p6_rx_deskew
         if (!head[l][EW-2]) all_marker = 1'b0;
         if (nonempty[l] && head[l][EW-2]) any_marker = 1'b1;
         if (full[l]) any_full = 1'b1;
-        if (first) ref_stamp = head[l][86:80];
+        if (first) ref_stamp = head[l][80+:SW];
         first = 1'b0;
       end
     end
     if (mask_i == '0) all_ready = 1'b0;
-    dmin = 8'sd63;
-    dmax = -8'sd63;
+    dmin = (SW + 1)'((1 << (SW - 1)) - 1);
+    dmax = -(SW + 1)'((1 << (SW - 1)) - 1);
     for (int l = 0; l < int'(NL); l++) begin
-      d = 8'(signed'(7'(head[l][86:80] - ref_stamp)));
+      d = (SW + 1)'(signed'(SW'(head[l][80+:SW] - ref_stamp)));
       if (mask_i[l]) begin
         if (d < dmin) dmin = d;
         if (d > dmax) dmax = d;
       end
     end
     for (int l = 0; l < int'(NL); l++) begin
-      d = 8'(signed'(7'(head[l][86:80] - ref_stamp)));
+      d = (SW + 1)'(signed'(SW'(head[l][80+:SW] - ref_stamp)));
       is_min[l] = mask_i[l] && d == dmin;
     end
-    same_ts = (dmax - dmin) <= 8'sd7;
+    same_ts = (dmax - dmin) <= (SW + 1)'(LIMIT);
   end
 
   logic read_all, lose;

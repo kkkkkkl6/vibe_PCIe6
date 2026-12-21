@@ -70,6 +70,12 @@ package p6_mac_pkg;
     TX_TS0  = 3'd5   // TS0 (64 GT/s, Recovery.Equalization)
   } tx_mode_t;
 
+  // A received TS1 / TS2 / TS0 at 64 GT/s (1b/1b): the valid half (§4.2.5.1)
+  typedef struct packed {
+    logic [1:0]  kind;   // 1 TS1, 2 TS2, 3 TS0
+    logic [47:0] sym;    // symbols 1-6 after descrambling (TS0: odd bits only)
+  } ts64_t;
+
   // Scrambler seeds of 8 GT/s and above, by Lane number mod 8 (§4.2.2.4)
   localparam logic [7:0][22:0] LANE_SEEDS = {23'h1BB807, 23'h0277CE, 23'h19CFC9, 23'h010F12,
                                              23'h18C0DB, 23'h1EC760, 23'h0607BB, 23'h1DBFBC};
