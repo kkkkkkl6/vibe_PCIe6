@@ -31,7 +31,7 @@ The controller v1.0 is an **Endpoint** that runs in **Flit Mode** up to **64 GT/
 | P0 | TL flow control + ordering | 2.4, 2.6 | Credits per type (P/NP/Cpl, header + data), shared credits, ordering table, VC0 only |
 | P0 | TL receive checks | 2.3 | Malformed TLP, Unsupported Request (UR), Completer Abort (CA), unexpected completion |
 | P0 | Config space (basic) | 7.2, 7.3, 7.5.1, 7.5.3 | Type 0 header, BARs, PCIe Capability, capability list walk |
-| P1 | 64 GT/s | 4.2.3.1, 4.2.2.5, 4.2.4, 4.2.7.4.2–4.2.7.4.3 | Speed change in Recovery, equalization handshake, 1b/1b, precoding control |
+| P1 | 64 GT/s (via 32 GT/s) | 4.2.3.1, 4.2.2, 4.2.2.5, 4.2.4, 4.2.7.4.2–4.2.7.4.3 | Speed change in Recovery, 32 GT/s 128b/130b (equalization at 64 GT/s starts from 32 GT/s), equalization at 32 and 64 GT/s, 1b/1b, precoding control |
 | P1 | Selective Nak + error stress | 4.2.3.4.2 | Selective replay, Nak Ignore Window, high error rates |
 | P1 | Completion tracking | 2.2.6.2, 2.8, 2.3.2 | Tags (incl. 10/14-bit), Completion Timeout, completion data split rules |
 | P1 | Messages | 2.2.8.1–2.2.8.3, 2.2.8.6 | INTx, PM messages, ERR_COR/NONFATAL/FATAL, Vendor-Defined |
@@ -40,7 +40,7 @@ The controller v1.0 is an **Endpoint** that runs in **Flit Mode** up to **64 GT/
 | P1 | 6.0 config capabilities | 7.7.3–7.7.8, 7.8.13 | Secondary PCIe, Data Link Feature, Physical Layer 16/32/64 GT/s, Flit Logging, Flit Error Injection |
 | P2 | Power management | 5.2–5.5, 4.2.6.7, 4.2.7.7, 7.5.2 | D0/D3hot, L1 (ASPM + PCI-PM), **L0p** (Flit Mode replaces L0s with L0p), PME |
 | P2 | AtomicOps + poison | 6.15, 2.7.2 | Completer side |
-| P3 (Tier 2) | 8 / 16 / 32 GT/s | 4.2.2, 4.2.4, App. C.2 | 128b/130b blocks, per-rate equalization phases |
+| P3 (Tier 2) | 8 / 16 GT/s | 4.2.2, 4.2.4, App. C.2 | 128b/130b at those rates, their equalization phases |
 | P3 (Tier 2) | Non-Flit Mode | 2.2.1.1, 2.2.3, 3.6.2.1–3.6.3, 4.2.2.3 | Older framing (STP/SDP/END), LCRC, per-TLP Ack/Nak, ECRC, L0s. Needed to talk to PCIe 5.0 and older |
 | P3 (Tier 2) | Root Port mode | 7.5.1.3, 6.x | Type 1 header. Lets two copies of our IP talk to each other |
 | Later (Tier 3) | One at a time, if wanted | 9, 10, 6.12, 6.18, 6.21, 6.30, 6.33, 2.5 | SR-IOV, ATS, ACS, LTR, PTM, DOE, IDE (link encryption), multiple VCs |
@@ -53,7 +53,7 @@ The controller v1.0 is an **Endpoint** that runs in **Flit Mode** up to **64 GT/
 |---|---|---|
 | Device type | Endpoint, 1 Function | Most common IP. Root Port comes in Tier 2 |
 | Lanes | x1, x2, x4, x8, x16 (parameter) | |
-| Rates | 2.5 GT/s + 64 GT/s | 2.5 for training, 64 is the goal. 8–32 GT/s in Tier 2 |
+| Rates | 2.5 + 32 + 64 GT/s | 2.5 for training, 32 because 64 GT/s equalization starts there (§4.2.4), 64 is the goal. 8 and 16 GT/s in Tier 2 |
 | Virtual channels | VC0 only | Multi-VC is rarely used |
 | Max Payload Size / Max Read Request | 512 B / 512 B | Common choice. Bigger only costs buffer space |
 | Outstanding tags | 256 (parameter, 10-bit tags supported) | Enough for full bandwidth in simulation |
@@ -391,7 +391,7 @@ Each milestone ends with a pass/fail "done when" test. Status: ⬜ not started, 
 | M5 | RTL LTSSM (Detect, Polling, Configuration, L0) + Ordered Sets + lane handling at 2.5 GT/s | DUT trains with the VIP to L0 in Flit Mode, x1/x4/x16, with lane reversal, polarity and skew; FSM coverage of these states 100% | ✅ |
 | M6 | Flit layer + DLL: flit build/check, DLP, replay with Standard Nak, DL state machine, Feature Exchange, FC init | **DL_Up** reached; idle flits flow; injected CRC/FEC errors are recovered by replay; credit init values match | ✅ |
 | M7 | TL + basic config space: TLP packing into flits (NOP rules), headers, credits, UpdateFC, MemRd/MemWr/Cpl, Cfg Type 0, receive checks, ordering | **First light:** the VIP Root Complex enumerates the Endpoint (reads IDs, walks capabilities, sizes and assigns BARs) and runs 1,000 random reads/writes with a clean scoreboard | ✅ |
-| M8 | 64 GT/s: Recovery and Hot Reset (RTL and VIP), speed change, equalization handshake, 1b/1b, precoding control, Selective Nak; 1b/1b TS1/TS2 and TS0 field tables (Tables 4-28, 4-29) | Link trains 2.5 → 64 GT/s; random traffic stays correct with errors at FBER up to 1e-4; Selective Nak paths covered | 🚧 Recovery and Hot Reset at 2.5 GT/s done (RTL, VIP, tests); 64 GT/s path, speed change, EQ, Selective Nak to do |
+| M8 | 64 GT/s: Recovery and Hot Reset (RTL and VIP), speed change, 32 GT/s 128b/130b (added 2026-12-21 by the owner: 64 GT/s equalization starts from 32 GT/s), equalization handshake at 32 and 64 GT/s, 1b/1b, precoding control, Selective Nak; 1b/1b TS1/TS2 and TS0 field tables (Tables 4-28, 4-29) | Link trains 2.5 → 32 → 64 GT/s with equalization at 32 and 64 GT/s; random traffic stays correct with errors at FBER up to 1e-4; Selective Nak paths covered | 🚧 Recovery and Hot Reset at 2.5 GT/s done (RTL, VIP, tests); 64 GT/s path, speed change, EQ, Selective Nak to do |
 | M9 | Errors, AER, messages, MSI/MSI-X/INTx, Completion Timeout, 6.0 capabilities | Error-injection matrix: every error type sets the right AER bits and sends the right message; interrupts reach the VIP | ⬜ |
 | M10 | Power: L1, L0p, D3hot, PME | L1 and L0p entry/exit while traffic runs, with no lost or duplicated TLPs | ⬜ |
 | M11 | **v1.0 sign-off** | Coverage goals met (§7.8); all P0–P2 requirements mapped; Yosys synthesis clean; OpenSTA timing estimate on ASAP7 reported; user guide + integration guide written | ⬜ |

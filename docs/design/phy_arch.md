@@ -12,7 +12,7 @@ References:
 
 | Item | v1 | Later |
 |---|---|---|
-| Rates | 2.5 GT/s NRZ (needed for link training), 64 GT/s PAM4 | 5 / 8 / 16 / 32 GT/s |
+| Rates | 2.5 GT/s NRZ (needed for link training), 32 GT/s NRZ (128b/130b, needed because 64 GT/s equalization starts from 32 GT/s, §4.2.4), 64 GT/s PAM4 | 5 / 8 / 16 GT/s |
 | Lanes | 1 to 16 (parameter). Detailed simulation runs x1–x4 | |
 | PIPE style | SerDes architecture, PCLK as PHY input, PHY-owned PLL (PIPE 2.6, 8.1.1) | |
 | Power states | P0, P1, P2 | P0s is not needed (Flit Mode has no L0s); L1 substates |
@@ -77,16 +77,16 @@ RX data arrives on `RxCLK`. The MAC moves it into the `PCLK` domain through its 
 
 ## 4. PIPE configuration
 
-| Setting | 2.5 GT/s | 64 GT/s | PIPE reference |
-|---|---|---|---|
-| `Rate[3:0]` | 0 | 5 | Table 6-5 |
-| `Width[2:0]` / `RxWidth[2:0]` | 3 (80 bits) | 3 (80 bits) | Tables 6-5, 6-16 |
-| `PCLK Rate[4:0]` | 0 (62.5 MHz) | 4 (1000 MHz) | Table 6-5 |
-| `TxDataValid` strobe | 1 in 2 PCLKs | always 1 | Table 3-1 |
-| Bits used per 10-bit slice | all 10 (one 8b/10b symbol) | 8 (one byte; bits [9:8] reserved) | Table 6-1 |
-| Symbols on the wire per 80-bit word | 80 NRZ bits | 32 PAM4 symbols | |
+| Setting | 2.5 GT/s | 32 GT/s | 64 GT/s | PIPE reference |
+|---|---|---|---|---|
+| `Rate[3:0]` | 0 | 4 | 5 | Table 6-5 |
+| `Width[2:0]` / `RxWidth[2:0]` | 3 (80 bits) | 3 (80 bits) | 3 (80 bits) | Tables 6-5, 6-16 |
+| `PCLK Rate[4:0]` | 0 (62.5 MHz) | 3 (500 MHz) | 4 (1000 MHz) | Table 6-5 |
+| `TxDataValid` strobe | 1 in 2 PCLKs | always 1 | always 1 | Table 3-1 |
+| Bits used per 10-bit slice | all 10 (one 8b/10b symbol) | 8 (raw serial bits) | 8 (one byte; bits [9:8] reserved) | Table 6-1 |
+| On the wire per 80-bit word | 80 NRZ bits | 64 NRZ bits of the 128b/130b stream (sync headers included; the MAC packs 130-bit Blocks with a gearbox, `TxStartBlock` / `TxSyncHeader` are not used in the SerDes architecture) | 32 PAM4 symbols | |
 
-Width stays 80 bits at both rates; only PCLK changes. A rate change therefore always uses the `PclkChangeOk` / `PclkChangeAck` handshake (PIPE Table 8-3).
+Width stays 80 bits at all rates; only PCLK changes. **Change log:** 32 GT/s added on 2026-12-21 with the project owner's approval (M8), because equalization at 64 GT/s must be started from 32 GT/s (PCIe 6.0 §4.2.4). A rate change therefore always uses the `PclkChangeOk` / `PclkChangeAck` handshake (PIPE Table 8-3).
 
 **Bit order:** bit 0 is transmitted first (PIPE Table 6-1). At 64 GT/s, byte bits [2j+1:2j] form PAM4 symbol j of that byte, sent in order j = 0, 1, 2, 3, with level = 2·b[2j+1] + b[2j]. *(To be checked against the spec's Figure 4-24 examples in PH1.)*
 
@@ -116,9 +116,9 @@ Direction is from the PHY's point of view (In = MAC → PHY). Use: **v1** = impl
 |---|---|---|---|
 | `Reset#` | 1 | v1 | Async |
 | `PowerDown[3:0]` | 4 | v1 | P0 = 0, P1 = 2, P2 = 3. P0s and PHY-specific states unused |
-| `Rate[3:0]` | 4 | v1 | 0 or 5 |
+| `Rate[3:0]` | 4 | v1 | 0, 4 or 5 |
 | `Width[2:0]`, `RxWidth[2:0]` | 3 + 3 | v1 | Always 3 (80 bits) |
-| `PCLK Rate[4:0]` | 5 | v1 | 0 or 4 |
+| `PCLK Rate[4:0]` | 5 | v1 | 0, 3 or 4 |
 | `TxDetectRx/Loopback` | 1 | v1 | Receiver detection only (loopback is in the MAC) |
 | `TxElecIdle[3:0]` | 4 | v1 | 2.5 GT/s: 1 bit per 2 symbols (4 bits). 64 GT/s: 1 bit per 4 symbols (2 bits) (PIPE Table 6-5) |
 | `RxStandby` | 1 | v1 | Must be 1 during rate change |
