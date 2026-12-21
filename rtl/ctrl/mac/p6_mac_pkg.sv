@@ -76,6 +76,12 @@ package p6_mac_pkg;
     logic [47:0] sym;    // symbols 1-6 after descrambling (TS0: odd bits only)
   } ts64_t;
 
+  // A received, valid TS1 / TS2 at 32 GT/s (128b/130b, Tables 4-25, 4-26)
+  typedef struct packed {
+    logic        ts2;
+    logic [71:0] sym;    // symbols 1-9 after descrambling (byte 0 = symbol 1)
+  } ts32_t;
+
   // Scrambler seeds of 8 GT/s and above, by Lane number mod 8 (§4.2.2.4)
   localparam logic [7:0][22:0] LANE_SEEDS = {23'h1BB807, 23'h0277CE, 23'h19CFC9, 23'h010F12,
                                              23'h18C0DB, 23'h1EC760, 23'h0607BB, 23'h1DBFBC};

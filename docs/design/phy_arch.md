@@ -120,7 +120,7 @@ Direction is from the PHY's point of view (In = MAC → PHY). Use: **v1** = impl
 | `Width[2:0]`, `RxWidth[2:0]` | 3 + 3 | v1 | Always 3 (80 bits) |
 | `PCLK Rate[4:0]` | 5 | v1 | 0, 3 or 4 |
 | `TxDetectRx/Loopback` | 1 | v1 | Receiver detection only (loopback is in the MAC) |
-| `TxElecIdle[3:0]` | 4 | v1 | 2.5 GT/s: 1 bit per 2 symbols (4 bits). 64 GT/s: 1 bit per 4 symbols (2 bits) (PIPE Table 6-5) |
+| `TxElecIdle[3:0]` | 4 | v1 | 2.5 and 32 GT/s: 1 bit per 2 symbols (4 bits). 64 GT/s: 1 bit per 4 symbols (2 bits) (PIPE Table 6-5) |
 | `RxStandby` | 1 | v1 | Must be 1 during rate change |
 | `SRISEnable` | 1 | later | Tied 0 in v1 |
 | `PclkChangeAck` | 1 | v1 | Rate/PCLK change handshake |

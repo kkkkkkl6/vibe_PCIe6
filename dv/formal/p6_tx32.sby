@@ -1,0 +1,26 @@
+# 32 GT/s transmitter (p6_tx32), one Lane: gearbox occupancy, unit lengths, at most 32 TS between
+# EIEOS, SKP spacing counter bounded, Ordered Set slot after the Table 4-21 number of flits, flits only
+# inside a Data Stream that started with SDS + Control SKP, Electrical Idle only after an EIOS. The
+# scrambler is a black box (outputs free).
+[tasks]
+prove
+
+[options]
+prove: mode prove
+prove: depth 8
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL -G NL=1 p6_fields_pkg.sv p6_mac_pkg.sv p6_scrambler.sv p6_tx32.sv --top p6_tx32
+prep -top p6_tx32
+setundef -undriven -anyseq
+opt_clean
+
+[files]
+../../rtl/ctrl/common/p6_fields_pkg.sv
+../../rtl/ctrl/mac/p6_mac_pkg.sv
+stubs/p6_scrambler.sv
+../../rtl/ctrl/mac/p6_tx32.sv

@@ -208,3 +208,42 @@ Field tables for TS1/TS2 (`ts_1b1b`, `ts1_1b_eq`, `ts2_1b_eq`) and TS0 (`ts0`) a
 | `test_rx64` (`dv/test/mac_blocks/test_rx64.py`) | A stream from the reference transmitter, shifted by a random number of UIs, decoded by `p6_rx64_lane`; every event compared in order with the reference receiver: TS kind and symbols (one half corrupted: reported from the other), EIEOS, SDS, SKP of 24–56 bytes with up to 3 wrong bytes in the first chunk (and a TS after each, decoded right only if the SKP was parsed right), every Data Stream word, the Ordered Set slot after exactly `os_flits` flits, EIEOS ending a stream, data in the slot as a Framing Error, TS ignored after `recover_i` until an EIEOS, realignment after the Lane slips. x4 / x16 widths with precoding, x1 without |
 
 The receive path finds and checks everything, but is not yet connected into `p6_mac`; the 64 GT/s receive flit assembly comes with that (speed change).
+
+## 8. 32 GT/s lane coding (M8, in progress)
+
+128b/130b, NRZ. The reference model is `refmodel/nrz32.py` (checked by `dv/test/refmodel/test_nrz32.py`); the RTL is checked against it. One word of 64 raw serial bits per Lane per PCLK (500 MHz, 80-bit PIPE width, 8 bits used per 10-bit slice); the MAC packs and unpacks the 130-bit Blocks.
+
+**Transmit RTL (`p6_tx32`, `p6_scrambler`).** Every Block adds 2 Sync Header bits, so the gearbox makes the Block logic wait one clock in every 32 Blocks.
+
+| Unit | Blocks | When |
+|---|---|---|
+| EI | - | Electrical Idle, entered only through an EIOS and kept for at least 20 ns (TTX-IDLE-MIN, Table 8-7), even if the mode changes meanwhile |
+| TS1 / TS2 | 1 | Symbols 1–9 per Lane from the LTSSM; TS1 parity bit (Table 4-25); DC Balance in symbols 14 and 15 (§4.2.5.1) |
+| EIEOSQ | 2 | Before the first TS after `eieos_req_i`, after every 32 TS (§4.2.5.3), and at the Ordered Set slot that ends a Data Stream |
+| SDS | 1 | Start of a Data Stream (`mode = FLIT`) |
+| SKP | 1 | Control SKP right after the SDS, then Standard and Control in turn at each slot; Standard every 370–375 Blocks outside a Data Stream (§4.2.8.4) and after the EIEOSQ that ends one |
+| FLIT | 16 / width | An Ordered Set slot after 374 / 187 / 93 / 46 / 23 flits for x16 / x8 / x4 / x2 / x1 (Table 4-21, common clock) |
+| EIOS | 1 | Before Electrical Idle; in a Data Stream only at a slot |
+
+**Receive RTL (`p6_rx32_lane`, `p6_scrambler`).** After the elastic buffer.
+
+| Step | Rule | Spec |
+|---|---|---|
+| Block alignment | An exact EIEOS Block is searched at every bit offset. Unaligned: it sets the alignment. Aligned: one off the Block grid moves it. Locked (Data Stream): never moves. Electrical Idle, an undefined Sync Header or a SKP without an end: Unaligned | 4.2.2.2.1 |
+| SKP length | 8, 12, 16, 20 or 24 symbols, found from SKP_END / SKP_END_CTL | 4.2.8.2 |
+| Data Stream | An SDS followed by a Control SKP starts it. After `os_flits` flits the slot: SKP continues, EIEOS / EIOS end it. Anything else, an Ordered Set outside a slot or an undefined Sync Header is a Framing Error | 4.2.3.4.5, 4.2.2.3.4 |
+| TS | Valid with its identifier in symbols 10–13 and, for a TS1, good parity. After `recover_i`, TS are ignored until an EIEOS | Tables 4-25, 4-26, 4.2.2.2.1 |
+
+| Test / proof | Shows |
+|---|---|
+| `test_tx32` (`dv/test/mac_blocks/test_tx32.py`) | The serial bits decoded by the reference receiver, Block by Block: every rule of the transmit table, DC Balance recomputed from the wire, SKP contents against the receiver's own LFSR and Data Parity, every flit byte, TxElecIdle per 2 symbols. x4 with a random logical Lane order (precoding off and on), x2 on Lanes 1–2, x1 on Lane 3. Also the restart of the TS count, and the minimum time in Electrical Idle |
+| `p6_tx32` proof (`dv/formal/p6_tx32.sby`, k-induction; one Lane, scrambler black-boxed) | Gearbox never holds more than one word; unit lengths; at most 32 TS between EIEOSQ; SKP counter bounded; slot after the Table 4-21 number of flits; flits only inside a Data Stream; Electrical Idle only after an EIOS, and always after one |
+| `test_rx32` (`dv/test/mac_blocks/test_rx32.py`) | A reference stream at bit offsets 0, 1, 37 and 63 with word gaps; every event compared in order: TS (wrong parity and wrong identifier dropped), SKPs of all lengths, Data Streams, each kind of Framing Error, slips of 2 to 63 bits, Electrical Idle, deskew marker and stamp. x16 and x4 settings with precoding, x1 without |
+
+| Open item | State |
+|---|---|
+| Connection into `p6_mac` | Neither path is connected yet; comes with the speed change |
+| Lane-to-Lane deskew at 32 GT/s | The receive Lane gives the marker and stamp; `p6_rx_deskew` is not yet tested with them |
+| Lane Margining | Not built: a Control SKP always carries No Command, and received margin fields are not reported |
+| Received Data Parity | Not checked by the receive Lane |
+| EIOS at 2.5 and 64 GT/s | `p6_tx` and `p6_tx64` enter Electrical Idle without the EIOS that §4.2.5.3 requires; to be fixed with the speed change |
