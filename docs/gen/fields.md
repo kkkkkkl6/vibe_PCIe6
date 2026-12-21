@@ -619,6 +619,18 @@ Spec: 2.2.9, Table 2-37.
 | `TS1_ID_SYM` | 0x4a | TS1 identifier D10.2 / 4Ah |
 | `TS2_ID_SYM` | 0x45 | TS2 identifier D5.2 / 45h |
 | `PAD_128B` | 0xf7 | PAD at 8 GT/s and above |
+| `SYNC_OS` | 0x1 | Sync Header {H1,H0} of an Ordered Set Block, H0 sent first (4.2.2.1) |
+| `SYNC_DATA` | 0x2 | Sync Header {H1,H0} of a Data Block, H0 sent first (4.2.2.1) |
+| `EIOS_128B` | 0x66 | EIOS 128b/130b, all 16 symbols (Table 4-32) |
+| `SDS_32G_ID` | 0xe1 | SDS at 32 GT/s, symbol 0 (Table 4-42) |
+| `SDS_32G_BODY` | 0x87 | SDS at 32 GT/s, symbols 1-15 (Table 4-42) |
+| `SKP_32G` | 0x99 | SKP symbol at 32 GT/s (Tables 4-52, 4-53) |
+| `SKP_END` | 0xe1 | SKP_END, Standard SKP Ordered Set (Table 4-52) |
+| `SKP_END_CTL` | 0x78 | SKP_END_CTL, Control SKP Ordered Set (Table 4-53) |
+| `DCB14_LESS1` | 0x20 | TS symbol 14 that reduces the number of 1s (4.2.5.1) |
+| `DCB15_LESS1` | 0x8 | TS symbol 15 that reduces the number of 1s (4.2.5.1) |
+| `DCB14_LESS0` | 0xdf | TS symbol 14 that reduces the number of 0s (4.2.5.1) |
+| `DCB15_LESS0` | 0xf7 | TS symbol 15 that reduces the number of 0s (4.2.5.1) |
 | `TS1_ID_1B` | 0x1b | TS1 symbols 0 and 8 with 1b/1b encoding (Table 4-28) |
 | `TS2_ID_1B` | 0x39 | TS2 symbols 0 and 8 with 1b/1b encoding (Table 4-28) |
 | `TS0_ID` | 0x33 | TS0 symbols 0 and 8 (Table 4-29) |
