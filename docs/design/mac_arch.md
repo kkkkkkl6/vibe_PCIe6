@@ -86,7 +86,7 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 | "Identical" TS | Same type, Link and Lane numbers, rate ID and Hot Reset bit (the bits the state rules compare) | 4.2.7.4, 4.2.7.11 |
 | IDLE Flit Handshake | `idle_hs` pulses when Configuration.Idle or Recovery.Idle is entered; the flit layer restarts its handshake phases | 4.2.3.4.2.1.1 |
 | Polling.Configuration exit | 8 consecutive TS2 "are received": once seen in the state it counts, even if the partner already sends the TS1 of Configuration. The M5 version required the last 8 to be TS2 at the moment the 16th TS2 was sent, which failed when the partner was ahead (found by the Hot Reset test) | 4.2.7.2.3 |
-| Speed change | directed_speed_change stays 0; Recovery.Speed and Recovery.Equalization come with 64 GT/s | 4.2.7.4.2, 4.2.7.4.3 |
+| Speed change | Built in `p6_ltssm` (see section 8, "Speed change"), switched off in `p6_mac` (`SPEED_CHANGE` = 0) until the 32 and 64 GT/s paths are connected | 4.2.7.4.3 |
 
 **Counting received TS.** For each lane, `cnt` counts consecutive identical TS (same type, Link, Lane and rate ID) that meet the current state's condition for that lane. It restarts at every state change. "Two consecutive" is `cnt ≥ 2`, "eight" is `cnt ≥ 8`.
 
@@ -102,7 +102,7 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 
 | Feature | Spec | Milestone |
 |---|---|---|
-| Recovery.Speed, Recovery.Equalization, 64 GT/s (1b/1b, PAM4, Gray coding, precoding) | 4.2.7.4.2–4.2.7.4.3, 4.2.3.1 | M8 (next stages) |
+| Recovery.Equalization, 32 and 64 GT/s paths in `p6_mac` | 4.2.7.4.2, 4.2.2, 4.2.3.1 | M8 (next stages) |
 | Disabled, Loopback, Polling.Compliance; Recovery.RcvrCfg → Configuration (partner-initiated width change in Flit Mode); directed Configuration / Disabled / Loopback from Recovery.Idle | 4.2.7.2.2, 4.2.7.4.4, 4.2.7.9–4.2.7.10 | Later. A partner that starts a width change makes this side time out in Recovery.RcvrCfg (48 ms) and train again from Detect |
 | EIOS reception (L0 → Recovery without L0s) | 4.2.7.5 | M10 (with L0s / L1) |
 | L0s, L1, L2, L0p | 4.2.7.6–4.2.7.8, 4.2.6.7 | M10 |
@@ -255,9 +255,33 @@ The receive path finds and checks everything, but is not yet connected into `p6_
 
 A Rate change goes before a PowerDown change, and no receiver detection runs during it. Checked by `pipe_ctrl_random` against a PHY and a clock generator with random delays (all three rates, in P0 and P1, requests changed or taken back at once), and by the `p6_mac_ctrl` proof (tasks `pipe_ctrl`, `pipe_ctrl_bmc`).
 
+**Speed change (`p6_ltssm`, §4.2.7.4).** Built and checked as a block (parameter `SPEED_CHANGE`).
+
+| State | What was added |
+|---|---|
+| L0 | `speed_req_i` starts a change if the highest common rate is 32 or 64 GT/s and is not the present rate (Flit Mode only) |
+| Recovery.RcvrLock | Eight TS1 with speed_change = 1 set directed_speed_change. 24 ms timeout: RcvrCfg if a Lane got eight TS with speed_change = 1; else Recovery.Speed if the rate is above 2.5 GT/s or was changed in this pass |
+| Recovery.RcvrCfg | Recovery.Speed after eight TS2 with speed_change = 1 and 32 TS2 sent (128 above 2.5 GT/s); also when the partner goes idle before any TS2. 48 ms timeout above 2.5 GT/s: Recovery.Idle, which then may not go to L0 |
+| Recovery.Speed | Electrical Idle; when the receive Lanes are idle (detected, EIOS, or inferred, Table 4-39) `want_rate_o` changes; then 800 ns (6 µs after a failure) of idle; RcvrLock. 48 ms timeout: Detect |
+
+| New rate | When |
+|---|---|
+| Highest common rate | After a successful negotiation |
+| Rate at which Recovery was entered | The new rate did not work |
+| 32 GT/s from 64 GT/s, else 2.5 GT/s | The present rate stopped working |
+
+| Rule | Implementation |
+|---|---|
+| Timers | Count 16 ns units, so they are right at every PCLK rate. The idle time is counted after `rate_ok_i` |
+| Rates a Downstream Port advertises | Up to 32 GT/s until `eq32_done_i` is set and the Link runs at 32 GT/s or `eq64_done_i` is set (§4.2.4, Table 4-22) |
+
+Checked by `test_ltssm_speed`, `test_ltssm_dsp_speed` and `test_ltssm_fixed_rate` (`dv/test/mac_blocks/test_mac_ctrl.py`), and by the `p6_ltssm` proof (Upstream Port, Downstream Port, `SPEED_CHANGE` = 0).
+
 | Open item | State |
 |---|---|
-| Connection into `p6_mac` | Neither path is connected yet; comes with the speed change |
+| Connection into `p6_mac` | Neither path is connected yet, and speed change is switched off there |
+| Recovery.Equalization | Not built. EQ TS1 / TS2 and the EC field of TS1 are not looked at in Recovery yet |
+| 5, 8 and 16 GT/s | Not built, but the advertised Supported Link Speeds codes imply them (Table 4-25). With a partner limited to one of these, this port never starts a change; one started by the partner falls back to 2.5 GT/s |
 | Lane-to-Lane deskew at 32 GT/s | The receive Lane gives the marker and stamp; `p6_rx_deskew` is not yet tested with them |
 | Lane Margining | Not built: a Control SKP always carries No Command, and received margin fields are not reported |
 | Received Data Parity | Not checked by the receive Lane |

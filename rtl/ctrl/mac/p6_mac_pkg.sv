@@ -34,7 +34,7 @@ package p6_mac_pkg;
   } ts_t;
 
   // LTSSM states (§4.2.6, §4.2.7). Not modeled yet: Polling.Compliance, L0s, L1, L2, Disabled,
-  // Loopback (M10 and later). Recovery.Speed and Recovery.Equalization come with 64 GT/s (M8).
+  // Loopback (M10 and later). Recovery.Equalization comes later in M8.
   typedef enum logic [4:0] {
     ST_DETECT_QUIET   = 5'd0,
     ST_DETECT_ACTIVE  = 5'd1,
@@ -50,7 +50,8 @@ package p6_mac_pkg;
     ST_RCV_LOCK       = 5'd11,  // Recovery.RcvrLock (§4.2.7.4.1)
     ST_RCV_CFG        = 5'd12,  // Recovery.RcvrCfg (§4.2.7.4.4)
     ST_RCV_IDLE       = 5'd13,  // Recovery.Idle (§4.2.7.4.5)
-    ST_HOT_RESET      = 5'd14   // Hot Reset (§4.2.7.11)
+    ST_HOT_RESET      = 5'd14,  // Hot Reset (§4.2.7.11)
+    ST_RCV_SPEED      = 5'd15   // Recovery.Speed (§4.2.7.4.3)
   } ltssm_t;
 
   // 64 GT/s: how a symbol is PAM4 coded (p6_pam4_enc, §4.2.3.1)
@@ -85,6 +86,16 @@ package p6_mac_pkg;
   // Scrambler seeds of 8 GT/s and above, by Lane number mod 8 (§4.2.2.4)
   localparam logic [7:0][22:0] LANE_SEEDS = {23'h1BB807, 23'h0277CE, 23'h19CFC9, 23'h010F12,
                                              23'h18C0DB, 23'h1EC760, 23'h0607BB, 23'h1DBFBC};
+
+  // Highest rate of a Supported Link Speeds field (Table 4-25 symbol 4 bits 5:1) that this controller can
+  // run, as a PIPE Rate code (the codes rise with the rate). 5, 8 and 16 GT/s are not built: 2.5 GT/s.
+  function automatic logic [3:0] top_rate(input logic [4:0] speeds, input logic flit_mode);
+    case (speeds)
+      5'h17:   top_rate = flit_mode ? 4'd5 : 4'd4;  // 64 GT/s needs Flit Mode
+      5'h1F:   top_rate = 4'd4;
+      default: top_rate = 4'd0;
+    endcase
+  endfunction
 
   // PIPE PowerDown encodings (PIPE Table 6-5)
   localparam logic [3:0] PD_P0 = 4'd0;

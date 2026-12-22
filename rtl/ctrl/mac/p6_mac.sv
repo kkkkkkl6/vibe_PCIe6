@@ -72,8 +72,9 @@ module p6_mac
   // verilator lint_off UNUSEDSIGNAL
   logic unused;
   logic rate_ok, pclk_change_ack;
+  logic [3:0] want_rate;
   logic [4:0] pclk_sel;
-  assign unused = ^{rate_ok, pclk_change_ack, pclk_sel};  // used with the speed change of the LTSSM (M8)
+  assign unused = ^{pclk_change_ack, pclk_sel};  // used once the 32 and 64 GT/s paths are connected (M8)
   // verilator lint_on UNUSEDSIGNAL
 
   assign width      = 3'd3;  // 80 bits
@@ -113,7 +114,7 @@ module p6_mac
       .pclk_change_ack_o(pclk_change_ack),
       .pclk_sel_o    (pclk_sel),
       .pclk_cur_i    (pclk_sel),
-      .want_rate_i   (RATE_2G5),
+      .want_rate_i   (want_rate),
       .rate_ok_o     (rate_ok),
       .phy_status_i  (phy_status),
       .rx_status_i   (rx_status),
@@ -226,6 +227,7 @@ module p6_mac
       .LINK_NUM     (LINK_NUM),
       .LANE_REVERSAL(LANE_REVERSAL),
       .FLIT_MODE    (FLIT_MODE),
+      .SPEED_CHANGE (1'b0),  // until the 32 and 64 GT/s paths are connected
       .FAST_SIM     (FAST_SIM)
   ) u_ltssm (
       .clk           (pclk),
@@ -236,7 +238,11 @@ module p6_mac
       .det_req_o     (det_req),
       .det_done_i    (det_done),
       .det_mask_i    (det_mask),
+      .want_rate_o   (want_rate),
+      .rate_ok_i     (rate_ok),
+      .tx_idle_i     (&tx_elec_idle),
       .rx_idle_i     (ln_idle),
+      .rx_eios_i     ('0),
       .ts_valid_i    (ln_ts_valid),
       .ts_i          (ln_ts),
       .deskew_ok_i   (deskew_ok),
@@ -244,6 +250,9 @@ module p6_mac
       .bad_flit_i    (bad_flit),
       .idle_word_i   (idle_word),
       .retrain_i     (retrain),
+      .speed_req_i   (1'b0),
+      .eq32_done_i   (1'b0),
+      .eq64_done_i   (1'b0),
       .hot_reset_req_i(hot_reset_req),
       .ts_sent_i     (ts_sent),
       .flit_sent_i   (flit_sent),
