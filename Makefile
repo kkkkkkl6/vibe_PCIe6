@@ -45,6 +45,10 @@ UNITS := \
   p6_mac:rtl/ctrl/mac/p6_mac.f \
   p6_link:rtl/ctrl/top/p6_link.f \
   p6_cfg:rtl/ctrl/cfg/cfg.f \
+  p6_err:rtl/ctrl/err/err.f \
+  p6_flit_log:rtl/ctrl/err/err.f \
+  p6_intr:rtl/ctrl/intr/intr.f \
+  p6_tl_cpl_track:rtl/ctrl/tl/tl.f \
   p6_tl_tx:rtl/ctrl/tl/tl.f \
   p6_tl_rx:rtl/ctrl/tl/tl.f \
   p6_core:rtl/ctrl/top/p6_core.f
@@ -62,7 +66,8 @@ TB_UNITS := \
   p6_fields_xcheck:dv/test/fields/fields.f \
   tb_8b10b:dv/test/enc8b10b/tb.f \
   tb_flit_ecc:dv/test/flit/tb.f \
-  tb_vip_pipe:dv/test/vip/tb.f
+  tb_vip_pipe:dv/test/vip/tb.f \
+  tb_err:dv/test/err/tb.f
 
 # SymbiYosys jobs (.sby files).
 FORMAL_JOBS := \

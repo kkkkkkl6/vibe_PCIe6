@@ -10,6 +10,11 @@ Cases:
   backpressure  the application is slow and often refuses Non-Posted requests; small VIP credits
   recovery   (M8) Recovery entered by the VIP and by the DUT while random reads and writes run: no TLP
              lost or repeated, no credit error, all requests complete (§4.2.7.4, §4.2.3.4.2.1.1)
+  err_matrix (M9) every error the VIP can make on the link, with five settings of enables, masks and severity:
+             AER registers, logged header and message (err_matrix.py)
+  interrupts (M9) INTx, MSI and MSI-X with the Root Complex as system software (intr_case.py)
+  err_fatal  (M9) at 64 GT/s: Receiver Error (Framing Error in L0) and Receiver Overflow; the AER registers keep
+             their values through a Hot Reset (err_matrix.py)
   hot_reset  (M8) the Root Port directs a Hot Reset after traffic: the Endpoint passes Hot Reset, its
              configuration registers return to their defaults (DL_Down of an Upstream Port, §2.9.1),
              the Link trains again, the Root Complex enumerates again and traffic is checked again
@@ -24,11 +29,14 @@ import random
 import cocotb
 import pytest
 import pyuvm
-from cocotb.triggers import ClockCycles, RisingEdge
+from cocotb.triggers import ClockCycles, RisingEdge, with_timeout
 from pyuvm import ConfigDB, uvm_env, uvm_test
 
 from dv.common.runner import run_cocotb
 from dv.test.core.app_agent import AppMemory
+from dv.test.core.caps_case import EXT_CAPS, CapsCase
+from dv.test.core.err_matrix import ErrMatrix, FatalCase
+from dv.test.core.intr_case import IntrCase
 from dv.vip.link.channel import ChannelConfig, LinkChannel
 from dv.vip.link.config import LinkConfig, Role
 from dv.vip.link.flitlink import DL_ACTIVE, FlitLink, FlitLinkConfig
@@ -65,6 +73,7 @@ class CoreEnv(uvm_env):
 class CoreTest(uvm_test):
     def build_phase(self):
         self.cfg = json.loads(os.environ["CORE_TEST_CFG"])
+        self.dut = cocotb.top
         ConfigDB().set(None, "*", "test_cfg", self.cfg)
         self.env = CoreEnv("env", self)
         self.rng = random.Random(self.cfg["seed"] + 1)
@@ -79,6 +88,7 @@ class CoreTest(uvm_test):
                                                      seed=c["seed"]), "rc")
         self.rc = RootComplex(self.tl, RcConfig(timeout=200_000))
         self.rc.ep_init = lambda i: Memory()
+        self.rc.need_drs = self.rc.flit_ep = True
         self.app = AppMemory(cocotb.top, random.Random(c["seed"] + 2), BAR_BITS,
                              ready_prob=c.get("ready_prob", 1.0), np_ok_prob=c.get("np_ok_prob", 1.0))
         self.ev = dict(malformed=0, ur=0, msg=0, rx_overflow=0, prefix=0, fc_err=0, protocol_err=0, rollover=0,
@@ -169,6 +179,7 @@ class CoreTest(uvm_test):
         start_pclk(dut)
         dut.speed_req.value = 0
         dut.retrain_req.value = 0
+        dut.app_irq.value = 0
         dut.rst_n.value = 0
         await ClockCycles(dut.pclk, 5)
         dut.rst_n.value = 1
@@ -186,33 +197,37 @@ class CoreTest(uvm_test):
             w.set_fber(c.get("fber", 0.0), c.get("burst", 0.0))
         await self._run_seq(self.rc.enumerate_ep(), 400_000)
         self.res = {}
+        if c["case"] in ("enum_rw", "backpressure"):
+            self.caps = CapsCase(self)
+            await self.caps.after_enum()
         if c["case"] == "errors":
             await self._run_seq(self._errors(), 400_000)
+        if c["case"] == "err_fatal":
+            await FatalCase(self).run()
+            self.fatal_ev = dict(self.ev)
+            self.ev.update(dict.fromkeys(self.ev, 0))
+        if c["case"] == "interrupts":
+            self.intr = IntrCase(self)
+            await self.intr.run()
+            self.intr_ev = dict(self.ev)
+            self.ev.update(ur=0)
+        if c["case"] == "err_matrix":
+            self.matrix = ErrMatrix(self)
+            await self.matrix.run(c["part"])
+            self.logger.info("error matrix: %s", self.matrix.results)
+            self.matrix_ev = dict(self.ev)
+            self.ev.update(dict.fromkeys(self.ev, 0))
         rcv_task = cocotb.start_soon(self._retrains()) if c["case"] == "recovery" else None
+        dma = cocotb.start_soon(self.app.dma(c["n"] // 2))             # the application reads and writes host memory
         await self._run_seq(self.rc.random_rw(c["n"], self.rng, max_reads=c.get("max_reads", 16),
                                               results=self.res), c.get("cycles", 3_000_000))
+        await with_timeout(dma, 5, "ms")
         if rcv_task is not None:
             await rcv_task
+        if hasattr(self, "caps"):
+            await self.caps.after_traffic()
         if c["case"] == "hot_reset":
-            # the Root Port (VIP) is directed to Hot Reset and lets go once it is there (§4.2.7.11)
-            vip = self.env.vip.partner
-            self.enum1 = dict(self.rc.enum)
-            vip.set_hot_reset(True)
-            for _ in range(20_000):
-                await ClockCycles(dut.pclk, 10)
-                if vip.state == "Hot Reset":
-                    break
-            vip.set_hot_reset(False)
-            for _ in range(20_000):
-                await ClockCycles(dut.pclk, 10)
-                if self.hot_reset_seen and int(dut.hot_reset.value) == 0:
-                    break
-            await self._wait_dl_active()
-            assert not self.rc.outstanding, self.rc.outstanding
-            # the application behind the BARs resets with the link: its memory starts empty again, as the
-            # Root Complex expects after a new enumeration
-            self.app.mem = {b: Memory() for b in BAR_BITS}
-            await self._run_seq(self.rc.enumerate_ep(), 400_000)
+            await self._hot_reset()
             self.res = {}
             await self._run_seq(self.rc.random_rw(c["n"], self.rng, max_reads=c.get("max_reads", 16),
                                                   results=self.res), c.get("cycles", 3_000_000))
@@ -225,11 +240,44 @@ class CoreTest(uvm_test):
                          self.app.stats, self.ev)
         self.drop_objection()
 
+    async def _hot_reset(self):
+        """Hot Reset directed by the Root Port, training, DL_Active and a new enumeration."""
+        dut = cocotb.top
+        # the Root Port (VIP) is directed to Hot Reset and lets go once it is there (§4.2.7.11)
+        vip = self.env.vip.partner
+        self.enum1 = dict(self.rc.enum)
+        vip.set_hot_reset(True)
+        for _ in range(20_000):
+            await ClockCycles(dut.pclk, 10)
+            if vip.state == "Hot Reset":
+                break
+        vip.set_hot_reset(False)
+        for _ in range(20_000):
+            await ClockCycles(dut.pclk, 10)
+            if self.hot_reset_seen and int(dut.hot_reset.value) == 0:
+                break
+        await self._wait_dl_active()
+        assert not self.rc.outstanding, self.rc.outstanding
+        # the application behind the BARs resets with the link: its memory starts empty again, as the
+        # Root Complex expects after a new enumeration
+        self.app.mem = {b: Memory() for b in BAR_BITS}
+        await self._run_seq(self.rc.enumerate_ep(), 400_000)
+
+    async def _pending_bit(self) -> int:
+        """Transactions Pending (§7.5.3.5), read over the link."""
+        got = []
+
+        def seq():
+            got.append((yield self.rc.cfg_rd(0x58)).dw >> 21 & 1)
+        await self._run_seq(seq(), 100_000)
+        return got[0]
+
     def _errors(self):
         rc = self.rc
         bar2 = rc.enum["bars"][1]
+        last = rc.enum["bars"][2]                                            # BAR4 follows BAR2
         self.err = {}
-        r = yield Request("mrd", bar2["base"] + bar2["size"], 1)            # just past BAR2
+        r = yield Request("mrd", last["base"] + last["size"], 1)            # just past the last BAR
         self.err["mrd_outside"] = r.status
         r = yield rc.cfg_rd(0x00, fn=1)                                     # Function 1: not there
         self.err["cfg_fn1"] = r.status
@@ -242,7 +290,7 @@ class CoreTest(uvm_test):
         mps = rc.enum["mps"]
         rc.tl.send(tlpmod.mem_write(bar2["base"], bytes(mps + 64)))
         # a posted write outside the BARs: UR, dropped silently (no completion)
-        rc.tl.send(tlpmod.mem_write(bar2["base"] + bar2["size"], bytes(8)))
+        rc.tl.send(tlpmod.mem_write(last["base"] + last["size"], bytes(8)))
         # the link still works: a read after them must complete
         r = yield Request("mrd", bar2["base"], 2, last_be=0xF)
         self.err["mrd_after"] = r.status
@@ -258,17 +306,22 @@ class CoreTest(uvm_test):
         assert e.get("done"), e
         assert e["vid"] == VENDOR_ID and e["did"] == DEVICE_ID and e["class"] == 0xFF0000 and e["rev"] == 1
         assert e["hdr_type"] == 0 and not e["multi_fn"]
-        assert e["cap_order"] == [0x01, 0x10], e["cap_order"]
-        assert e["ext_caps"] == {}
+        assert e["cap_order"] == [0x01, 0x10, 0x05, 0x11] and e["msix_bars"] == {4}, e
+        assert e["ext_caps"] == EXT_CAPS
+        # one DRS Message after every DL_Up (§6.22.1)
+        assert self.rc.drs == 1 + (c["case"] in ("hot_reset", "err_fatal")), self.rc.drs
+        assert not self.rc.messages, self.rc.messages       # error reporting is off after enumeration
         assert e["pcie_ver"] == 2 and e["port_type"] == 0 and e["flit_mode_supported"]
         assert e["devcap"] & 0x7 == 2 and e["devcap"] >> 15 & 1, hex(e["devcap"])      # MPS 512, RBER
         assert (e["linksts"] >> 4) & 0x3F == c["lanes"] and e["linksts"] & 0xF == {0: 1, 32: 5, 64: 6}[c.get("gt", 0)], \
             hex(e["linksts"])
         assert e["linksts2"] >> 10 & 1, "Flit Mode Status"
         assert [(b["index"], b["size"], b["is64"], b["pref"]) for b in e["bars"]] == \
-            [(0, 1 << 20, True, True), (2, 1 << 12, False, False)], e["bars"]
+            [(0, 1 << 20, True, True), (2, 1 << 12, False, False), (4, 1 << 12, False, False)], e["bars"]
         assert int(dut.cfg_own_id.value) == 0x0100 and int(dut.cfg_mse.value) and int(dut.cfg_bme.value)
         assert int(dut.cfg_mps.value) == 2 and int(dut.cfg_mrrs.value) == 2
+        assert self.app.stats["dma_rd"] >= c["n"] // 8 and self.app.stats["dma_wr"] > c["n"] // 8, self.app.stats
+        assert not self.app.reads and len(self.app.timeouts) == (3 if c.get("part") == "cpl" else 0), self.app.timeouts
         r = self.res
         assert r["reads"] + r["writes"] == c["n"] and r["reads"] > c["n"] // 4 and r["writes"] > c["n"] // 4, r
         assert self.app.stats["mrd"] >= r["reads"] and self.app.stats["mwr"] >= r["writes"], self.app.stats
@@ -277,7 +330,17 @@ class CoreTest(uvm_test):
         # at x16 between the two equalizations: see test_link_dll.py
         assert ev["seq_tmo"] <= int(c.get("gt") == 64 and c["lanes"] == 16), ev
         vip = self.env.vip.partner
-        if c["case"] == "recovery":
+        if c["case"] == "interrupts":
+            assert self.intr.checks == 24 and self.intr_ev["ur"] == 9, (self.intr.checks, self.intr_ev)
+        if c["case"] == "err_matrix":
+            r = self.matrix.results
+            want = {"tlp": (11, 11 * 5), "link": (4, 2 * 5 + 2 * 2), "cpl": (4, 3 * 5 + 3)}[c["part"]]
+            assert (len(r), sum(map(len, r.values()))) == want, r
+            assert {x for v in r.values() for x in v} == {None, "COR", "NONFATAL", "FATAL"}, r
+            assert self.app.stats["poisoned"] == (5 if c["part"] == "tlp" else 0), self.app.stats
+        elif c["case"] == "err_fatal":
+            assert self.fatal_ev["rx_overflow"] > 0 and vip.stats["hot_resets"] == 1, self.fatal_ev
+        elif c["case"] == "recovery":
             assert self.rcv_busy == [True] * 3, f"Recovery not during traffic: {self.rcv_busy}"
             assert self.dut_recoveries == 3 == vip.stats["recoveries"], (self.dut_recoveries, vip.stats)
             assert self.fl.stats["idle_handshakes"] == 4, self.fl.stats
@@ -311,6 +374,11 @@ CASES = {
     "x1_enum_rw": dict(lanes=1, case="enum_rw", n=300),
     "x16_enum_rw": dict(lanes=16, case="enum_rw", n=1000),
     "x4_errors": dict(lanes=4, case="errors", n=200),
+    "x4_err_tlp": dict(lanes=4, case="err_matrix", part="tlp", n=200),
+    "x4_64g_err_fatal": dict(lanes=4, case="err_fatal", n=200, gt=64),
+    "x4_interrupts": dict(lanes=4, case="interrupts", n=200),
+    "x4_err_cpl": dict(lanes=4, case="err_matrix", part="cpl", n=200),
+    "x4_err_link": dict(lanes=4, case="err_matrix", part="link", n=200),
     "x4_crc_errors": dict(lanes=4, case="enum_rw", n=400, crc=0.04),
     "x4_recovery": dict(lanes=4, case="recovery", n=1000),
     "x4_hot_reset": dict(lanes=4, case="hot_reset", n=200),

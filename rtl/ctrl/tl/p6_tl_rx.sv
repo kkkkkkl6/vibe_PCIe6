@@ -10,9 +10,12 @@
 //      NP to the application only while app_np_ok_i. The header is decoded and checked (§2.3) and
 //      the TLP goes to the application, to the configuration space, to a UR completion, or is
 //      dropped. Its credits are then released (blocks of 4, mirroring the sender).
+//   4. Errors: at most one per TLP, the one with the highest precedence (§6.2.3.2.3): malformed, Unsupported
+//      Request or Unexpected Completion (dropped; p6_tl_cpl_track decides), poisoned. It is reported with the header of the TLP (docs/design/err_arch.md).
 module p6_tl_rx
   import p6_fields_pkg::*;
   import p6_tl_pkg::*;
+  import p6_err_pkg::*;
 #(
     parameter logic [7:0]  P_HDR     = 8'd8,   // p6_core sets the real values; small defaults keep
                                               // the stand-alone unit quick to synthesize
@@ -22,7 +25,7 @@ module p6_tl_rx
     parameter logic [7:0]  CPL_HDR   = 8'd8,
     parameter logic [11:0] CPL_DATA  = 12'd40,
     parameter int unsigned BAR0_BITS = 20,
-    parameter int unsigned BAR2_BITS = 12
+    parameter int unsigned BAR2_BITS = 12     // BAR4: 4 KB, registers of the core (MSI-X)
 ) (
     input  logic                   clk,
     input  logic                   rst_n,
@@ -36,6 +39,7 @@ module p6_tl_rx
     input  logic [2:0]             mps_i,
     input  logic [63:0]            bar0_base_i,
     input  logic [31:0]            bar2_base_i,
+    input  logic [31:0]            bar4_base_i,
     // application
     output logic                   app_valid_o,
     input  logic                   app_ready_i,
@@ -51,17 +55,41 @@ module p6_tl_rx
     output logic [3:0]             cfg_be_o,
     output logic [31:0]            cfg_wdata_o,
     output logic [15:0]            cfg_dest_o,
+    output logic [8:0]             cfg_seg_o,      // {Destination Segment Valid, Destination Segment}
+    input  logic                   cfg_go_i,       // the Function is ready for Configuration Requests
     input  logic                   cfg_ack_i,
     input  logic [31:0]            cfg_rdata_i,
-    // core completions (config, UR)
+    // accesses to BAR4: 1 or 2 DW, answered in the same clock
+    output logic                   reg_valid_o,
+    output logic                   reg_wr_o,
+    output logic [11:0]            reg_addr_o,
+    output logic [1:0]             reg_dw_o,       // DW valid
+    output logic [7:0]             reg_be_o,
+    output logic [63:0]            reg_wdata_o,
+    input  logic [63:0]            reg_rdata_i,
+    // core completions (config, UR, BAR4)
     output logic                   ic_valid_o,
     input  logic                   ic_ready_i,
     output tl_hdr_t                ic_hdr_o,
-    output logic [31:0]            ic_data_o,
+    output logic [63:0]            ic_data_o,
     // credits for UpdateFC (CREDITS_ALLOCATED): P, NP, Cpl
     output logic [2:0][7:0]        alloc_h_o,
     output logic [2:0][11:0]       alloc_d_o,
     output logic                   fi2_o,          // a TLP was received (FI2)
+    // a completion is judged (pulse; header on app_hdr's decoder), and whether it matches a request
+    output logic                   cpl_chk_o,
+    output tl_hdr_t                cpl_hdr_o,
+    input  logic                   cpl_ok_i,
+    // error of a TLP (pulse), and what the Status register needs (§7.5.1.1.4)
+    output logic                   err_valid_o,
+    output tlp_err_t               err_o,
+    output logic                   poison_rx_o,    // poisoned TLP received
+    output logic                   poison_cpl_o,   // ... a completion
+    output logic                   cpl_ur_o,       // completion with UR status (or a Reserved one)
+    output logic                   cpl_ca_o,       // completion with CA status
+    // Set_Slot_Power_Limit Message (§2.2.8.5): value for the Device Capabilities register
+    output logic                   spl_valid_o,
+    output logic [9:0]             spl_o,          // {scale, value}
     // events (pulses)
     output logic                   ev_malformed_o,
     output logic                   ev_ur_o,
@@ -256,7 +284,8 @@ module p6_tl_rx
     S_APP  = 3'd2,
     S_CFG  = 3'd3,
     S_ICPL = 3'd4,
-    S_DONE = 3'd5
+    S_DONE = 3'd5,
+    S_REG  = 3'd6
   } ost_t;
   ost_t ost_q;
 
@@ -297,7 +326,8 @@ module p6_tl_rx
   //      unpacked whole and only the fields the TLP kind needs are used.
   /* verilator lint_off UNUSEDSIGNAL */
   tl_hdr_t     dh;
-  logic        d_malformed, d_ur, d_msg, d_cfg, d_app, d_np;
+  logic        d_malformed, d_ur, d_msg, d_cfg, d_app, d_np, d_poison, d_spl, d_cpl, d_cpl_type, d_unexp, d_reg, d_lock;
+  tlp_err_t    d_err;
   logic [3:0]  d_pre;
   logic [10:0] d_pdw;
   always_comb begin
@@ -307,6 +337,8 @@ module p6_tl_rx
     tlp_mem64_t     m64;
     tlp_cfg_t       cf;
     tlp_cpl_t       cp;
+    tlp_msg_t       ms;
+    logic           msg_ok, msg_tc0;
     ohc_a1_t        a1;
     ohc_a3_t        a3;
     ohc_a5_t        a5;
@@ -314,7 +346,7 @@ module p6_tl_rx
     logic [63:0]    last;
     logic [95:0]    h96;
     logic [10:0]    mlen;
-    logic           mem, hit0, hit2, lbe_imp_bad;
+    logic           mem, hit0, hit2, hit4, lbe_imp_bad;
     logic [15:0][31:0] hw;
     hw = win[cur_q];
     d0 = bswap(hw[0]);
@@ -322,6 +354,7 @@ module p6_tl_rx
     h96 = {bswap(hw[0]), bswap(hw[1]), bswap(hw[2])};
     m32 = h96;
     m64 = {h96, bswap(hw[3])};
+    ms = {h96, bswap(hw[3])};
     cf = h96;
     cp = h96;
     mlen = (d0.length == 10'd0) ? 11'd1024 : 11'(d0.length);
@@ -339,19 +372,27 @@ module p6_tl_rx
     dh.attr = d0.attr;
     dh.len = d0.length;
     dh.kind = K_OTHER;
+    // Requester ID, Tag and EP are at the same place in every Non-Posted request and completion (Figures 2-41 to
+    // 2-76): the UR completion of an unsupported request needs them
+    if (d_np) begin
+      dh.req_id = cf.requester_id;
+      dh.tag = cf.tag;
+    end
+    dh.ep = ti.defined && cf.ep;
+    d_lock = d0.tlp_type == TLP_MRDLK32 || d0.tlp_type == TLP_MRDLK64;    // not supported: UR with CplLk (§6.5.2)
     mem = 1'b0;
     case (d0.tlp_type)
-      TLP_MRD32, TLP_MWR32: begin
+      TLP_MRD32, TLP_MRDLK32, TLP_MWR32: begin
         mem = 1'b1;
-        dh.kind = (d0.tlp_type == TLP_MWR32) ? K_MWR : K_MRD;
+        dh.kind = (d0.tlp_type == TLP_MWR32) ? K_MWR : d_lock ? K_OTHER : K_MRD;
         dh.req_id = m32.requester_id;
         dh.tag = m32.tag;
         dh.ep = m32.ep;
         dh.addr = {32'd0, m32.addr, 2'b00};
       end
-      TLP_MRD64, TLP_MWR64: begin
+      TLP_MRD64, TLP_MRDLK64, TLP_MWR64: begin
         mem = 1'b1;
-        dh.kind = (d0.tlp_type == TLP_MWR64) ? K_MWR : K_MRD;
+        dh.kind = (d0.tlp_type == TLP_MWR64) ? K_MWR : d_lock ? K_OTHER : K_MRD;
         dh.req_id = m64.requester_id;
         dh.tag = m64.tag;
         dh.ep = m64.ep;
@@ -362,7 +403,7 @@ module p6_tl_rx
         dh.req_id = cf.requester_id;
         dh.tag = cf.tag;
         dh.ep = cf.ep;
-        dh.addr = {44'd0, cf.dest_bdf, 4'd0};   // not used as an address
+        dh.addr = {35'd0, a3.dsv, a3.dest_seg, cf.dest_bdf, 4'd0};   // not used as an address
         dh.first_be = a3.first_be;
         dh.last_be = a3.last_be;
       end
@@ -376,7 +417,11 @@ module p6_tl_rx
         dh.lower_addr = {tlp_cpl_get_lower_addr(cp), d0.ohc[0] ? a5.lower_addr_lo : 2'b00};
         dh.cpl_status = d0.ohc[0] ? a5.cpl_status : CPL_SC;
       end
-      default: if (ti.route == ROUTE_MSG) dh.kind = K_MSG;
+      default: if (ti.defined && ti.route == ROUTE_MSG) begin
+        dh.kind = K_MSG;
+        dh.req_id = ms.requester_id;
+        dh.ep = ms.ep;
+      end
     endcase
     if (mem) begin
       dh.first_be = d0.ohc[0] ? a1.first_be : 4'hF;
@@ -387,21 +432,57 @@ module p6_tl_rx
     hit0 = (dh.addr >> BAR0_BITS) == (bar0_base_i >> BAR0_BITS) && (last >> BAR0_BITS) == (bar0_base_i >> BAR0_BITS);
     hit2 = dh.addr[63:32] == 0 && (dh.addr[31:0] >> BAR2_BITS) == (bar2_base_i >> BAR2_BITS) &&
            (last[31:0] >> BAR2_BITS) == (bar2_base_i >> BAR2_BITS) && last[63:32] == 0;
-    dh.bar = hit0 ? 3'd0 : 3'd2;
+    hit4 = dh.addr[63:12] == {32'd0, bar4_base_i[31:12]} && last[63:12] == {32'd0, bar4_base_i[31:12]};
+    dh.bar = hit0 ? 3'd0 : hit4 ? 3'd4 : 3'd2;
+    // Messages an Endpoint accepts (§2.3.1, Table F-1). The rest are Unsupported Requests
+    // TC0 only, and Receivers must check it, supported or not: Unlock, INTx, error, power management and slot power
+    // messages (§2.2.8.1 to §2.2.8.5)
+    msg_tc0 = ms.msg_code inside {8'h00, 8'h14, 8'h18, 8'h19, 8'h1B, [8'h20:8'h27], 8'h30, 8'h31, 8'h33, 8'h50};
+    msg_ok = 1'b0;
+    d_spl = 1'b0;
+    case ({d0.tlp_type, ms.msg_code})
+      {TLP_MSG_BCAST, 8'h00}, {TLP_MSG_LOCAL, 8'h14}, {TLP_MSG_BCAST, 8'h19}: msg_ok = 1'b1;
+      // ^ Unlock, PM_Active_State_Nak, PME_Turn_Off (power management: M10)
+      {TLP_MSGD_LOCAL, 8'h50}: begin
+        msg_ok = d0.length == 10'd1;
+        d_spl = msg_ok;
+      end
+      {TLP_MSG_LOCAL, 8'h40}, {TLP_MSG_LOCAL, 8'h41}, {TLP_MSG_LOCAL, 8'h43}, {TLP_MSG_LOCAL, 8'h44},
+      {TLP_MSG_LOCAL, 8'h45}, {TLP_MSG_LOCAL, 8'h47}, {TLP_MSG_LOCAL, 8'h48}: msg_ok = 1'b1;  // ignored, §2.2.8.7
+      default: msg_ok = ms.msg_code == 8'h7F;  // Vendor_Defined Type 1: dropped without an error (§2.2.8.6)
+    endcase
+    // Routed by ID: only Function 0 exists (§2.3.1)
+    if ((d0.tlp_type == TLP_MSG_ID || d0.tlp_type == TLP_MSGD_ID) && ms.msg_dw2[18:16] != 3'd0) msg_ok = 1'b0;
     // checks (§2.3, §2.2)
     lbe_imp_bad = (d0.length == 10'd1) ? dh.last_be != 4'h0 : (dh.first_be == 4'h0 || dh.last_be == 4'h0);
-    d_malformed = !ti.defined ||
-                  (ti.has_data && (13'(d_pdw) << 2) > (13'd128 << mps_i)) ||
+    // a Reserved Type is not malformed in Flit Mode: Unsupported Request or Unexpected Completion (§2.2.1.2)
+    d_malformed = (ti.has_data && (13'(d_pdw) << 2) > (13'd128 << mps_i)) ||
                   (mem && 13'(dh.addr[11:0]) + {mlen, 2'b00} > 13'd4096) ||
                   (mem && lbe_imp_bad) ||
-                  ((dh.kind == K_CFGRD || dh.kind == K_CFGWR) && d0.length != 10'd1);  // §2.2.7.2
-    d_msg = dh.kind == K_MSG;
+                  ((dh.kind == K_CFGRD || dh.kind == K_CFGWR) && d0.length != 10'd1) ||  // §2.2.7.2
+                  (dh.kind == K_MSG && msg_tc0 && d0.tc != 3'd0);
+    d_msg = dh.kind == K_MSG && msg_ok;
     // a Cfg request without the OHC-A3 it must carry is an Unsupported Request (§2.2.1.2)
     d_cfg = (dh.kind == K_CFGRD || dh.kind == K_CFGWR) && cf.dest_bdf[2:0] == 3'd0 && d0.ohc[0];
-    d_app = (mem && mse_i && (hit0 || hit2)) || dh.kind == K_CPL || dh.kind == K_CPLD;
-    d_ur = !d_malformed && !d_msg && !d_cfg && !d_app;
+    d_cpl = dh.kind == K_CPL || dh.kind == K_CPLD;
+    d_cpl_type = ti.fc == FC_CPL;
+    d_app = (mem && !d_lock && mse_i && (hit0 || hit2)) || d_cpl;
+    // MSI-X structures: software uses a DWORD or QWORD (§7.7.2); a longer access is an Unsupported Request
+    d_reg = mem && !d_lock && mse_i && hit4 && !hit0 && !hit2 && (d0.length == 10'd1 || d0.length == 10'd2);
+    d_ur = !d_malformed && !d_msg && !d_cfg && !d_app && !d_reg && !d_cpl_type;
+    // EP is Reserved in TLPs without data (§2.7.2)
+    d_poison = dh.ep && ti.has_data;
+    // the error record. Advisory cases (§6.2.3.2.4): a Non-Posted request that gets a UR completion, an Unexpected
+    // Completion, and a poisoned completion (the poison is passed on). A poisoned write is not one: its target may be a control register (§2.7.2.1)
+    d_err.err_bit = d_malformed ? UNC_MALFORMED : d_ur ? UNC_UR : UNC_POISONED;
+    d_err.advisory = !d_malformed && (d_ur ? d_np : ti.fc == FC_CPL);
+    d_err.hdr_dw = d_pre;
+    for (int i = 0; i < int'(LOG_DW); i++) d_err.hdr[i] = (4'(i) < d_pre) ? bswap(hw[i]) : '0;
   end
   /* verilator lint_on UNUSEDSIGNAL */
+
+  // apart: cpl_ok_i depends on the header decoded above. CplLk, CplDLk and Reserved ones match no request of ours
+  assign d_unexp = d_cpl_type && !d_malformed && (!d_cpl || !cpl_ok_i);
 
   // ---- output state machine
   tl_hdr_t     oh_q;
@@ -409,7 +490,7 @@ module p6_tl_rx
   logic [10:0] opdw_q, osize_q;
   logic [6:0]  obeat_q;      // payload beat being output
   logic [2:0]  ocst_q;
-  logic [31:0] ocdata_q;
+  logic [63:0] ocdata_q;
   logic        ocdata_v_q;
   logic [8:0]  odc_q;
   logic        ev_mal_q, ev_ur_q, ev_msg_q;
@@ -461,13 +542,15 @@ module p6_tl_rx
           end else if (d_msg) begin
             ev_msg_q <= 1'b1;
             ost_q <= S_DONE;
-          end else if (d_cfg) ost_q <= S_CFG;
+          end else if (d_cfg) ost_q <= (d_poison && dh.kind == K_CFGWR) ? S_ICPL : S_CFG;  // §2.7.2.1: not written
+          else if (d_reg) ost_q <= (d_poison) ? S_DONE : S_REG;    // a poisoned write is not done (§2.7.2.1)
+          else if (d_unexp) ost_q <= S_DONE;
           else if (d_app) ost_q <= S_APP;
           else begin
             ev_ur_q <= 1'b1;
             ost_q <= d_np ? S_ICPL : S_DONE;
           end
-          ocst_q <= d_ur ? CPL_UR : CPL_SC;
+          ocst_q <= (d_ur || (d_cfg && d_poison)) ? CPL_UR : CPL_SC;
         end
         S_APP: begin
           if (app_ready_i) begin
@@ -477,10 +560,15 @@ module p6_tl_rx
         end
         S_CFG: begin
           if (cfg_ack_i) begin
-            ocdata_q <= cfg_rdata_i;
+            ocdata_q <= {32'd0, cfg_rdata_i};
             ocdata_v_q <= oh_q.kind == K_CFGRD;
             ost_q <= S_ICPL;
           end
+        end
+        S_REG: begin
+          ocdata_q <= reg_rdata_i;
+          ocdata_v_q <= oh_q.kind == K_MRD;
+          ost_q <= (oh_q.kind == K_MRD) ? S_ICPL : S_DONE;
         end
         S_ICPL: if (ic_ready_i) ost_q <= S_DONE;
         default: begin  // S_DONE
@@ -490,6 +578,25 @@ module p6_tl_rx
       endcase
     end
   end
+
+  // errors and message contents, taken in the clock in which the header is judged
+  logic hdr_now;
+  assign hdr_now = ost_q == S_HDR;
+  assign err_valid_o = hdr_now && (d_malformed || d_ur || d_unexp || d_poison);
+  assign cpl_chk_o = hdr_now && d_cpl && !d_malformed;
+  assign cpl_hdr_o = dh;
+  always_comb begin
+    err_o = d_err;
+    if (d_unexp) err_o.err_bit = UNC_UNEXP_CPL;
+  end
+  assign poison_rx_o = hdr_now && d_poison;
+  assign poison_cpl_o = poison_rx_o && cur_q == 2'd2;
+  // §2.3.2: a Reserved Completion Status counts as UR; RRS (010b) is only for Configuration Requests, which an
+  // Endpoint does not send, so it counts as Reserved too
+  assign cpl_ur_o = cpl_chk_o && cpl_ok_i && !(dh.cpl_status inside {CPL_SC, CPL_CA});
+  assign cpl_ca_o = cpl_chk_o && cpl_ok_i && dh.cpl_status == CPL_CA;
+  assign spl_valid_o = hdr_now && d_msg && d_spl && !d_malformed && !d_poison;
+  assign spl_o = win[0][d_pre][9:0];   // byte 0: value, byte 1 bits 1:0: scale
 
   // ring pop and credit release at S_DONE
   always_comb begin
@@ -543,26 +650,43 @@ module p6_tl_rx
       app_data_o[32*k+:32] = (11'({obeat_q, 4'd0}) + 11'(k) < opdw_q) ? win[cur_q][k] : 32'd0;
   end
 
-  assign cfg_valid_o = ost_q == S_CFG;
+  assign cfg_valid_o = ost_q == S_CFG && cfg_go_i;
   assign cfg_wr_o    = oh_q.kind == K_CFGWR;
   assign cfg_reg_o   = win_reg;
   assign cfg_be_o    = oh_q.first_be;
   assign cfg_wdata_o = win[1][opre_q];   // the 1 DW of a CfgWr0, just after its header + OHC-A3
   assign cfg_dest_o  = oh_q.addr[19:4];
+  assign cfg_seg_o   = oh_q.addr[28:20];
 
 
+  logic ic_lock;
   always_comb begin
     ic_hdr_o = '0;
     ic_hdr_o.kind = ocdata_v_q ? K_CPLD : K_CPL;
     ic_hdr_o.tc = oh_q.tc;
     ic_hdr_o.attr = oh_q.attr;
-    ic_hdr_o.len = ocdata_v_q ? 10'd1 : 10'd0;
+    ic_hdr_o.len = !ocdata_v_q ? 10'd0 : (oh_q.kind == K_MRD) ? oh_q.len : 10'd1;
     ic_hdr_o.tag = oh_q.tag;
     ic_hdr_o.req_id = oh_q.req_id;
     ic_hdr_o.cpl_status = ocst_q;
-    ic_hdr_o.byte_count = 13'd4;
+    // memory reads: Byte Count and Lower Address of the request (§2.3.1.1), also with UR status
+    ic_lock = oh_q.tlp_type == TLP_MRDLK32 || oh_q.tlp_type == TLP_MRDLK64;
+    ic_hdr_o.tlp_type = ic_lock ? TLP_CPLLK : TLP_CPL;
+    case (oh_q.tlp_type)                              // AtomicOps: the operand size, CAS has two operands (§2.2.9)
+      TLP_FETCHADD32, TLP_FETCHADD64, TLP_SWAP32, TLP_SWAP64: ic_hdr_o.byte_count = {1'b0, oh_q.len, 2'b00};
+      TLP_CAS32, TLP_CAS64: ic_hdr_o.byte_count = {2'b00, oh_q.len, 1'b0};
+      default: ic_hdr_o.byte_count = (oh_q.kind == K_MRD || ic_lock) ?
+                                     rd_bytes(oh_q.len, oh_q.first_be, oh_q.last_be) : 13'd4;
+    endcase
+    if (oh_q.kind == K_MRD || ic_lock) ic_hdr_o.lower_addr = {oh_q.addr[6:2], low_be(oh_q.first_be)};
     ic_hdr_o.first_be = 4'hF;
   end
+  assign reg_valid_o = ost_q == S_REG;
+  assign reg_wr_o = oh_q.kind == K_MWR;
+  assign reg_addr_o = oh_q.addr[11:0];
+  assign reg_dw_o = {oh_q.len == 10'd2, 1'b1};
+  assign reg_be_o = {oh_q.last_be, oh_q.first_be};
+  assign reg_wdata_o = {win[cur_q][opre_q + 4'd1], win[cur_q][opre_q]};
   assign ic_valid_o = ost_q == S_ICPL;
   assign ic_data_o  = ocdata_q;
 
@@ -576,7 +700,7 @@ module p6_tl_rx
   assign ev_prefix_o = split && any_prefix;
 
   logic unused;
-  assign unused = ^{own_id_i, win_sb, osize_q};  // osize_q: only LW bits are used with small rings
+  assign unused = ^{bar4_base_i[11:0], own_id_i, win_sb, osize_q};  // osize_q: only LW bits are used with small rings
 
 `ifdef P6_CHECKS  // defined by the formal jobs and by the TL / core simulations
   // --- Assertions, checked every clock in the block and core simulations (FORMAL defined) ---
@@ -588,7 +712,7 @@ module p6_tl_rx
   logic f_sop, f_eop;
   tl_hdr_t f_hdr, f_ich;
   logic [32*BEAT_DW-1:0] f_data;
-  logic [31:0] f_icd;
+  logic [63:0] f_icd;
   logic [9:0] f_creg;
   always_ff @(posedge clk) begin
     f_av <= app_valid_o;
@@ -627,7 +751,7 @@ module p6_tl_rx
       assert (32'(app_valid_o) + 32'(cfg_valid_o) + 32'(ic_valid_o) <= 1);
       if (cfg_valid_o) assert (cur_q == 2'd1);
       if (ost_q != S_SEL) assert (cur_q != 2'd3);
-      assert (ost_q inside {S_SEL, S_HDR, S_APP, S_CFG, S_ICPL, S_DONE});
+      assert (ost_q inside {S_SEL, S_HDR, S_APP, S_CFG, S_REG, S_ICPL, S_DONE});
     end
   end
 `endif

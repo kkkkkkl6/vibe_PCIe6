@@ -123,6 +123,8 @@ class MacTrain(uvm_test):
         self.in_l0_check = False
         start_pclk(dut)
         dut.speed_req.value = int(bool(self.cfg["eq"]) and self.cfg["dut_dsp"])    # autonomous (§4.2.4)
+        dut.eq_byp_dis.value = int(self.cfg["byp_dis"])                       # 32.0 GT/s Control Register (§7.7.6.3)
+        dut.eq_noeq_dis.value = int(self.cfg["noeq_dis"])
         cocotb.start_soon(self._watch())
         dut.rst_n.value = 0
         dut.tx_flit.value = int.from_bytes(IDLE_FLIT, "little")  # MAC alone: send IDLE Flits in L0
@@ -217,6 +219,15 @@ class MacTrain(uvm_test):
             e = phy.eq[l]
             assert e.reg[0x006] & 3 == 0 and not e.restricted and e.bus.idle, (l, e.reg)
             assert e.aborted == (c["eq"] == "hang"), f"lane {l}: {e.aborted} evaluations aborted"
+        # what the configuration space shows (§7.7.6.4, §7.7.7.4): link_sts_t
+        v = int(dut.link_sts.value)
+        for k, r in enumerate((R32G, R64G)):
+            s = v >> (2 + 70 * k)
+            assert s & 0xF == (0xF if r in rates else 0), f"rate {r}: equalization status {s & 0xF:04b}"
+            assert s >> 4 & 1 == int(r in rates and c["vip_precode"][k]) and s >> 5 & 1 == c["dut_precode"] >> k & 1, \
+                f"rate {r}: precoding {s >> 4 & 3:02b}"
+            for l in lanes if r in rates else ():
+                assert s >> (6 + 4 * l) & 0xF == eq.last_preset[(r, ch.b_lane(l))], f"lane {l}: preset received"
         want = [bool(c["dut_precode"] >> k & 1) for k in range(len(rates))]
         assert [all(eq.tx_precode[r].get(ch.b_lane(l)) for l in lanes) for r in rates] == want
         if c["speed"] == 64 or c["vip_precode"][0]:
@@ -371,12 +382,14 @@ class MacTrain(uvm_test):
 # ---------------------------------------------------------------------------- pytest
 def _case(lanes, dut_dsp=False, impaired=True, reversal=False, vip_lanes=None, vip_flit=True,
           dut_reversal=True, vip_reversal=True, expect_l0=True, expect_width=None, action=None, speed=0,
-          starter="dut", vip_enh=2, expect_speed=True, eq=None, dut_precode=0, vip_precode=(False, False),
+          starter="dut", vip_enh=2, expect_speed=True, eq=None, byp_dis=False, noeq_dis=False,
+          dut_precode=0, vip_precode=(False, False),
           vip_reject=()):
     return dict(lanes=lanes, vip_lanes=vip_lanes or lanes, dut_dsp=dut_dsp, impaired=impaired, reversal=reversal,
                 vip_flit=vip_flit, dut_reversal=dut_reversal, vip_reversal=vip_reversal, expect_l0=expect_l0,
                 expect_width=expect_width or min(lanes, vip_lanes or lanes), action=action, speed=speed,
-                starter=starter, vip_enh=vip_enh, expect_speed=expect_speed, eq=eq, dut_precode=dut_precode,
+                starter=starter, vip_enh=vip_enh, expect_speed=expect_speed, eq=eq, byp_dis=byp_dis, noeq_dis=noeq_dis,
+                dut_precode=dut_precode,
                 vip_precode=vip_precode, vip_reject=vip_reject)
 
 
@@ -409,6 +422,9 @@ CASES = {
     "x16_usp_32g_vip": _case(16, speed=32, starter="vip"),
     "x4_usp_64g_burst": _case(4, speed=64, action="burst"),
     "x4_usp_32g_burst": _case(4, speed=32, action="burst"),
+    "x1_usp_bypass_disabled": _case(1, speed=64, vip_enh=1, expect_speed=False, byp_dis=True),
+    # both ends could do without equalization, but software disabled it here: equalization runs
+    "x1_usp_noeq_disabled": _case(1, speed=64, vip_enh=2, eq="ok", noeq_dis=True),
     "x1_usp_noeq_refused": _case(1, speed=64, vip_enh=0, expect_speed=False),
     "x4_dsp_64g_hot_reset": _case(4, dut_dsp=True, speed=64, action="hot_reset"),
     "x4_usp_32g_hot_reset": _case(4, speed=32, action="hot_reset"),
@@ -435,7 +451,7 @@ CASES = {
 def test_mac_train(name):
     c = dict(CASES[name], seed=int(os.environ.get("SEED", "11")) * 1000 + len(name))
     params = {"NUM_LANES": c["lanes"], "IS_DSP": int(c["dut_dsp"]), "LANE_REVERSAL": int(c["dut_reversal"]),
-              "FAST_SIM": 1, "EQ_CTRL": 1 if c["eq"] else 2, "PRECODE": c["dut_precode"]}
+              "FAST_SIM": 1, "EQ_CTRL": 1 if c["eq"] and not c["noeq_dis"] else 2, "PRECODE": c["dut_precode"]}
     build = "p6_mac_x{}_{}{}{}".format(c["lanes"], "dsp" if c["dut_dsp"] else "usp",
                                        "" if c["dut_reversal"] else "_norev",
                                        f"_eq{c['dut_precode']}" if c["eq"] else "")

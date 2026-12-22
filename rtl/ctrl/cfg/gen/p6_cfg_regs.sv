@@ -73,6 +73,7 @@ module p6_cfg_regs (
         logic bar0;
         logic bar1;
         logic bar2;
+        logic bar4;
         logic subsys;
         logic cap_ptr;
         logic intr;
@@ -87,6 +88,49 @@ module p6_cfg_regs (
         logic devctl2;
         logic linkcap2;
         logic linkctl2;
+        logic msi_cap;
+        logic msi_addr;
+        logic msi_addr_hi;
+        logic msi_data;
+        logic msi_mask;
+        logic msi_pend;
+        logic msix_cap;
+        logic msix_table;
+        logic msix_pba;
+        logic aer_hdr;
+        logic aer_unc_status;
+        logic aer_unc_mask;
+        logic aer_unc_sever;
+        logic aer_cor_status;
+        logic aer_cor_mask;
+        logic aer_ctl;
+        logic aer_log_lo[4];
+        logic aer_log_hi[10];
+        logic sec_hdr;
+        logic lane_err;
+        logic pl32_hdr;
+        logic pl32_cap;
+        logic pl32_ctl;
+        logic pl32_sts;
+        logic pl32_eq[4];
+        logic pl64_hdr;
+        logic pl64_sts;
+        logic pl64_eq[4];
+        logic fl_hdr;
+        logic fl_log1;
+        logic fl_log2;
+        logic fl_cnt;
+        logic fl_fber;
+        logic fl_flits;
+        logic fl_invalid;
+        logic fl_lane[8];
+        logic dev3_hdr;
+        logic dev3_cap;
+        logic dev3_ctl;
+        logic dev3_sts;
+        logic mrg_hdr;
+        logic mrg_port;
+        logic mrg_lane[16];
     } decoded_reg_strb_t;
     decoded_reg_strb_t decoded_reg_strb;
     logic decoded_err;
@@ -108,6 +152,7 @@ module p6_cfg_regs (
         decoded_reg_strb.bar0 = cpuif_req_masked & (cpuif_addr == 12'h10);
         decoded_reg_strb.bar1 = cpuif_req_masked & (cpuif_addr == 12'h14);
         decoded_reg_strb.bar2 = cpuif_req_masked & (cpuif_addr == 12'h18);
+        decoded_reg_strb.bar4 = cpuif_req_masked & (cpuif_addr == 12'h20);
         decoded_reg_strb.subsys = cpuif_req_masked & (cpuif_addr == 12'h2c) & !cpuif_req_is_wr;
         decoded_reg_strb.cap_ptr = cpuif_req_masked & (cpuif_addr == 12'h34) & !cpuif_req_is_wr;
         decoded_reg_strb.intr = cpuif_req_masked & (cpuif_addr == 12'h3c);
@@ -122,6 +167,61 @@ module p6_cfg_regs (
         decoded_reg_strb.devctl2 = cpuif_req_masked & (cpuif_addr == 12'h78);
         decoded_reg_strb.linkcap2 = cpuif_req_masked & (cpuif_addr == 12'h7c) & !cpuif_req_is_wr;
         decoded_reg_strb.linkctl2 = cpuif_req_masked & (cpuif_addr == 12'h80);
+        decoded_reg_strb.msi_cap = cpuif_req_masked & (cpuif_addr == 12'h90);
+        decoded_reg_strb.msi_addr = cpuif_req_masked & (cpuif_addr == 12'h94);
+        decoded_reg_strb.msi_addr_hi = cpuif_req_masked & (cpuif_addr == 12'h98);
+        decoded_reg_strb.msi_data = cpuif_req_masked & (cpuif_addr == 12'h9c);
+        decoded_reg_strb.msi_mask = cpuif_req_masked & (cpuif_addr == 12'ha0);
+        decoded_reg_strb.msi_pend = cpuif_req_masked & (cpuif_addr == 12'ha4) & !cpuif_req_is_wr;
+        decoded_reg_strb.msix_cap = cpuif_req_masked & (cpuif_addr == 12'hb0);
+        decoded_reg_strb.msix_table = cpuif_req_masked & (cpuif_addr == 12'hb4) & !cpuif_req_is_wr;
+        decoded_reg_strb.msix_pba = cpuif_req_masked & (cpuif_addr == 12'hb8) & !cpuif_req_is_wr;
+        decoded_reg_strb.aer_hdr = cpuif_req_masked & (cpuif_addr == 12'h100) & !cpuif_req_is_wr;
+        decoded_reg_strb.aer_unc_status = cpuif_req_masked & (cpuif_addr == 12'h104);
+        decoded_reg_strb.aer_unc_mask = cpuif_req_masked & (cpuif_addr == 12'h108);
+        decoded_reg_strb.aer_unc_sever = cpuif_req_masked & (cpuif_addr == 12'h10c);
+        decoded_reg_strb.aer_cor_status = cpuif_req_masked & (cpuif_addr == 12'h110);
+        decoded_reg_strb.aer_cor_mask = cpuif_req_masked & (cpuif_addr == 12'h114);
+        decoded_reg_strb.aer_ctl = cpuif_req_masked & (cpuif_addr == 12'h118) & !cpuif_req_is_wr;
+        for(int i0=0; i0<4; i0++) begin
+            decoded_reg_strb.aer_log_lo[i0] = cpuif_req_masked & (cpuif_addr == 12'h11c + (12)'(i0) * 12'h4) & !cpuif_req_is_wr;
+        end
+        for(int i0=0; i0<10; i0++) begin
+            decoded_reg_strb.aer_log_hi[i0] = cpuif_req_masked & (cpuif_addr == 12'h138 + (12)'(i0) * 12'h4) & !cpuif_req_is_wr;
+        end
+        decoded_reg_strb.sec_hdr = cpuif_req_masked & (cpuif_addr == 12'h160) & !cpuif_req_is_wr;
+        decoded_reg_strb.lane_err = cpuif_req_masked & (cpuif_addr == 12'h168) & !cpuif_req_is_wr;
+        decoded_reg_strb.pl32_hdr = cpuif_req_masked & (cpuif_addr == 12'h190) & !cpuif_req_is_wr;
+        decoded_reg_strb.pl32_cap = cpuif_req_masked & (cpuif_addr == 12'h194) & !cpuif_req_is_wr;
+        decoded_reg_strb.pl32_ctl = cpuif_req_masked & (cpuif_addr == 12'h198);
+        decoded_reg_strb.pl32_sts = cpuif_req_masked & (cpuif_addr == 12'h19c);
+        for(int i0=0; i0<4; i0++) begin
+            decoded_reg_strb.pl32_eq[i0] = cpuif_req_masked & (cpuif_addr == 12'h1b0 + (12)'(i0) * 12'h4) & !cpuif_req_is_wr;
+        end
+        decoded_reg_strb.pl64_hdr = cpuif_req_masked & (cpuif_addr == 12'h1c0) & !cpuif_req_is_wr;
+        decoded_reg_strb.pl64_sts = cpuif_req_masked & (cpuif_addr == 12'h1cc);
+        for(int i0=0; i0<4; i0++) begin
+            decoded_reg_strb.pl64_eq[i0] = cpuif_req_masked & (cpuif_addr == 12'h1d0 + (12)'(i0) * 12'h4) & !cpuif_req_is_wr;
+        end
+        decoded_reg_strb.fl_hdr = cpuif_req_masked & (cpuif_addr == 12'h1e0) & !cpuif_req_is_wr;
+        decoded_reg_strb.fl_log1 = cpuif_req_masked & (cpuif_addr == 12'h1e4) & !cpuif_req_is_wr;
+        decoded_reg_strb.fl_log2 = cpuif_req_masked & (cpuif_addr == 12'h1e8) & !cpuif_req_is_wr;
+        decoded_reg_strb.fl_cnt = cpuif_req_masked & (cpuif_addr == 12'h1ec);
+        decoded_reg_strb.fl_fber = cpuif_req_masked & (cpuif_addr == 12'h1f0);
+        decoded_reg_strb.fl_flits = cpuif_req_masked & (cpuif_addr == 12'h1f4) & !cpuif_req_is_wr;
+        decoded_reg_strb.fl_invalid = cpuif_req_masked & (cpuif_addr == 12'h1f8) & !cpuif_req_is_wr;
+        for(int i0=0; i0<8; i0++) begin
+            decoded_reg_strb.fl_lane[i0] = cpuif_req_masked & (cpuif_addr == 12'h1fc + (12)'(i0) * 12'h4) & !cpuif_req_is_wr;
+        end
+        decoded_reg_strb.dev3_hdr = cpuif_req_masked & (cpuif_addr == 12'h220) & !cpuif_req_is_wr;
+        decoded_reg_strb.dev3_cap = cpuif_req_masked & (cpuif_addr == 12'h224) & !cpuif_req_is_wr;
+        decoded_reg_strb.dev3_ctl = cpuif_req_masked & (cpuif_addr == 12'h228);
+        decoded_reg_strb.dev3_sts = cpuif_req_masked & (cpuif_addr == 12'h22c) & !cpuif_req_is_wr;
+        decoded_reg_strb.mrg_hdr = cpuif_req_masked & (cpuif_addr == 12'h230) & !cpuif_req_is_wr;
+        decoded_reg_strb.mrg_port = cpuif_req_masked & (cpuif_addr == 12'h234) & !cpuif_req_is_wr;
+        for(int i0=0; i0<16; i0++) begin
+            decoded_reg_strb.mrg_lane[i0] = cpuif_req_masked & (cpuif_addr == 12'h238 + (12)'(i0) * 12'h4);
+        end
         decoded_err = '0;
     end
 
@@ -208,6 +308,12 @@ module p6_cfg_regs (
         } bar2;
         struct {
             struct {
+                logic [19:0] next;
+                logic load_next;
+            } base;
+        } bar4;
+        struct {
+            struct {
                 logic [7:0] next;
                 logic load_next;
             } int_line;
@@ -218,6 +324,16 @@ module p6_cfg_regs (
                 logic load_next;
             } power_state;
         } pmcsr;
+        struct {
+            struct {
+                logic [7:0] next;
+                logic load_next;
+            } slot_power_value;
+            struct {
+                logic [1:0] next;
+                logic load_next;
+            } slot_power_scale;
+        } devcap;
         struct {
             struct {
                 logic next;
@@ -294,6 +410,10 @@ module p6_cfg_regs (
             struct {
                 logic next;
                 logic load_next;
+            } cpl_timeout_dis;
+            struct {
+                logic next;
+                logic load_next;
             } tag10_requester_en;
         } devctl2;
         struct {
@@ -326,6 +446,304 @@ module p6_cfg_regs (
                 logic load_next;
             } compliance_preset;
         } linkctl2;
+        struct {
+            struct {
+                logic next;
+                logic load_next;
+            } msi_en;
+            struct {
+                logic [2:0] next;
+                logic load_next;
+            } mm_enable;
+        } msi_cap;
+        struct {
+            struct {
+                logic [29:0] next;
+                logic load_next;
+            } addr;
+        } msi_addr;
+        struct {
+            struct {
+                logic [31:0] next;
+                logic load_next;
+            } addr;
+        } msi_addr_hi;
+        struct {
+            struct {
+                logic [15:0] next;
+                logic load_next;
+            } data;
+        } msi_data;
+        struct {
+            struct {
+                logic [31:0] next;
+                logic load_next;
+            } mask;
+        } msi_mask;
+        struct {
+            struct {
+                logic next;
+                logic load_next;
+            } func_mask;
+            struct {
+                logic next;
+                logic load_next;
+            } msix_en;
+        } msix_cap;
+        struct {
+            struct {
+                logic next;
+                logic load_next;
+            } dl_protocol;
+            struct {
+                logic next;
+                logic load_next;
+            } poisoned;
+            struct {
+                logic next;
+                logic load_next;
+            } fc_protocol;
+            struct {
+                logic next;
+                logic load_next;
+            } cpl_timeout;
+            struct {
+                logic next;
+                logic load_next;
+            } unexpected_cpl;
+            struct {
+                logic next;
+                logic load_next;
+            } rx_overflow;
+            struct {
+                logic next;
+                logic load_next;
+            } malformed;
+            struct {
+                logic next;
+                logic load_next;
+            } unsupported_req;
+        } aer_unc_status;
+        struct {
+            struct {
+                logic next;
+                logic load_next;
+            } dl_protocol;
+            struct {
+                logic next;
+                logic load_next;
+            } poisoned;
+            struct {
+                logic next;
+                logic load_next;
+            } fc_protocol;
+            struct {
+                logic next;
+                logic load_next;
+            } cpl_timeout;
+            struct {
+                logic next;
+                logic load_next;
+            } unexpected_cpl;
+            struct {
+                logic next;
+                logic load_next;
+            } rx_overflow;
+            struct {
+                logic next;
+                logic load_next;
+            } malformed;
+            struct {
+                logic next;
+                logic load_next;
+            } unsupported_req;
+        } aer_unc_mask;
+        struct {
+            struct {
+                logic next;
+                logic load_next;
+            } dl_protocol;
+            struct {
+                logic next;
+                logic load_next;
+            } poisoned;
+            struct {
+                logic next;
+                logic load_next;
+            } fc_protocol;
+            struct {
+                logic next;
+                logic load_next;
+            } cpl_timeout;
+            struct {
+                logic next;
+                logic load_next;
+            } unexpected_cpl;
+            struct {
+                logic next;
+                logic load_next;
+            } rx_overflow;
+            struct {
+                logic next;
+                logic load_next;
+            } malformed;
+            struct {
+                logic next;
+                logic load_next;
+            } unsupported_req;
+        } aer_unc_sever;
+        struct {
+            struct {
+                logic next;
+                logic load_next;
+            } receiver_err;
+            struct {
+                logic next;
+                logic load_next;
+            } rollover;
+            struct {
+                logic next;
+                logic load_next;
+            } replay_timeout;
+            struct {
+                logic next;
+                logic load_next;
+            } advisory;
+        } aer_cor_status;
+        struct {
+            struct {
+                logic next;
+                logic load_next;
+            } receiver_err;
+            struct {
+                logic next;
+                logic load_next;
+            } bad_tlp;
+            struct {
+                logic next;
+                logic load_next;
+            } bad_dllp;
+            struct {
+                logic next;
+                logic load_next;
+            } rollover;
+            struct {
+                logic next;
+                logic load_next;
+            } replay_timeout;
+            struct {
+                logic next;
+                logic load_next;
+            } advisory;
+        } aer_cor_mask;
+        struct {
+            struct {
+                logic [4:0] next;
+                logic load_next;
+            } first_error_ptr;
+            struct {
+                logic next;
+                logic load_next;
+            } logged_flit_mode;
+            struct {
+                logic [4:0] next;
+                logic load_next;
+            } logged_tlp_size;
+        } aer_ctl;
+        struct {
+            struct {
+                logic [31:0] next;
+                logic load_next;
+            } dw;
+        } aer_log_lo[4];
+        struct {
+            struct {
+                logic [31:0] next;
+                logic load_next;
+            } dw;
+        } aer_log_hi[10];
+        struct {
+            struct {
+                logic next;
+                logic load_next;
+            } bypass_disable;
+            struct {
+                logic next;
+                logic load_next;
+            } noeq_disable;
+        } pl32_ctl;
+        struct {
+            struct {
+                logic next;
+                logic load_next;
+            } eq_request;
+        } pl32_sts;
+        struct {
+            struct {
+                logic next;
+                logic load_next;
+            } eq_request;
+        } pl64_sts;
+        struct {
+            struct {
+                logic next;
+                logic load_next;
+            } cnt_en;
+            struct {
+                logic [1:0] next;
+                logic load_next;
+            } events;
+            struct {
+                logic [7:0] next;
+                logic load_next;
+            } trigger;
+        } fl_cnt;
+        struct {
+            struct {
+                logic next;
+                logic load_next;
+            } fber_en;
+            struct {
+                logic [1:0] next;
+                logic load_next;
+            } granularity;
+            struct {
+                logic next;
+                logic load_next;
+            } longest;
+        } fl_fber;
+        struct {
+            struct {
+                logic next;
+                logic load_next;
+            } tag14_requester_en;
+            struct {
+                logic next;
+                logic load_next;
+            } l0p_en;
+            struct {
+                logic [2:0] next;
+                logic load_next;
+            } target_width;
+        } dev3_ctl;
+        struct {
+            struct {
+                logic [2:0] next;
+                logic load_next;
+            } rcv_num;
+            struct {
+                logic [2:0] next;
+                logic load_next;
+            } margin_type;
+            struct {
+                logic next;
+                logic load_next;
+            } usage;
+            struct {
+                logic [7:0] next;
+                logic load_next;
+            } payload;
+        } mrg_lane[16];
     } field_combo_t;
     field_combo_t field_combo;
 
@@ -387,6 +805,11 @@ module p6_cfg_regs (
         } bar2;
         struct {
             struct {
+                logic [19:0] value;
+            } base;
+        } bar4;
+        struct {
+            struct {
                 logic [7:0] value;
             } int_line;
         } intr;
@@ -395,6 +818,14 @@ module p6_cfg_regs (
                 logic [1:0] value;
             } power_state;
         } pmcsr;
+        struct {
+            struct {
+                logic [7:0] value;
+            } slot_power_value;
+            struct {
+                logic [1:0] value;
+            } slot_power_scale;
+        } devcap;
         struct {
             struct {
                 logic value;
@@ -453,6 +884,9 @@ module p6_cfg_regs (
         struct {
             struct {
                 logic value;
+            } cpl_timeout_dis;
+            struct {
+                logic value;
             } tag10_requester_en;
         } devctl2;
         struct {
@@ -478,6 +912,240 @@ module p6_cfg_regs (
                 logic [3:0] value;
             } compliance_preset;
         } linkctl2;
+        struct {
+            struct {
+                logic value;
+            } msi_en;
+            struct {
+                logic [2:0] value;
+            } mm_enable;
+        } msi_cap;
+        struct {
+            struct {
+                logic [29:0] value;
+            } addr;
+        } msi_addr;
+        struct {
+            struct {
+                logic [31:0] value;
+            } addr;
+        } msi_addr_hi;
+        struct {
+            struct {
+                logic [15:0] value;
+            } data;
+        } msi_data;
+        struct {
+            struct {
+                logic [31:0] value;
+            } mask;
+        } msi_mask;
+        struct {
+            struct {
+                logic value;
+            } func_mask;
+            struct {
+                logic value;
+            } msix_en;
+        } msix_cap;
+        struct {
+            struct {
+                logic value;
+            } dl_protocol;
+            struct {
+                logic value;
+            } poisoned;
+            struct {
+                logic value;
+            } fc_protocol;
+            struct {
+                logic value;
+            } cpl_timeout;
+            struct {
+                logic value;
+            } unexpected_cpl;
+            struct {
+                logic value;
+            } rx_overflow;
+            struct {
+                logic value;
+            } malformed;
+            struct {
+                logic value;
+            } unsupported_req;
+        } aer_unc_status;
+        struct {
+            struct {
+                logic value;
+            } dl_protocol;
+            struct {
+                logic value;
+            } poisoned;
+            struct {
+                logic value;
+            } fc_protocol;
+            struct {
+                logic value;
+            } cpl_timeout;
+            struct {
+                logic value;
+            } unexpected_cpl;
+            struct {
+                logic value;
+            } rx_overflow;
+            struct {
+                logic value;
+            } malformed;
+            struct {
+                logic value;
+            } unsupported_req;
+        } aer_unc_mask;
+        struct {
+            struct {
+                logic value;
+            } dl_protocol;
+            struct {
+                logic value;
+            } poisoned;
+            struct {
+                logic value;
+            } fc_protocol;
+            struct {
+                logic value;
+            } cpl_timeout;
+            struct {
+                logic value;
+            } unexpected_cpl;
+            struct {
+                logic value;
+            } rx_overflow;
+            struct {
+                logic value;
+            } malformed;
+            struct {
+                logic value;
+            } unsupported_req;
+        } aer_unc_sever;
+        struct {
+            struct {
+                logic value;
+            } receiver_err;
+            struct {
+                logic value;
+            } rollover;
+            struct {
+                logic value;
+            } replay_timeout;
+            struct {
+                logic value;
+            } advisory;
+        } aer_cor_status;
+        struct {
+            struct {
+                logic value;
+            } receiver_err;
+            struct {
+                logic value;
+            } bad_tlp;
+            struct {
+                logic value;
+            } bad_dllp;
+            struct {
+                logic value;
+            } rollover;
+            struct {
+                logic value;
+            } replay_timeout;
+            struct {
+                logic value;
+            } advisory;
+        } aer_cor_mask;
+        struct {
+            struct {
+                logic [4:0] value;
+            } first_error_ptr;
+            struct {
+                logic value;
+            } logged_flit_mode;
+            struct {
+                logic [4:0] value;
+            } logged_tlp_size;
+        } aer_ctl;
+        struct {
+            struct {
+                logic [31:0] value;
+            } dw;
+        } aer_log_lo[4];
+        struct {
+            struct {
+                logic [31:0] value;
+            } dw;
+        } aer_log_hi[10];
+        struct {
+            struct {
+                logic value;
+            } bypass_disable;
+            struct {
+                logic value;
+            } noeq_disable;
+        } pl32_ctl;
+        struct {
+            struct {
+                logic value;
+            } eq_request;
+        } pl32_sts;
+        struct {
+            struct {
+                logic value;
+            } eq_request;
+        } pl64_sts;
+        struct {
+            struct {
+                logic value;
+            } cnt_en;
+            struct {
+                logic [1:0] value;
+            } events;
+            struct {
+                logic [7:0] value;
+            } trigger;
+        } fl_cnt;
+        struct {
+            struct {
+                logic value;
+            } fber_en;
+            struct {
+                logic [1:0] value;
+            } granularity;
+            struct {
+                logic value;
+            } longest;
+        } fl_fber;
+        struct {
+            struct {
+                logic value;
+            } tag14_requester_en;
+            struct {
+                logic value;
+            } l0p_en;
+            struct {
+                logic [2:0] value;
+            } target_width;
+        } dev3_ctl;
+        struct {
+            struct {
+                logic [2:0] value;
+            } rcv_num;
+            struct {
+                logic [2:0] value;
+            } margin_type;
+            struct {
+                logic value;
+            } usage;
+            struct {
+                logic [7:0] value;
+            } payload;
+        } mrg_lane[16];
     } field_storage_t;
     field_storage_t field_storage;
 
@@ -602,11 +1270,11 @@ module p6_cfg_regs (
         automatic logic load_next_c;
         next_c = field_storage.cmd_sts.master_data_parity_err.value;
         load_next_c = '0;
-        if(decoded_reg_strb.cmd_sts && decoded_req_is_wr) begin // SW write 1 clear
-            next_c = field_storage.cmd_sts.master_data_parity_err.value & ~(decoded_wr_data[24:24] & decoded_wr_biten[24:24]);
-            load_next_c = '1;
-        end else if(hwif_in.cmd_sts.master_data_parity_err.hwset) begin // HW Set
+        if(hwif_in.cmd_sts.master_data_parity_err.hwset) begin // HW Set
             next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.cmd_sts && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.cmd_sts.master_data_parity_err.value & ~(decoded_wr_data[24:24] & decoded_wr_biten[24:24]);
             load_next_c = '1;
         end
         field_combo.cmd_sts.master_data_parity_err.next = next_c;
@@ -627,11 +1295,11 @@ module p6_cfg_regs (
         automatic logic load_next_c;
         next_c = field_storage.cmd_sts.sig_target_abort.value;
         load_next_c = '0;
-        if(decoded_reg_strb.cmd_sts && decoded_req_is_wr) begin // SW write 1 clear
-            next_c = field_storage.cmd_sts.sig_target_abort.value & ~(decoded_wr_data[27:27] & decoded_wr_biten[27:27]);
-            load_next_c = '1;
-        end else if(hwif_in.cmd_sts.sig_target_abort.hwset) begin // HW Set
+        if(hwif_in.cmd_sts.sig_target_abort.hwset) begin // HW Set
             next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.cmd_sts && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.cmd_sts.sig_target_abort.value & ~(decoded_wr_data[27:27] & decoded_wr_biten[27:27]);
             load_next_c = '1;
         end
         field_combo.cmd_sts.sig_target_abort.next = next_c;
@@ -652,11 +1320,11 @@ module p6_cfg_regs (
         automatic logic load_next_c;
         next_c = field_storage.cmd_sts.rcv_target_abort.value;
         load_next_c = '0;
-        if(decoded_reg_strb.cmd_sts && decoded_req_is_wr) begin // SW write 1 clear
-            next_c = field_storage.cmd_sts.rcv_target_abort.value & ~(decoded_wr_data[28:28] & decoded_wr_biten[28:28]);
-            load_next_c = '1;
-        end else if(hwif_in.cmd_sts.rcv_target_abort.hwset) begin // HW Set
+        if(hwif_in.cmd_sts.rcv_target_abort.hwset) begin // HW Set
             next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.cmd_sts && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.cmd_sts.rcv_target_abort.value & ~(decoded_wr_data[28:28] & decoded_wr_biten[28:28]);
             load_next_c = '1;
         end
         field_combo.cmd_sts.rcv_target_abort.next = next_c;
@@ -677,11 +1345,11 @@ module p6_cfg_regs (
         automatic logic load_next_c;
         next_c = field_storage.cmd_sts.rcv_master_abort.value;
         load_next_c = '0;
-        if(decoded_reg_strb.cmd_sts && decoded_req_is_wr) begin // SW write 1 clear
-            next_c = field_storage.cmd_sts.rcv_master_abort.value & ~(decoded_wr_data[29:29] & decoded_wr_biten[29:29]);
-            load_next_c = '1;
-        end else if(hwif_in.cmd_sts.rcv_master_abort.hwset) begin // HW Set
+        if(hwif_in.cmd_sts.rcv_master_abort.hwset) begin // HW Set
             next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.cmd_sts && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.cmd_sts.rcv_master_abort.value & ~(decoded_wr_data[29:29] & decoded_wr_biten[29:29]);
             load_next_c = '1;
         end
         field_combo.cmd_sts.rcv_master_abort.next = next_c;
@@ -702,11 +1370,11 @@ module p6_cfg_regs (
         automatic logic load_next_c;
         next_c = field_storage.cmd_sts.sig_system_err.value;
         load_next_c = '0;
-        if(decoded_reg_strb.cmd_sts && decoded_req_is_wr) begin // SW write 1 clear
-            next_c = field_storage.cmd_sts.sig_system_err.value & ~(decoded_wr_data[30:30] & decoded_wr_biten[30:30]);
-            load_next_c = '1;
-        end else if(hwif_in.cmd_sts.sig_system_err.hwset) begin // HW Set
+        if(hwif_in.cmd_sts.sig_system_err.hwset) begin // HW Set
             next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.cmd_sts && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.cmd_sts.sig_system_err.value & ~(decoded_wr_data[30:30] & decoded_wr_biten[30:30]);
             load_next_c = '1;
         end
         field_combo.cmd_sts.sig_system_err.next = next_c;
@@ -727,11 +1395,11 @@ module p6_cfg_regs (
         automatic logic load_next_c;
         next_c = field_storage.cmd_sts.detected_parity_err.value;
         load_next_c = '0;
-        if(decoded_reg_strb.cmd_sts && decoded_req_is_wr) begin // SW write 1 clear
-            next_c = field_storage.cmd_sts.detected_parity_err.value & ~(decoded_wr_data[31:31] & decoded_wr_biten[31:31]);
-            load_next_c = '1;
-        end else if(hwif_in.cmd_sts.detected_parity_err.hwset) begin // HW Set
+        if(hwif_in.cmd_sts.detected_parity_err.hwset) begin // HW Set
             next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.cmd_sts && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.cmd_sts.detected_parity_err.value & ~(decoded_wr_data[31:31] & decoded_wr_biten[31:31]);
             load_next_c = '1;
         end
         field_combo.cmd_sts.detected_parity_err.next = next_c;
@@ -837,6 +1505,29 @@ module p6_cfg_regs (
         end
     end
     assign hwif_out.bar2.base.value = field_storage.bar2.base.value;
+    // Field: p6_cfg_regs.bar4.base
+    always_comb begin
+        automatic logic [19:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.bar4.base.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.bar4 && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.bar4.base.value & ~decoded_wr_biten[31:12]) | (decoded_wr_data[31:12] & decoded_wr_biten[31:12]);
+            load_next_c = '1;
+        end
+        field_combo.bar4.base.next = next_c;
+        field_combo.bar4.base.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.bar4.base.value <= 20'h0;
+        end else begin
+            if(field_combo.bar4.base.load_next) begin
+                field_storage.bar4.base.value <= field_combo.bar4.base.next;
+            end
+        end
+    end
+    assign hwif_out.bar4.base.value = field_storage.bar4.base.value;
     // Field: p6_cfg_regs.intr.int_line
     always_comb begin
         automatic logic [7:0] next_c;
@@ -882,6 +1573,50 @@ module p6_cfg_regs (
         end
     end
     assign hwif_out.pmcsr.power_state.value = field_storage.pmcsr.power_state.value;
+    // Field: p6_cfg_regs.devcap.slot_power_value
+    always_comb begin
+        automatic logic [7:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.devcap.slot_power_value.value;
+        load_next_c = '0;
+        if(hwif_in.devcap.slot_power_value.we) begin // HW Write - we
+            next_c = hwif_in.devcap.slot_power_value.next;
+            load_next_c = '1;
+        end
+        field_combo.devcap.slot_power_value.next = next_c;
+        field_combo.devcap.slot_power_value.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.devcap.slot_power_value.value <= 8'h0;
+        end else begin
+            if(field_combo.devcap.slot_power_value.load_next) begin
+                field_storage.devcap.slot_power_value.value <= field_combo.devcap.slot_power_value.next;
+            end
+        end
+    end
+    // Field: p6_cfg_regs.devcap.slot_power_scale
+    always_comb begin
+        automatic logic [1:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.devcap.slot_power_scale.value;
+        load_next_c = '0;
+        if(hwif_in.devcap.slot_power_scale.we) begin // HW Write - we
+            next_c = hwif_in.devcap.slot_power_scale.next;
+            load_next_c = '1;
+        end
+        field_combo.devcap.slot_power_scale.next = next_c;
+        field_combo.devcap.slot_power_scale.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.devcap.slot_power_scale.value <= 2'h0;
+        end else begin
+            if(field_combo.devcap.slot_power_scale.load_next) begin
+                field_storage.devcap.slot_power_scale.value <= field_combo.devcap.slot_power_scale.next;
+            end
+        end
+    end
     // Field: p6_cfg_regs.devctl.cor_err_en
     always_comb begin
         automatic logic [0:0] next_c;
@@ -1095,11 +1830,11 @@ module p6_cfg_regs (
         automatic logic load_next_c;
         next_c = field_storage.devctl.cor_err_det.value;
         load_next_c = '0;
-        if(decoded_reg_strb.devctl && decoded_req_is_wr) begin // SW write 1 clear
-            next_c = field_storage.devctl.cor_err_det.value & ~(decoded_wr_data[16:16] & decoded_wr_biten[16:16]);
-            load_next_c = '1;
-        end else if(hwif_in.devctl.cor_err_det.hwset) begin // HW Set
+        if(hwif_in.devctl.cor_err_det.hwset) begin // HW Set
             next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.devctl && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.devctl.cor_err_det.value & ~(decoded_wr_data[16:16] & decoded_wr_biten[16:16]);
             load_next_c = '1;
         end
         field_combo.devctl.cor_err_det.next = next_c;
@@ -1120,11 +1855,11 @@ module p6_cfg_regs (
         automatic logic load_next_c;
         next_c = field_storage.devctl.nonfatal_err_det.value;
         load_next_c = '0;
-        if(decoded_reg_strb.devctl && decoded_req_is_wr) begin // SW write 1 clear
-            next_c = field_storage.devctl.nonfatal_err_det.value & ~(decoded_wr_data[17:17] & decoded_wr_biten[17:17]);
-            load_next_c = '1;
-        end else if(hwif_in.devctl.nonfatal_err_det.hwset) begin // HW Set
+        if(hwif_in.devctl.nonfatal_err_det.hwset) begin // HW Set
             next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.devctl && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.devctl.nonfatal_err_det.value & ~(decoded_wr_data[17:17] & decoded_wr_biten[17:17]);
             load_next_c = '1;
         end
         field_combo.devctl.nonfatal_err_det.next = next_c;
@@ -1145,11 +1880,11 @@ module p6_cfg_regs (
         automatic logic load_next_c;
         next_c = field_storage.devctl.fatal_err_det.value;
         load_next_c = '0;
-        if(decoded_reg_strb.devctl && decoded_req_is_wr) begin // SW write 1 clear
-            next_c = field_storage.devctl.fatal_err_det.value & ~(decoded_wr_data[18:18] & decoded_wr_biten[18:18]);
-            load_next_c = '1;
-        end else if(hwif_in.devctl.fatal_err_det.hwset) begin // HW Set
+        if(hwif_in.devctl.fatal_err_det.hwset) begin // HW Set
             next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.devctl && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.devctl.fatal_err_det.value & ~(decoded_wr_data[18:18] & decoded_wr_biten[18:18]);
             load_next_c = '1;
         end
         field_combo.devctl.fatal_err_det.next = next_c;
@@ -1170,11 +1905,11 @@ module p6_cfg_regs (
         automatic logic load_next_c;
         next_c = field_storage.devctl.ur_det.value;
         load_next_c = '0;
-        if(decoded_reg_strb.devctl && decoded_req_is_wr) begin // SW write 1 clear
-            next_c = field_storage.devctl.ur_det.value & ~(decoded_wr_data[19:19] & decoded_wr_biten[19:19]);
-            load_next_c = '1;
-        end else if(hwif_in.devctl.ur_det.hwset) begin // HW Set
+        if(hwif_in.devctl.ur_det.hwset) begin // HW Set
             next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.devctl && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.devctl.ur_det.value & ~(decoded_wr_data[19:19] & decoded_wr_biten[19:19]);
             load_next_c = '1;
         end
         field_combo.devctl.ur_det.next = next_c;
@@ -1281,6 +2016,29 @@ module p6_cfg_regs (
         end
     end
     assign hwif_out.linkctl.extended_synch.value = field_storage.linkctl.extended_synch.value;
+    // Field: p6_cfg_regs.devctl2.cpl_timeout_dis
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.devctl2.cpl_timeout_dis.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.devctl2 && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.devctl2.cpl_timeout_dis.value & ~decoded_wr_biten[4:4]) | (decoded_wr_data[4:4] & decoded_wr_biten[4:4]);
+            load_next_c = '1;
+        end
+        field_combo.devctl2.cpl_timeout_dis.next = next_c;
+        field_combo.devctl2.cpl_timeout_dis.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.devctl2.cpl_timeout_dis.value <= 1'h0;
+        end else begin
+            if(field_combo.devctl2.cpl_timeout_dis.load_next) begin
+                field_storage.devctl2.cpl_timeout_dis.value <= field_combo.devctl2.cpl_timeout_dis.next;
+            end
+        end
+    end
+    assign hwif_out.devctl2.cpl_timeout_dis.value = field_storage.devctl2.cpl_timeout_dis.value;
     // Field: p6_cfg_regs.devctl2.tag10_requester_en
     always_comb begin
         automatic logic [0:0] next_c;
@@ -1465,6 +2223,1526 @@ module p6_cfg_regs (
         end
     end
     assign hwif_out.linkctl2.compliance_preset.value = field_storage.linkctl2.compliance_preset.value;
+    // Field: p6_cfg_regs.msi_cap.msi_en
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.msi_cap.msi_en.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.msi_cap && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.msi_cap.msi_en.value & ~decoded_wr_biten[16:16]) | (decoded_wr_data[16:16] & decoded_wr_biten[16:16]);
+            load_next_c = '1;
+        end
+        field_combo.msi_cap.msi_en.next = next_c;
+        field_combo.msi_cap.msi_en.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.msi_cap.msi_en.value <= 1'h0;
+        end else begin
+            if(field_combo.msi_cap.msi_en.load_next) begin
+                field_storage.msi_cap.msi_en.value <= field_combo.msi_cap.msi_en.next;
+            end
+        end
+    end
+    assign hwif_out.msi_cap.msi_en.value = field_storage.msi_cap.msi_en.value;
+    // Field: p6_cfg_regs.msi_cap.mm_enable
+    always_comb begin
+        automatic logic [2:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.msi_cap.mm_enable.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.msi_cap && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.msi_cap.mm_enable.value & ~decoded_wr_biten[22:20]) | (decoded_wr_data[22:20] & decoded_wr_biten[22:20]);
+            load_next_c = '1;
+        end
+        field_combo.msi_cap.mm_enable.next = next_c;
+        field_combo.msi_cap.mm_enable.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.msi_cap.mm_enable.value <= 3'h0;
+        end else begin
+            if(field_combo.msi_cap.mm_enable.load_next) begin
+                field_storage.msi_cap.mm_enable.value <= field_combo.msi_cap.mm_enable.next;
+            end
+        end
+    end
+    assign hwif_out.msi_cap.mm_enable.value = field_storage.msi_cap.mm_enable.value;
+    // Field: p6_cfg_regs.msi_addr.addr
+    always_comb begin
+        automatic logic [29:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.msi_addr.addr.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.msi_addr && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.msi_addr.addr.value & ~decoded_wr_biten[31:2]) | (decoded_wr_data[31:2] & decoded_wr_biten[31:2]);
+            load_next_c = '1;
+        end
+        field_combo.msi_addr.addr.next = next_c;
+        field_combo.msi_addr.addr.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.msi_addr.addr.value <= 30'h0;
+        end else begin
+            if(field_combo.msi_addr.addr.load_next) begin
+                field_storage.msi_addr.addr.value <= field_combo.msi_addr.addr.next;
+            end
+        end
+    end
+    assign hwif_out.msi_addr.addr.value = field_storage.msi_addr.addr.value;
+    // Field: p6_cfg_regs.msi_addr_hi.addr
+    always_comb begin
+        automatic logic [31:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.msi_addr_hi.addr.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.msi_addr_hi && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.msi_addr_hi.addr.value & ~decoded_wr_biten[31:0]) | (decoded_wr_data[31:0] & decoded_wr_biten[31:0]);
+            load_next_c = '1;
+        end
+        field_combo.msi_addr_hi.addr.next = next_c;
+        field_combo.msi_addr_hi.addr.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.msi_addr_hi.addr.value <= 32'h0;
+        end else begin
+            if(field_combo.msi_addr_hi.addr.load_next) begin
+                field_storage.msi_addr_hi.addr.value <= field_combo.msi_addr_hi.addr.next;
+            end
+        end
+    end
+    assign hwif_out.msi_addr_hi.addr.value = field_storage.msi_addr_hi.addr.value;
+    // Field: p6_cfg_regs.msi_data.data
+    always_comb begin
+        automatic logic [15:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.msi_data.data.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.msi_data && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.msi_data.data.value & ~decoded_wr_biten[15:0]) | (decoded_wr_data[15:0] & decoded_wr_biten[15:0]);
+            load_next_c = '1;
+        end
+        field_combo.msi_data.data.next = next_c;
+        field_combo.msi_data.data.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.msi_data.data.value <= 16'h0;
+        end else begin
+            if(field_combo.msi_data.data.load_next) begin
+                field_storage.msi_data.data.value <= field_combo.msi_data.data.next;
+            end
+        end
+    end
+    assign hwif_out.msi_data.data.value = field_storage.msi_data.data.value;
+    // Field: p6_cfg_regs.msi_mask.mask
+    always_comb begin
+        automatic logic [31:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.msi_mask.mask.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.msi_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.msi_mask.mask.value & ~decoded_wr_biten[31:0]) | (decoded_wr_data[31:0] & decoded_wr_biten[31:0]);
+            load_next_c = '1;
+        end
+        field_combo.msi_mask.mask.next = next_c;
+        field_combo.msi_mask.mask.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.msi_mask.mask.value <= 32'h0;
+        end else begin
+            if(field_combo.msi_mask.mask.load_next) begin
+                field_storage.msi_mask.mask.value <= field_combo.msi_mask.mask.next;
+            end
+        end
+    end
+    assign hwif_out.msi_mask.mask.value = field_storage.msi_mask.mask.value;
+    // Field: p6_cfg_regs.msix_cap.func_mask
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.msix_cap.func_mask.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.msix_cap && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.msix_cap.func_mask.value & ~decoded_wr_biten[30:30]) | (decoded_wr_data[30:30] & decoded_wr_biten[30:30]);
+            load_next_c = '1;
+        end
+        field_combo.msix_cap.func_mask.next = next_c;
+        field_combo.msix_cap.func_mask.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.msix_cap.func_mask.value <= 1'h0;
+        end else begin
+            if(field_combo.msix_cap.func_mask.load_next) begin
+                field_storage.msix_cap.func_mask.value <= field_combo.msix_cap.func_mask.next;
+            end
+        end
+    end
+    assign hwif_out.msix_cap.func_mask.value = field_storage.msix_cap.func_mask.value;
+    // Field: p6_cfg_regs.msix_cap.msix_en
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.msix_cap.msix_en.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.msix_cap && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.msix_cap.msix_en.value & ~decoded_wr_biten[31:31]) | (decoded_wr_data[31:31] & decoded_wr_biten[31:31]);
+            load_next_c = '1;
+        end
+        field_combo.msix_cap.msix_en.next = next_c;
+        field_combo.msix_cap.msix_en.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.msix_cap.msix_en.value <= 1'h0;
+        end else begin
+            if(field_combo.msix_cap.msix_en.load_next) begin
+                field_storage.msix_cap.msix_en.value <= field_combo.msix_cap.msix_en.next;
+            end
+        end
+    end
+    assign hwif_out.msix_cap.msix_en.value = field_storage.msix_cap.msix_en.value;
+    // Field: p6_cfg_regs.aer_unc_status.dl_protocol
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_status.dl_protocol.value;
+        load_next_c = '0;
+        if(hwif_in.aer_unc_status.dl_protocol.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.aer_unc_status && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.aer_unc_status.dl_protocol.value & ~(decoded_wr_data[4:4] & decoded_wr_biten[4:4]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_status.dl_protocol.next = next_c;
+        field_combo.aer_unc_status.dl_protocol.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_status.dl_protocol.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_status.dl_protocol.load_next) begin
+                field_storage.aer_unc_status.dl_protocol.value <= field_combo.aer_unc_status.dl_protocol.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_status.dl_protocol.value = field_storage.aer_unc_status.dl_protocol.value;
+    // Field: p6_cfg_regs.aer_unc_status.poisoned
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_status.poisoned.value;
+        load_next_c = '0;
+        if(hwif_in.aer_unc_status.poisoned.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.aer_unc_status && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.aer_unc_status.poisoned.value & ~(decoded_wr_data[12:12] & decoded_wr_biten[12:12]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_status.poisoned.next = next_c;
+        field_combo.aer_unc_status.poisoned.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_status.poisoned.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_status.poisoned.load_next) begin
+                field_storage.aer_unc_status.poisoned.value <= field_combo.aer_unc_status.poisoned.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_status.poisoned.value = field_storage.aer_unc_status.poisoned.value;
+    // Field: p6_cfg_regs.aer_unc_status.fc_protocol
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_status.fc_protocol.value;
+        load_next_c = '0;
+        if(hwif_in.aer_unc_status.fc_protocol.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.aer_unc_status && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.aer_unc_status.fc_protocol.value & ~(decoded_wr_data[13:13] & decoded_wr_biten[13:13]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_status.fc_protocol.next = next_c;
+        field_combo.aer_unc_status.fc_protocol.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_status.fc_protocol.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_status.fc_protocol.load_next) begin
+                field_storage.aer_unc_status.fc_protocol.value <= field_combo.aer_unc_status.fc_protocol.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_status.fc_protocol.value = field_storage.aer_unc_status.fc_protocol.value;
+    // Field: p6_cfg_regs.aer_unc_status.cpl_timeout
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_status.cpl_timeout.value;
+        load_next_c = '0;
+        if(hwif_in.aer_unc_status.cpl_timeout.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.aer_unc_status && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.aer_unc_status.cpl_timeout.value & ~(decoded_wr_data[14:14] & decoded_wr_biten[14:14]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_status.cpl_timeout.next = next_c;
+        field_combo.aer_unc_status.cpl_timeout.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_status.cpl_timeout.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_status.cpl_timeout.load_next) begin
+                field_storage.aer_unc_status.cpl_timeout.value <= field_combo.aer_unc_status.cpl_timeout.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_status.cpl_timeout.value = field_storage.aer_unc_status.cpl_timeout.value;
+    // Field: p6_cfg_regs.aer_unc_status.unexpected_cpl
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_status.unexpected_cpl.value;
+        load_next_c = '0;
+        if(hwif_in.aer_unc_status.unexpected_cpl.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.aer_unc_status && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.aer_unc_status.unexpected_cpl.value & ~(decoded_wr_data[16:16] & decoded_wr_biten[16:16]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_status.unexpected_cpl.next = next_c;
+        field_combo.aer_unc_status.unexpected_cpl.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_status.unexpected_cpl.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_status.unexpected_cpl.load_next) begin
+                field_storage.aer_unc_status.unexpected_cpl.value <= field_combo.aer_unc_status.unexpected_cpl.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_status.unexpected_cpl.value = field_storage.aer_unc_status.unexpected_cpl.value;
+    // Field: p6_cfg_regs.aer_unc_status.rx_overflow
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_status.rx_overflow.value;
+        load_next_c = '0;
+        if(hwif_in.aer_unc_status.rx_overflow.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.aer_unc_status && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.aer_unc_status.rx_overflow.value & ~(decoded_wr_data[17:17] & decoded_wr_biten[17:17]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_status.rx_overflow.next = next_c;
+        field_combo.aer_unc_status.rx_overflow.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_status.rx_overflow.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_status.rx_overflow.load_next) begin
+                field_storage.aer_unc_status.rx_overflow.value <= field_combo.aer_unc_status.rx_overflow.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_status.rx_overflow.value = field_storage.aer_unc_status.rx_overflow.value;
+    // Field: p6_cfg_regs.aer_unc_status.malformed
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_status.malformed.value;
+        load_next_c = '0;
+        if(hwif_in.aer_unc_status.malformed.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.aer_unc_status && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.aer_unc_status.malformed.value & ~(decoded_wr_data[18:18] & decoded_wr_biten[18:18]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_status.malformed.next = next_c;
+        field_combo.aer_unc_status.malformed.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_status.malformed.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_status.malformed.load_next) begin
+                field_storage.aer_unc_status.malformed.value <= field_combo.aer_unc_status.malformed.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_status.malformed.value = field_storage.aer_unc_status.malformed.value;
+    // Field: p6_cfg_regs.aer_unc_status.unsupported_req
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_status.unsupported_req.value;
+        load_next_c = '0;
+        if(hwif_in.aer_unc_status.unsupported_req.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.aer_unc_status && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.aer_unc_status.unsupported_req.value & ~(decoded_wr_data[20:20] & decoded_wr_biten[20:20]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_status.unsupported_req.next = next_c;
+        field_combo.aer_unc_status.unsupported_req.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_status.unsupported_req.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_status.unsupported_req.load_next) begin
+                field_storage.aer_unc_status.unsupported_req.value <= field_combo.aer_unc_status.unsupported_req.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_status.unsupported_req.value = field_storage.aer_unc_status.unsupported_req.value;
+    // Field: p6_cfg_regs.aer_unc_mask.dl_protocol
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_mask.dl_protocol.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_mask.dl_protocol.value & ~decoded_wr_biten[4:4]) | (decoded_wr_data[4:4] & decoded_wr_biten[4:4]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_mask.dl_protocol.next = next_c;
+        field_combo.aer_unc_mask.dl_protocol.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_mask.dl_protocol.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_mask.dl_protocol.load_next) begin
+                field_storage.aer_unc_mask.dl_protocol.value <= field_combo.aer_unc_mask.dl_protocol.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_mask.dl_protocol.value = field_storage.aer_unc_mask.dl_protocol.value;
+    // Field: p6_cfg_regs.aer_unc_mask.poisoned
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_mask.poisoned.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_mask.poisoned.value & ~decoded_wr_biten[12:12]) | (decoded_wr_data[12:12] & decoded_wr_biten[12:12]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_mask.poisoned.next = next_c;
+        field_combo.aer_unc_mask.poisoned.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_mask.poisoned.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_mask.poisoned.load_next) begin
+                field_storage.aer_unc_mask.poisoned.value <= field_combo.aer_unc_mask.poisoned.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_mask.poisoned.value = field_storage.aer_unc_mask.poisoned.value;
+    // Field: p6_cfg_regs.aer_unc_mask.fc_protocol
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_mask.fc_protocol.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_mask.fc_protocol.value & ~decoded_wr_biten[13:13]) | (decoded_wr_data[13:13] & decoded_wr_biten[13:13]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_mask.fc_protocol.next = next_c;
+        field_combo.aer_unc_mask.fc_protocol.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_mask.fc_protocol.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_mask.fc_protocol.load_next) begin
+                field_storage.aer_unc_mask.fc_protocol.value <= field_combo.aer_unc_mask.fc_protocol.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_mask.fc_protocol.value = field_storage.aer_unc_mask.fc_protocol.value;
+    // Field: p6_cfg_regs.aer_unc_mask.cpl_timeout
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_mask.cpl_timeout.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_mask.cpl_timeout.value & ~decoded_wr_biten[14:14]) | (decoded_wr_data[14:14] & decoded_wr_biten[14:14]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_mask.cpl_timeout.next = next_c;
+        field_combo.aer_unc_mask.cpl_timeout.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_mask.cpl_timeout.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_mask.cpl_timeout.load_next) begin
+                field_storage.aer_unc_mask.cpl_timeout.value <= field_combo.aer_unc_mask.cpl_timeout.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_mask.cpl_timeout.value = field_storage.aer_unc_mask.cpl_timeout.value;
+    // Field: p6_cfg_regs.aer_unc_mask.unexpected_cpl
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_mask.unexpected_cpl.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_mask.unexpected_cpl.value & ~decoded_wr_biten[16:16]) | (decoded_wr_data[16:16] & decoded_wr_biten[16:16]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_mask.unexpected_cpl.next = next_c;
+        field_combo.aer_unc_mask.unexpected_cpl.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_mask.unexpected_cpl.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_mask.unexpected_cpl.load_next) begin
+                field_storage.aer_unc_mask.unexpected_cpl.value <= field_combo.aer_unc_mask.unexpected_cpl.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_mask.unexpected_cpl.value = field_storage.aer_unc_mask.unexpected_cpl.value;
+    // Field: p6_cfg_regs.aer_unc_mask.rx_overflow
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_mask.rx_overflow.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_mask.rx_overflow.value & ~decoded_wr_biten[17:17]) | (decoded_wr_data[17:17] & decoded_wr_biten[17:17]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_mask.rx_overflow.next = next_c;
+        field_combo.aer_unc_mask.rx_overflow.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_mask.rx_overflow.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_mask.rx_overflow.load_next) begin
+                field_storage.aer_unc_mask.rx_overflow.value <= field_combo.aer_unc_mask.rx_overflow.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_mask.rx_overflow.value = field_storage.aer_unc_mask.rx_overflow.value;
+    // Field: p6_cfg_regs.aer_unc_mask.malformed
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_mask.malformed.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_mask.malformed.value & ~decoded_wr_biten[18:18]) | (decoded_wr_data[18:18] & decoded_wr_biten[18:18]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_mask.malformed.next = next_c;
+        field_combo.aer_unc_mask.malformed.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_mask.malformed.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_mask.malformed.load_next) begin
+                field_storage.aer_unc_mask.malformed.value <= field_combo.aer_unc_mask.malformed.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_mask.malformed.value = field_storage.aer_unc_mask.malformed.value;
+    // Field: p6_cfg_regs.aer_unc_mask.unsupported_req
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_mask.unsupported_req.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_mask.unsupported_req.value & ~decoded_wr_biten[20:20]) | (decoded_wr_data[20:20] & decoded_wr_biten[20:20]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_mask.unsupported_req.next = next_c;
+        field_combo.aer_unc_mask.unsupported_req.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_mask.unsupported_req.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_mask.unsupported_req.load_next) begin
+                field_storage.aer_unc_mask.unsupported_req.value <= field_combo.aer_unc_mask.unsupported_req.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_mask.unsupported_req.value = field_storage.aer_unc_mask.unsupported_req.value;
+    // Field: p6_cfg_regs.aer_unc_sever.dl_protocol
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_sever.dl_protocol.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_sever && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_sever.dl_protocol.value & ~decoded_wr_biten[4:4]) | (decoded_wr_data[4:4] & decoded_wr_biten[4:4]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_sever.dl_protocol.next = next_c;
+        field_combo.aer_unc_sever.dl_protocol.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_sever.dl_protocol.value <= 1'h1;
+        end else begin
+            if(field_combo.aer_unc_sever.dl_protocol.load_next) begin
+                field_storage.aer_unc_sever.dl_protocol.value <= field_combo.aer_unc_sever.dl_protocol.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_sever.dl_protocol.value = field_storage.aer_unc_sever.dl_protocol.value;
+    // Field: p6_cfg_regs.aer_unc_sever.poisoned
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_sever.poisoned.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_sever && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_sever.poisoned.value & ~decoded_wr_biten[12:12]) | (decoded_wr_data[12:12] & decoded_wr_biten[12:12]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_sever.poisoned.next = next_c;
+        field_combo.aer_unc_sever.poisoned.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_sever.poisoned.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_sever.poisoned.load_next) begin
+                field_storage.aer_unc_sever.poisoned.value <= field_combo.aer_unc_sever.poisoned.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_sever.poisoned.value = field_storage.aer_unc_sever.poisoned.value;
+    // Field: p6_cfg_regs.aer_unc_sever.fc_protocol
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_sever.fc_protocol.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_sever && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_sever.fc_protocol.value & ~decoded_wr_biten[13:13]) | (decoded_wr_data[13:13] & decoded_wr_biten[13:13]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_sever.fc_protocol.next = next_c;
+        field_combo.aer_unc_sever.fc_protocol.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_sever.fc_protocol.value <= 1'h1;
+        end else begin
+            if(field_combo.aer_unc_sever.fc_protocol.load_next) begin
+                field_storage.aer_unc_sever.fc_protocol.value <= field_combo.aer_unc_sever.fc_protocol.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_sever.fc_protocol.value = field_storage.aer_unc_sever.fc_protocol.value;
+    // Field: p6_cfg_regs.aer_unc_sever.cpl_timeout
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_sever.cpl_timeout.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_sever && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_sever.cpl_timeout.value & ~decoded_wr_biten[14:14]) | (decoded_wr_data[14:14] & decoded_wr_biten[14:14]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_sever.cpl_timeout.next = next_c;
+        field_combo.aer_unc_sever.cpl_timeout.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_sever.cpl_timeout.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_sever.cpl_timeout.load_next) begin
+                field_storage.aer_unc_sever.cpl_timeout.value <= field_combo.aer_unc_sever.cpl_timeout.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_sever.cpl_timeout.value = field_storage.aer_unc_sever.cpl_timeout.value;
+    // Field: p6_cfg_regs.aer_unc_sever.unexpected_cpl
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_sever.unexpected_cpl.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_sever && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_sever.unexpected_cpl.value & ~decoded_wr_biten[16:16]) | (decoded_wr_data[16:16] & decoded_wr_biten[16:16]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_sever.unexpected_cpl.next = next_c;
+        field_combo.aer_unc_sever.unexpected_cpl.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_sever.unexpected_cpl.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_sever.unexpected_cpl.load_next) begin
+                field_storage.aer_unc_sever.unexpected_cpl.value <= field_combo.aer_unc_sever.unexpected_cpl.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_sever.unexpected_cpl.value = field_storage.aer_unc_sever.unexpected_cpl.value;
+    // Field: p6_cfg_regs.aer_unc_sever.rx_overflow
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_sever.rx_overflow.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_sever && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_sever.rx_overflow.value & ~decoded_wr_biten[17:17]) | (decoded_wr_data[17:17] & decoded_wr_biten[17:17]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_sever.rx_overflow.next = next_c;
+        field_combo.aer_unc_sever.rx_overflow.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_sever.rx_overflow.value <= 1'h1;
+        end else begin
+            if(field_combo.aer_unc_sever.rx_overflow.load_next) begin
+                field_storage.aer_unc_sever.rx_overflow.value <= field_combo.aer_unc_sever.rx_overflow.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_sever.rx_overflow.value = field_storage.aer_unc_sever.rx_overflow.value;
+    // Field: p6_cfg_regs.aer_unc_sever.malformed
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_sever.malformed.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_sever && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_sever.malformed.value & ~decoded_wr_biten[18:18]) | (decoded_wr_data[18:18] & decoded_wr_biten[18:18]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_sever.malformed.next = next_c;
+        field_combo.aer_unc_sever.malformed.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_sever.malformed.value <= 1'h1;
+        end else begin
+            if(field_combo.aer_unc_sever.malformed.load_next) begin
+                field_storage.aer_unc_sever.malformed.value <= field_combo.aer_unc_sever.malformed.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_sever.malformed.value = field_storage.aer_unc_sever.malformed.value;
+    // Field: p6_cfg_regs.aer_unc_sever.unsupported_req
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_unc_sever.unsupported_req.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_unc_sever && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_unc_sever.unsupported_req.value & ~decoded_wr_biten[20:20]) | (decoded_wr_data[20:20] & decoded_wr_biten[20:20]);
+            load_next_c = '1;
+        end
+        field_combo.aer_unc_sever.unsupported_req.next = next_c;
+        field_combo.aer_unc_sever.unsupported_req.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_unc_sever.unsupported_req.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_unc_sever.unsupported_req.load_next) begin
+                field_storage.aer_unc_sever.unsupported_req.value <= field_combo.aer_unc_sever.unsupported_req.next;
+            end
+        end
+    end
+    assign hwif_out.aer_unc_sever.unsupported_req.value = field_storage.aer_unc_sever.unsupported_req.value;
+    // Field: p6_cfg_regs.aer_cor_status.receiver_err
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_cor_status.receiver_err.value;
+        load_next_c = '0;
+        if(hwif_in.aer_cor_status.receiver_err.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.aer_cor_status && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.aer_cor_status.receiver_err.value & ~(decoded_wr_data[0:0] & decoded_wr_biten[0:0]);
+            load_next_c = '1;
+        end
+        field_combo.aer_cor_status.receiver_err.next = next_c;
+        field_combo.aer_cor_status.receiver_err.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_cor_status.receiver_err.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_cor_status.receiver_err.load_next) begin
+                field_storage.aer_cor_status.receiver_err.value <= field_combo.aer_cor_status.receiver_err.next;
+            end
+        end
+    end
+    assign hwif_out.aer_cor_status.receiver_err.value = field_storage.aer_cor_status.receiver_err.value;
+    // Field: p6_cfg_regs.aer_cor_status.rollover
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_cor_status.rollover.value;
+        load_next_c = '0;
+        if(hwif_in.aer_cor_status.rollover.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.aer_cor_status && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.aer_cor_status.rollover.value & ~(decoded_wr_data[8:8] & decoded_wr_biten[8:8]);
+            load_next_c = '1;
+        end
+        field_combo.aer_cor_status.rollover.next = next_c;
+        field_combo.aer_cor_status.rollover.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_cor_status.rollover.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_cor_status.rollover.load_next) begin
+                field_storage.aer_cor_status.rollover.value <= field_combo.aer_cor_status.rollover.next;
+            end
+        end
+    end
+    assign hwif_out.aer_cor_status.rollover.value = field_storage.aer_cor_status.rollover.value;
+    // Field: p6_cfg_regs.aer_cor_status.replay_timeout
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_cor_status.replay_timeout.value;
+        load_next_c = '0;
+        if(hwif_in.aer_cor_status.replay_timeout.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.aer_cor_status && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.aer_cor_status.replay_timeout.value & ~(decoded_wr_data[12:12] & decoded_wr_biten[12:12]);
+            load_next_c = '1;
+        end
+        field_combo.aer_cor_status.replay_timeout.next = next_c;
+        field_combo.aer_cor_status.replay_timeout.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_cor_status.replay_timeout.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_cor_status.replay_timeout.load_next) begin
+                field_storage.aer_cor_status.replay_timeout.value <= field_combo.aer_cor_status.replay_timeout.next;
+            end
+        end
+    end
+    assign hwif_out.aer_cor_status.replay_timeout.value = field_storage.aer_cor_status.replay_timeout.value;
+    // Field: p6_cfg_regs.aer_cor_status.advisory
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_cor_status.advisory.value;
+        load_next_c = '0;
+        if(hwif_in.aer_cor_status.advisory.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.aer_cor_status && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.aer_cor_status.advisory.value & ~(decoded_wr_data[13:13] & decoded_wr_biten[13:13]);
+            load_next_c = '1;
+        end
+        field_combo.aer_cor_status.advisory.next = next_c;
+        field_combo.aer_cor_status.advisory.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_cor_status.advisory.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_cor_status.advisory.load_next) begin
+                field_storage.aer_cor_status.advisory.value <= field_combo.aer_cor_status.advisory.next;
+            end
+        end
+    end
+    assign hwif_out.aer_cor_status.advisory.value = field_storage.aer_cor_status.advisory.value;
+    // Field: p6_cfg_regs.aer_cor_mask.receiver_err
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_cor_mask.receiver_err.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_cor_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_cor_mask.receiver_err.value & ~decoded_wr_biten[0:0]) | (decoded_wr_data[0:0] & decoded_wr_biten[0:0]);
+            load_next_c = '1;
+        end
+        field_combo.aer_cor_mask.receiver_err.next = next_c;
+        field_combo.aer_cor_mask.receiver_err.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_cor_mask.receiver_err.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_cor_mask.receiver_err.load_next) begin
+                field_storage.aer_cor_mask.receiver_err.value <= field_combo.aer_cor_mask.receiver_err.next;
+            end
+        end
+    end
+    assign hwif_out.aer_cor_mask.receiver_err.value = field_storage.aer_cor_mask.receiver_err.value;
+    // Field: p6_cfg_regs.aer_cor_mask.bad_tlp
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_cor_mask.bad_tlp.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_cor_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_cor_mask.bad_tlp.value & ~decoded_wr_biten[6:6]) | (decoded_wr_data[6:6] & decoded_wr_biten[6:6]);
+            load_next_c = '1;
+        end
+        field_combo.aer_cor_mask.bad_tlp.next = next_c;
+        field_combo.aer_cor_mask.bad_tlp.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_cor_mask.bad_tlp.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_cor_mask.bad_tlp.load_next) begin
+                field_storage.aer_cor_mask.bad_tlp.value <= field_combo.aer_cor_mask.bad_tlp.next;
+            end
+        end
+    end
+    assign hwif_out.aer_cor_mask.bad_tlp.value = field_storage.aer_cor_mask.bad_tlp.value;
+    // Field: p6_cfg_regs.aer_cor_mask.bad_dllp
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_cor_mask.bad_dllp.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_cor_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_cor_mask.bad_dllp.value & ~decoded_wr_biten[7:7]) | (decoded_wr_data[7:7] & decoded_wr_biten[7:7]);
+            load_next_c = '1;
+        end
+        field_combo.aer_cor_mask.bad_dllp.next = next_c;
+        field_combo.aer_cor_mask.bad_dllp.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_cor_mask.bad_dllp.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_cor_mask.bad_dllp.load_next) begin
+                field_storage.aer_cor_mask.bad_dllp.value <= field_combo.aer_cor_mask.bad_dllp.next;
+            end
+        end
+    end
+    assign hwif_out.aer_cor_mask.bad_dllp.value = field_storage.aer_cor_mask.bad_dllp.value;
+    // Field: p6_cfg_regs.aer_cor_mask.rollover
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_cor_mask.rollover.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_cor_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_cor_mask.rollover.value & ~decoded_wr_biten[8:8]) | (decoded_wr_data[8:8] & decoded_wr_biten[8:8]);
+            load_next_c = '1;
+        end
+        field_combo.aer_cor_mask.rollover.next = next_c;
+        field_combo.aer_cor_mask.rollover.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_cor_mask.rollover.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_cor_mask.rollover.load_next) begin
+                field_storage.aer_cor_mask.rollover.value <= field_combo.aer_cor_mask.rollover.next;
+            end
+        end
+    end
+    assign hwif_out.aer_cor_mask.rollover.value = field_storage.aer_cor_mask.rollover.value;
+    // Field: p6_cfg_regs.aer_cor_mask.replay_timeout
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_cor_mask.replay_timeout.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_cor_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_cor_mask.replay_timeout.value & ~decoded_wr_biten[12:12]) | (decoded_wr_data[12:12] & decoded_wr_biten[12:12]);
+            load_next_c = '1;
+        end
+        field_combo.aer_cor_mask.replay_timeout.next = next_c;
+        field_combo.aer_cor_mask.replay_timeout.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_cor_mask.replay_timeout.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_cor_mask.replay_timeout.load_next) begin
+                field_storage.aer_cor_mask.replay_timeout.value <= field_combo.aer_cor_mask.replay_timeout.next;
+            end
+        end
+    end
+    assign hwif_out.aer_cor_mask.replay_timeout.value = field_storage.aer_cor_mask.replay_timeout.value;
+    // Field: p6_cfg_regs.aer_cor_mask.advisory
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_cor_mask.advisory.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.aer_cor_mask && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.aer_cor_mask.advisory.value & ~decoded_wr_biten[13:13]) | (decoded_wr_data[13:13] & decoded_wr_biten[13:13]);
+            load_next_c = '1;
+        end
+        field_combo.aer_cor_mask.advisory.next = next_c;
+        field_combo.aer_cor_mask.advisory.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_cor_mask.advisory.value <= 1'h1;
+        end else begin
+            if(field_combo.aer_cor_mask.advisory.load_next) begin
+                field_storage.aer_cor_mask.advisory.value <= field_combo.aer_cor_mask.advisory.next;
+            end
+        end
+    end
+    assign hwif_out.aer_cor_mask.advisory.value = field_storage.aer_cor_mask.advisory.value;
+    // Field: p6_cfg_regs.aer_ctl.first_error_ptr
+    always_comb begin
+        automatic logic [4:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_ctl.first_error_ptr.value;
+        load_next_c = '0;
+        if(hwif_in.aer_ctl.first_error_ptr.we) begin // HW Write - we
+            next_c = hwif_in.aer_ctl.first_error_ptr.next;
+            load_next_c = '1;
+        end
+        field_combo.aer_ctl.first_error_ptr.next = next_c;
+        field_combo.aer_ctl.first_error_ptr.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_ctl.first_error_ptr.value <= 5'h1;
+        end else begin
+            if(field_combo.aer_ctl.first_error_ptr.load_next) begin
+                field_storage.aer_ctl.first_error_ptr.value <= field_combo.aer_ctl.first_error_ptr.next;
+            end
+        end
+    end
+    assign hwif_out.aer_ctl.first_error_ptr.value = field_storage.aer_ctl.first_error_ptr.value;
+    // Field: p6_cfg_regs.aer_ctl.logged_flit_mode
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_ctl.logged_flit_mode.value;
+        load_next_c = '0;
+        if(hwif_in.aer_ctl.logged_flit_mode.we) begin // HW Write - we
+            next_c = hwif_in.aer_ctl.logged_flit_mode.next;
+            load_next_c = '1;
+        end
+        field_combo.aer_ctl.logged_flit_mode.next = next_c;
+        field_combo.aer_ctl.logged_flit_mode.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_ctl.logged_flit_mode.value <= 1'h0;
+        end else begin
+            if(field_combo.aer_ctl.logged_flit_mode.load_next) begin
+                field_storage.aer_ctl.logged_flit_mode.value <= field_combo.aer_ctl.logged_flit_mode.next;
+            end
+        end
+    end
+    assign hwif_out.aer_ctl.logged_flit_mode.value = field_storage.aer_ctl.logged_flit_mode.value;
+    // Field: p6_cfg_regs.aer_ctl.logged_tlp_size
+    always_comb begin
+        automatic logic [4:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.aer_ctl.logged_tlp_size.value;
+        load_next_c = '0;
+        if(hwif_in.aer_ctl.logged_tlp_size.we) begin // HW Write - we
+            next_c = hwif_in.aer_ctl.logged_tlp_size.next;
+            load_next_c = '1;
+        end
+        field_combo.aer_ctl.logged_tlp_size.next = next_c;
+        field_combo.aer_ctl.logged_tlp_size.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.aer_ctl.logged_tlp_size.value <= 5'h0;
+        end else begin
+            if(field_combo.aer_ctl.logged_tlp_size.load_next) begin
+                field_storage.aer_ctl.logged_tlp_size.value <= field_combo.aer_ctl.logged_tlp_size.next;
+            end
+        end
+    end
+    assign hwif_out.aer_ctl.logged_tlp_size.value = field_storage.aer_ctl.logged_tlp_size.value;
+    for(genvar i0=0; i0<4; i0++) begin
+        // Field: p6_cfg_regs.aer_log_lo[].dw
+        always_comb begin
+            automatic logic [31:0] next_c;
+            automatic logic load_next_c;
+            next_c = field_storage.aer_log_lo[i0].dw.value;
+            load_next_c = '0;
+            if(hwif_in.aer_log_lo[i0].dw.we) begin // HW Write - we
+                next_c = hwif_in.aer_log_lo[i0].dw.next;
+                load_next_c = '1;
+            end
+            field_combo.aer_log_lo[i0].dw.next = next_c;
+            field_combo.aer_log_lo[i0].dw.load_next = load_next_c;
+        end
+        always_ff @(posedge clk or negedge hwif_in.por_n) begin
+            if(~hwif_in.por_n) begin
+                field_storage.aer_log_lo[i0].dw.value <= 32'h0;
+            end else begin
+                if(field_combo.aer_log_lo[i0].dw.load_next) begin
+                    field_storage.aer_log_lo[i0].dw.value <= field_combo.aer_log_lo[i0].dw.next;
+                end
+            end
+        end
+        assign hwif_out.aer_log_lo[i0].dw.value = field_storage.aer_log_lo[i0].dw.value;
+    end
+    for(genvar i0=0; i0<10; i0++) begin
+        // Field: p6_cfg_regs.aer_log_hi[].dw
+        always_comb begin
+            automatic logic [31:0] next_c;
+            automatic logic load_next_c;
+            next_c = field_storage.aer_log_hi[i0].dw.value;
+            load_next_c = '0;
+            if(hwif_in.aer_log_hi[i0].dw.we) begin // HW Write - we
+                next_c = hwif_in.aer_log_hi[i0].dw.next;
+                load_next_c = '1;
+            end
+            field_combo.aer_log_hi[i0].dw.next = next_c;
+            field_combo.aer_log_hi[i0].dw.load_next = load_next_c;
+        end
+        always_ff @(posedge clk or negedge hwif_in.por_n) begin
+            if(~hwif_in.por_n) begin
+                field_storage.aer_log_hi[i0].dw.value <= 32'h0;
+            end else begin
+                if(field_combo.aer_log_hi[i0].dw.load_next) begin
+                    field_storage.aer_log_hi[i0].dw.value <= field_combo.aer_log_hi[i0].dw.next;
+                end
+            end
+        end
+        assign hwif_out.aer_log_hi[i0].dw.value = field_storage.aer_log_hi[i0].dw.value;
+    end
+    // Field: p6_cfg_regs.pl32_ctl.bypass_disable
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.pl32_ctl.bypass_disable.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.pl32_ctl && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.pl32_ctl.bypass_disable.value & ~decoded_wr_biten[0:0]) | (decoded_wr_data[0:0] & decoded_wr_biten[0:0]);
+            load_next_c = '1;
+        end
+        field_combo.pl32_ctl.bypass_disable.next = next_c;
+        field_combo.pl32_ctl.bypass_disable.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.pl32_ctl.bypass_disable.value <= 1'h0;
+        end else begin
+            if(field_combo.pl32_ctl.bypass_disable.load_next) begin
+                field_storage.pl32_ctl.bypass_disable.value <= field_combo.pl32_ctl.bypass_disable.next;
+            end
+        end
+    end
+    assign hwif_out.pl32_ctl.bypass_disable.value = field_storage.pl32_ctl.bypass_disable.value;
+    // Field: p6_cfg_regs.pl32_ctl.noeq_disable
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.pl32_ctl.noeq_disable.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.pl32_ctl && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.pl32_ctl.noeq_disable.value & ~decoded_wr_biten[1:1]) | (decoded_wr_data[1:1] & decoded_wr_biten[1:1]);
+            load_next_c = '1;
+        end
+        field_combo.pl32_ctl.noeq_disable.next = next_c;
+        field_combo.pl32_ctl.noeq_disable.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.pl32_ctl.noeq_disable.value <= 1'h0;
+        end else begin
+            if(field_combo.pl32_ctl.noeq_disable.load_next) begin
+                field_storage.pl32_ctl.noeq_disable.value <= field_combo.pl32_ctl.noeq_disable.next;
+            end
+        end
+    end
+    assign hwif_out.pl32_ctl.noeq_disable.value = field_storage.pl32_ctl.noeq_disable.value;
+    // Field: p6_cfg_regs.pl32_sts.eq_request
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.pl32_sts.eq_request.value;
+        load_next_c = '0;
+        if(hwif_in.pl32_sts.eq_request.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.pl32_sts && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.pl32_sts.eq_request.value & ~(decoded_wr_data[4:4] & decoded_wr_biten[4:4]);
+            load_next_c = '1;
+        end
+        field_combo.pl32_sts.eq_request.next = next_c;
+        field_combo.pl32_sts.eq_request.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.pl32_sts.eq_request.value <= 1'h0;
+        end else begin
+            if(field_combo.pl32_sts.eq_request.load_next) begin
+                field_storage.pl32_sts.eq_request.value <= field_combo.pl32_sts.eq_request.next;
+            end
+        end
+    end
+    assign hwif_out.pl32_sts.eq_request.value = field_storage.pl32_sts.eq_request.value;
+    // Field: p6_cfg_regs.pl64_sts.eq_request
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.pl64_sts.eq_request.value;
+        load_next_c = '0;
+        if(hwif_in.pl64_sts.eq_request.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.pl64_sts && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.pl64_sts.eq_request.value & ~(decoded_wr_data[4:4] & decoded_wr_biten[4:4]);
+            load_next_c = '1;
+        end
+        field_combo.pl64_sts.eq_request.next = next_c;
+        field_combo.pl64_sts.eq_request.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge hwif_in.por_n) begin
+        if(~hwif_in.por_n) begin
+            field_storage.pl64_sts.eq_request.value <= 1'h0;
+        end else begin
+            if(field_combo.pl64_sts.eq_request.load_next) begin
+                field_storage.pl64_sts.eq_request.value <= field_combo.pl64_sts.eq_request.next;
+            end
+        end
+    end
+    assign hwif_out.pl64_sts.eq_request.value = field_storage.pl64_sts.eq_request.value;
+    // Field: p6_cfg_regs.fl_cnt.cnt_en
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.fl_cnt.cnt_en.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.fl_cnt && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.fl_cnt.cnt_en.value & ~decoded_wr_biten[0:0]) | (decoded_wr_data[0:0] & decoded_wr_biten[0:0]);
+            load_next_c = '1;
+        end
+        field_combo.fl_cnt.cnt_en.next = next_c;
+        field_combo.fl_cnt.cnt_en.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.fl_cnt.cnt_en.value <= 1'h0;
+        end else begin
+            if(field_combo.fl_cnt.cnt_en.load_next) begin
+                field_storage.fl_cnt.cnt_en.value <= field_combo.fl_cnt.cnt_en.next;
+            end
+        end
+    end
+    assign hwif_out.fl_cnt.cnt_en.value = field_storage.fl_cnt.cnt_en.value;
+    // Field: p6_cfg_regs.fl_cnt.events
+    always_comb begin
+        automatic logic [1:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.fl_cnt.events.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.fl_cnt && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.fl_cnt.events.value & ~decoded_wr_biten[3:2]) | (decoded_wr_data[3:2] & decoded_wr_biten[3:2]);
+            load_next_c = '1;
+        end
+        field_combo.fl_cnt.events.next = next_c;
+        field_combo.fl_cnt.events.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.fl_cnt.events.value <= 2'h0;
+        end else begin
+            if(field_combo.fl_cnt.events.load_next) begin
+                field_storage.fl_cnt.events.value <= field_combo.fl_cnt.events.next;
+            end
+        end
+    end
+    assign hwif_out.fl_cnt.events.value = field_storage.fl_cnt.events.value;
+    // Field: p6_cfg_regs.fl_cnt.trigger
+    always_comb begin
+        automatic logic [7:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.fl_cnt.trigger.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.fl_cnt && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.fl_cnt.trigger.value & ~decoded_wr_biten[11:4]) | (decoded_wr_data[11:4] & decoded_wr_biten[11:4]);
+            load_next_c = '1;
+        end
+        field_combo.fl_cnt.trigger.next = next_c;
+        field_combo.fl_cnt.trigger.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.fl_cnt.trigger.value <= 8'h0;
+        end else begin
+            if(field_combo.fl_cnt.trigger.load_next) begin
+                field_storage.fl_cnt.trigger.value <= field_combo.fl_cnt.trigger.next;
+            end
+        end
+    end
+    assign hwif_out.fl_cnt.trigger.value = field_storage.fl_cnt.trigger.value;
+    // Field: p6_cfg_regs.fl_fber.fber_en
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.fl_fber.fber_en.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.fl_fber && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.fl_fber.fber_en.value & ~decoded_wr_biten[0:0]) | (decoded_wr_data[0:0] & decoded_wr_biten[0:0]);
+            load_next_c = '1;
+        end
+        field_combo.fl_fber.fber_en.next = next_c;
+        field_combo.fl_fber.fber_en.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.fl_fber.fber_en.value <= 1'h0;
+        end else begin
+            if(field_combo.fl_fber.fber_en.load_next) begin
+                field_storage.fl_fber.fber_en.value <= field_combo.fl_fber.fber_en.next;
+            end
+        end
+    end
+    assign hwif_out.fl_fber.fber_en.value = field_storage.fl_fber.fber_en.value;
+    // Field: p6_cfg_regs.fl_fber.granularity
+    always_comb begin
+        automatic logic [1:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.fl_fber.granularity.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.fl_fber && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.fl_fber.granularity.value & ~decoded_wr_biten[3:2]) | (decoded_wr_data[3:2] & decoded_wr_biten[3:2]);
+            load_next_c = '1;
+        end
+        field_combo.fl_fber.granularity.next = next_c;
+        field_combo.fl_fber.granularity.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.fl_fber.granularity.value <= 2'h0;
+        end else begin
+            if(field_combo.fl_fber.granularity.load_next) begin
+                field_storage.fl_fber.granularity.value <= field_combo.fl_fber.granularity.next;
+            end
+        end
+    end
+    assign hwif_out.fl_fber.granularity.value = field_storage.fl_fber.granularity.value;
+    // Field: p6_cfg_regs.fl_fber.longest
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.fl_fber.longest.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.fl_fber && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.fl_fber.longest.value & ~decoded_wr_biten[4:4]) | (decoded_wr_data[4:4] & decoded_wr_biten[4:4]);
+            load_next_c = '1;
+        end
+        field_combo.fl_fber.longest.next = next_c;
+        field_combo.fl_fber.longest.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.fl_fber.longest.value <= 1'h0;
+        end else begin
+            if(field_combo.fl_fber.longest.load_next) begin
+                field_storage.fl_fber.longest.value <= field_combo.fl_fber.longest.next;
+            end
+        end
+    end
+    assign hwif_out.fl_fber.longest.value = field_storage.fl_fber.longest.value;
+    // Field: p6_cfg_regs.dev3_ctl.tag14_requester_en
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.dev3_ctl.tag14_requester_en.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.dev3_ctl && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.dev3_ctl.tag14_requester_en.value & ~decoded_wr_biten[2:2]) | (decoded_wr_data[2:2] & decoded_wr_biten[2:2]);
+            load_next_c = '1;
+        end
+        field_combo.dev3_ctl.tag14_requester_en.next = next_c;
+        field_combo.dev3_ctl.tag14_requester_en.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.dev3_ctl.tag14_requester_en.value <= 1'h0;
+        end else begin
+            if(field_combo.dev3_ctl.tag14_requester_en.load_next) begin
+                field_storage.dev3_ctl.tag14_requester_en.value <= field_combo.dev3_ctl.tag14_requester_en.next;
+            end
+        end
+    end
+    assign hwif_out.dev3_ctl.tag14_requester_en.value = field_storage.dev3_ctl.tag14_requester_en.value;
+    // Field: p6_cfg_regs.dev3_ctl.l0p_en
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.dev3_ctl.l0p_en.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.dev3_ctl && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.dev3_ctl.l0p_en.value & ~decoded_wr_biten[3:3]) | (decoded_wr_data[3:3] & decoded_wr_biten[3:3]);
+            load_next_c = '1;
+        end
+        field_combo.dev3_ctl.l0p_en.next = next_c;
+        field_combo.dev3_ctl.l0p_en.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.dev3_ctl.l0p_en.value <= 1'h1;
+        end else begin
+            if(field_combo.dev3_ctl.l0p_en.load_next) begin
+                field_storage.dev3_ctl.l0p_en.value <= field_combo.dev3_ctl.l0p_en.next;
+            end
+        end
+    end
+    assign hwif_out.dev3_ctl.l0p_en.value = field_storage.dev3_ctl.l0p_en.value;
+    // Field: p6_cfg_regs.dev3_ctl.target_width
+    always_comb begin
+        automatic logic [2:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.dev3_ctl.target_width.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.dev3_ctl && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.dev3_ctl.target_width.value & ~decoded_wr_biten[6:4]) | (decoded_wr_data[6:4] & decoded_wr_biten[6:4]);
+            load_next_c = '1;
+        end
+        field_combo.dev3_ctl.target_width.next = next_c;
+        field_combo.dev3_ctl.target_width.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.dev3_ctl.target_width.value <= 3'h7;
+        end else begin
+            if(field_combo.dev3_ctl.target_width.load_next) begin
+                field_storage.dev3_ctl.target_width.value <= field_combo.dev3_ctl.target_width.next;
+            end
+        end
+    end
+    assign hwif_out.dev3_ctl.target_width.value = field_storage.dev3_ctl.target_width.value;
+    for(genvar i0=0; i0<16; i0++) begin
+        // Field: p6_cfg_regs.mrg_lane[].rcv_num
+        always_comb begin
+            automatic logic [2:0] next_c;
+            automatic logic load_next_c;
+            next_c = field_storage.mrg_lane[i0].rcv_num.value;
+            load_next_c = '0;
+            if(decoded_reg_strb.mrg_lane[i0] && decoded_req_is_wr) begin // SW write
+                next_c = (field_storage.mrg_lane[i0].rcv_num.value & ~decoded_wr_biten[2:0]) | (decoded_wr_data[2:0] & decoded_wr_biten[2:0]);
+                load_next_c = '1;
+            end
+            field_combo.mrg_lane[i0].rcv_num.next = next_c;
+            field_combo.mrg_lane[i0].rcv_num.load_next = load_next_c;
+        end
+        always_ff @(posedge clk or negedge arst_n) begin
+            if(~arst_n) begin
+                field_storage.mrg_lane[i0].rcv_num.value <= 3'h0;
+            end else begin
+                if(field_combo.mrg_lane[i0].rcv_num.load_next) begin
+                    field_storage.mrg_lane[i0].rcv_num.value <= field_combo.mrg_lane[i0].rcv_num.next;
+                end
+            end
+        end
+        assign hwif_out.mrg_lane[i0].rcv_num.value = field_storage.mrg_lane[i0].rcv_num.value;
+        // Field: p6_cfg_regs.mrg_lane[].margin_type
+        always_comb begin
+            automatic logic [2:0] next_c;
+            automatic logic load_next_c;
+            next_c = field_storage.mrg_lane[i0].margin_type.value;
+            load_next_c = '0;
+            if(decoded_reg_strb.mrg_lane[i0] && decoded_req_is_wr) begin // SW write
+                next_c = (field_storage.mrg_lane[i0].margin_type.value & ~decoded_wr_biten[5:3]) | (decoded_wr_data[5:3] & decoded_wr_biten[5:3]);
+                load_next_c = '1;
+            end
+            field_combo.mrg_lane[i0].margin_type.next = next_c;
+            field_combo.mrg_lane[i0].margin_type.load_next = load_next_c;
+        end
+        always_ff @(posedge clk or negedge arst_n) begin
+            if(~arst_n) begin
+                field_storage.mrg_lane[i0].margin_type.value <= 3'h7;
+            end else begin
+                if(field_combo.mrg_lane[i0].margin_type.load_next) begin
+                    field_storage.mrg_lane[i0].margin_type.value <= field_combo.mrg_lane[i0].margin_type.next;
+                end
+            end
+        end
+        assign hwif_out.mrg_lane[i0].margin_type.value = field_storage.mrg_lane[i0].margin_type.value;
+        // Field: p6_cfg_regs.mrg_lane[].usage
+        always_comb begin
+            automatic logic [0:0] next_c;
+            automatic logic load_next_c;
+            next_c = field_storage.mrg_lane[i0].usage.value;
+            load_next_c = '0;
+            if(decoded_reg_strb.mrg_lane[i0] && decoded_req_is_wr) begin // SW write
+                next_c = (field_storage.mrg_lane[i0].usage.value & ~decoded_wr_biten[6:6]) | (decoded_wr_data[6:6] & decoded_wr_biten[6:6]);
+                load_next_c = '1;
+            end
+            field_combo.mrg_lane[i0].usage.next = next_c;
+            field_combo.mrg_lane[i0].usage.load_next = load_next_c;
+        end
+        always_ff @(posedge clk or negedge arst_n) begin
+            if(~arst_n) begin
+                field_storage.mrg_lane[i0].usage.value <= 1'h0;
+            end else begin
+                if(field_combo.mrg_lane[i0].usage.load_next) begin
+                    field_storage.mrg_lane[i0].usage.value <= field_combo.mrg_lane[i0].usage.next;
+                end
+            end
+        end
+        assign hwif_out.mrg_lane[i0].usage.value = field_storage.mrg_lane[i0].usage.value;
+        // Field: p6_cfg_regs.mrg_lane[].payload
+        always_comb begin
+            automatic logic [7:0] next_c;
+            automatic logic load_next_c;
+            next_c = field_storage.mrg_lane[i0].payload.value;
+            load_next_c = '0;
+            if(decoded_reg_strb.mrg_lane[i0] && decoded_req_is_wr) begin // SW write
+                next_c = (field_storage.mrg_lane[i0].payload.value & ~decoded_wr_biten[15:8]) | (decoded_wr_data[15:8] & decoded_wr_biten[15:8]);
+                load_next_c = '1;
+            end
+            field_combo.mrg_lane[i0].payload.next = next_c;
+            field_combo.mrg_lane[i0].payload.load_next = load_next_c;
+        end
+        always_ff @(posedge clk or negedge arst_n) begin
+            if(~arst_n) begin
+                field_storage.mrg_lane[i0].payload.value <= 8'h9c;
+            end else begin
+                if(field_combo.mrg_lane[i0].payload.load_next) begin
+                    field_storage.mrg_lane[i0].payload.value <= field_combo.mrg_lane[i0].payload.next;
+                end
+            end
+        end
+        assign hwif_out.mrg_lane[i0].payload.value = field_storage.mrg_lane[i0].payload.value;
+    end
 
     //--------------------------------------------------------------------------
     // Write response
@@ -1540,6 +3818,12 @@ module p6_cfg_regs (
             readback_data_var[3] = 1'h0;
             readback_data_var[31:4] = field_storage.bar2.base.value;
         end
+        if(rd_mux_addr == 12'h20) begin
+            readback_data_var[0] = 1'h0;
+            readback_data_var[2:1] = 2'h0;
+            readback_data_var[3] = 1'h0;
+            readback_data_var[31:12] = field_storage.bar4.base.value;
+        end
         if(rd_mux_addr == 12'h2c) begin
             readback_data_var[15:0] = hwif_in.subsys.subsys_vendor_id.next;
             readback_data_var[31:16] = hwif_in.subsys.subsys_id.next;
@@ -1549,7 +3833,7 @@ module p6_cfg_regs (
         end
         if(rd_mux_addr == 12'h3c) begin
             readback_data_var[7:0] = field_storage.intr.int_line.value;
-            readback_data_var[15:8] = 8'h0;
+            readback_data_var[15:8] = 8'h1;
             readback_data_var[23:16] = 8'h0;
             readback_data_var[31:24] = 8'h0;
         end
@@ -1575,7 +3859,7 @@ module p6_cfg_regs (
         end
         if(rd_mux_addr == 12'h50) begin
             readback_data_var[7:0] = 8'h10;
-            readback_data_var[15:8] = 8'h0;
+            readback_data_var[15:8] = 8'h90;
             readback_data_var[19:16] = 4'h2;
             readback_data_var[23:20] = 4'h0;
             readback_data_var[24] = 1'h0;
@@ -1589,8 +3873,8 @@ module p6_cfg_regs (
             readback_data_var[8:6] = 3'h0;
             readback_data_var[11:9] = 3'h0;
             readback_data_var[15] = 1'h1;
-            readback_data_var[25:18] = 8'h0;
-            readback_data_var[27:26] = 2'h0;
+            readback_data_var[25:18] = field_storage.devcap.slot_power_value.value;
+            readback_data_var[27:26] = field_storage.devcap.slot_power_scale.value;
             readback_data_var[28] = 1'h0;
         end
         if(rd_mux_addr == 12'h58) begin
@@ -1642,18 +3926,19 @@ module p6_cfg_regs (
         end
         if(rd_mux_addr == 12'h74) begin
             readback_data_var[3:0] = 4'h0;
-            readback_data_var[4] = 1'h0;
+            readback_data_var[4] = 1'h1;
             readback_data_var[16] = 1'h1;
             readback_data_var[17] = 1'h1;
             readback_data_var[20] = 1'h1;
         end
         if(rd_mux_addr == 12'h78) begin
+            readback_data_var[4] = field_storage.devctl2.cpl_timeout_dis.value;
             readback_data_var[12] = field_storage.devctl2.tag10_requester_en.value;
         end
         if(rd_mux_addr == 12'h7c) begin
             readback_data_var[7:1] = hwif_in.linkcap2.supported_speeds.next;
             readback_data_var[8] = 1'h0;
-            readback_data_var[31] = 1'h0;
+            readback_data_var[31] = 1'h1;
         end
         if(rd_mux_addr == 12'h80) begin
             readback_data_var[3:0] = field_storage.linkctl2.target_link_speed.value;
@@ -1664,6 +3949,248 @@ module p6_cfg_regs (
             readback_data_var[11] = field_storage.linkctl2.compliance_sos.value;
             readback_data_var[15:12] = field_storage.linkctl2.compliance_preset.value;
             readback_data_var[26] = hwif_in.linkctl2.flit_mode_status.next;
+        end
+        if(rd_mux_addr == 12'h90) begin
+            readback_data_var[7:0] = 8'h5;
+            readback_data_var[15:8] = 8'hb0;
+            readback_data_var[16] = field_storage.msi_cap.msi_en.value;
+            readback_data_var[19:17] = hwif_in.msi_cap.mm_capable.next;
+            readback_data_var[22:20] = field_storage.msi_cap.mm_enable.value;
+            readback_data_var[23] = 1'h1;
+            readback_data_var[24] = 1'h1;
+            readback_data_var[26:25] = 2'h0;
+        end
+        if(rd_mux_addr == 12'h94) begin
+            readback_data_var[31:2] = field_storage.msi_addr.addr.value;
+        end
+        if(rd_mux_addr == 12'h98) begin
+            readback_data_var[31:0] = field_storage.msi_addr_hi.addr.value;
+        end
+        if(rd_mux_addr == 12'h9c) begin
+            readback_data_var[15:0] = field_storage.msi_data.data.value;
+        end
+        if(rd_mux_addr == 12'ha0) begin
+            readback_data_var[31:0] = field_storage.msi_mask.mask.value;
+        end
+        if(rd_mux_addr == 12'ha4) begin
+            readback_data_var[31:0] = hwif_in.msi_pend.pend.next;
+        end
+        if(rd_mux_addr == 12'hb0) begin
+            readback_data_var[7:0] = 8'h11;
+            readback_data_var[15:8] = 8'h0;
+            readback_data_var[26:16] = hwif_in.msix_cap.table_size.next;
+            readback_data_var[30] = field_storage.msix_cap.func_mask.value;
+            readback_data_var[31] = field_storage.msix_cap.msix_en.value;
+        end
+        if(rd_mux_addr == 12'hb4) begin
+            readback_data_var[2:0] = 3'h4;
+            readback_data_var[31:3] = 29'h0;
+        end
+        if(rd_mux_addr == 12'hb8) begin
+            readback_data_var[2:0] = 3'h4;
+            readback_data_var[31:3] = 29'h100;
+        end
+        if(rd_mux_addr == 12'h100) begin
+            readback_data_var[15:0] = 16'h1;
+            readback_data_var[19:16] = 4'h3;
+            readback_data_var[31:20] = 12'h160;
+        end
+        if(rd_mux_addr == 12'h104) begin
+            readback_data_var[4] = field_storage.aer_unc_status.dl_protocol.value;
+            readback_data_var[12] = field_storage.aer_unc_status.poisoned.value;
+            readback_data_var[13] = field_storage.aer_unc_status.fc_protocol.value;
+            readback_data_var[14] = field_storage.aer_unc_status.cpl_timeout.value;
+            readback_data_var[16] = field_storage.aer_unc_status.unexpected_cpl.value;
+            readback_data_var[17] = field_storage.aer_unc_status.rx_overflow.value;
+            readback_data_var[18] = field_storage.aer_unc_status.malformed.value;
+            readback_data_var[20] = field_storage.aer_unc_status.unsupported_req.value;
+        end
+        if(rd_mux_addr == 12'h108) begin
+            readback_data_var[4] = field_storage.aer_unc_mask.dl_protocol.value;
+            readback_data_var[12] = field_storage.aer_unc_mask.poisoned.value;
+            readback_data_var[13] = field_storage.aer_unc_mask.fc_protocol.value;
+            readback_data_var[14] = field_storage.aer_unc_mask.cpl_timeout.value;
+            readback_data_var[16] = field_storage.aer_unc_mask.unexpected_cpl.value;
+            readback_data_var[17] = field_storage.aer_unc_mask.rx_overflow.value;
+            readback_data_var[18] = field_storage.aer_unc_mask.malformed.value;
+            readback_data_var[20] = field_storage.aer_unc_mask.unsupported_req.value;
+        end
+        if(rd_mux_addr == 12'h10c) begin
+            readback_data_var[4] = field_storage.aer_unc_sever.dl_protocol.value;
+            readback_data_var[12] = field_storage.aer_unc_sever.poisoned.value;
+            readback_data_var[13] = field_storage.aer_unc_sever.fc_protocol.value;
+            readback_data_var[14] = field_storage.aer_unc_sever.cpl_timeout.value;
+            readback_data_var[16] = field_storage.aer_unc_sever.unexpected_cpl.value;
+            readback_data_var[17] = field_storage.aer_unc_sever.rx_overflow.value;
+            readback_data_var[18] = field_storage.aer_unc_sever.malformed.value;
+            readback_data_var[20] = field_storage.aer_unc_sever.unsupported_req.value;
+        end
+        if(rd_mux_addr == 12'h110) begin
+            readback_data_var[0] = field_storage.aer_cor_status.receiver_err.value;
+            readback_data_var[6] = 1'h0;
+            readback_data_var[7] = 1'h0;
+            readback_data_var[8] = field_storage.aer_cor_status.rollover.value;
+            readback_data_var[12] = field_storage.aer_cor_status.replay_timeout.value;
+            readback_data_var[13] = field_storage.aer_cor_status.advisory.value;
+        end
+        if(rd_mux_addr == 12'h114) begin
+            readback_data_var[0] = field_storage.aer_cor_mask.receiver_err.value;
+            readback_data_var[6] = field_storage.aer_cor_mask.bad_tlp.value;
+            readback_data_var[7] = field_storage.aer_cor_mask.bad_dllp.value;
+            readback_data_var[8] = field_storage.aer_cor_mask.rollover.value;
+            readback_data_var[12] = field_storage.aer_cor_mask.replay_timeout.value;
+            readback_data_var[13] = field_storage.aer_cor_mask.advisory.value;
+        end
+        if(rd_mux_addr == 12'h118) begin
+            readback_data_var[4:0] = field_storage.aer_ctl.first_error_ptr.value;
+            readback_data_var[8:5] = 4'h0;
+            readback_data_var[10:9] = 2'h0;
+            readback_data_var[11] = 1'h0;
+            readback_data_var[12] = 1'h0;
+            readback_data_var[17:13] = 5'he;
+            readback_data_var[18] = field_storage.aer_ctl.logged_flit_mode.value;
+            readback_data_var[23:19] = field_storage.aer_ctl.logged_tlp_size.value;
+        end
+        for(int i0=0; i0<4; i0++) begin
+            if(rd_mux_addr == 12'h11c + (12)'(i0) * 12'h4) begin
+                readback_data_var[31:0] = field_storage.aer_log_lo[i0].dw.value;
+            end
+        end
+        for(int i0=0; i0<10; i0++) begin
+            if(rd_mux_addr == 12'h138 + (12)'(i0) * 12'h4) begin
+                readback_data_var[31:0] = field_storage.aer_log_hi[i0].dw.value;
+            end
+        end
+        if(rd_mux_addr == 12'h160) begin
+            readback_data_var[15:0] = 16'h19;
+            readback_data_var[19:16] = 4'h1;
+            readback_data_var[31:20] = 12'h190;
+        end
+        if(rd_mux_addr == 12'h168) begin
+            readback_data_var[31:0] = 32'h0;
+        end
+        if(rd_mux_addr == 12'h190) begin
+            readback_data_var[15:0] = 16'h2a;
+            readback_data_var[19:16] = 4'h1;
+            readback_data_var[31:20] = 12'h1c0;
+        end
+        if(rd_mux_addr == 12'h194) begin
+            readback_data_var[0] = 1'h1;
+            readback_data_var[1] = hwif_in.pl32_cap.noeq_supported.next;
+            readback_data_var[8] = 1'h1;
+        end
+        if(rd_mux_addr == 12'h198) begin
+            readback_data_var[0] = field_storage.pl32_ctl.bypass_disable.value;
+            readback_data_var[1] = field_storage.pl32_ctl.noeq_disable.value;
+        end
+        if(rd_mux_addr == 12'h19c) begin
+            readback_data_var[0] = hwif_in.pl32_sts.complete.next;
+            readback_data_var[1] = hwif_in.pl32_sts.ph1.next;
+            readback_data_var[2] = hwif_in.pl32_sts.ph2.next;
+            readback_data_var[3] = hwif_in.pl32_sts.ph3.next;
+            readback_data_var[4] = field_storage.pl32_sts.eq_request.value;
+            readback_data_var[5] = 1'h0;
+            readback_data_var[7:6] = hwif_in.pl32_sts.enh_ctrl.next;
+            readback_data_var[8] = hwif_in.pl32_sts.precode_on.next;
+            readback_data_var[9] = hwif_in.pl32_sts.precode_req.next;
+            readback_data_var[10] = hwif_in.pl32_sts.noeq_received.next;
+        end
+        for(int i0=0; i0<4; i0++) begin
+            if(rd_mux_addr == 12'h1b0 + (12)'(i0) * 12'h4) begin
+                readback_data_var[31:0] = hwif_in.pl32_eq[i0].lanes.next;
+            end
+        end
+        if(rd_mux_addr == 12'h1c0) begin
+            readback_data_var[15:0] = 16'h31;
+            readback_data_var[19:16] = 4'h1;
+            readback_data_var[31:20] = 12'h1e0;
+        end
+        if(rd_mux_addr == 12'h1cc) begin
+            readback_data_var[0] = hwif_in.pl64_sts.complete.next;
+            readback_data_var[1] = hwif_in.pl64_sts.ph1.next;
+            readback_data_var[2] = hwif_in.pl64_sts.ph2.next;
+            readback_data_var[3] = hwif_in.pl64_sts.ph3.next;
+            readback_data_var[4] = field_storage.pl64_sts.eq_request.value;
+            readback_data_var[5] = hwif_in.pl64_sts.precode_on.next;
+            readback_data_var[6] = hwif_in.pl64_sts.precode_req.next;
+            readback_data_var[7] = hwif_in.pl64_sts.noeq_received.next;
+        end
+        for(int i0=0; i0<4; i0++) begin
+            if(rd_mux_addr == 12'h1d0 + (12)'(i0) * 12'h4) begin
+                readback_data_var[31:0] = hwif_in.pl64_eq[i0].lanes.next;
+            end
+        end
+        if(rd_mux_addr == 12'h1e0) begin
+            readback_data_var[15:0] = 16'h32;
+            readback_data_var[19:16] = 4'h1;
+            readback_data_var[31:20] = 12'h220;
+        end
+        if(rd_mux_addr == 12'h1e4) begin
+            readback_data_var[31:0] = hwif_in.fl_log1.log.next;
+        end
+        if(rd_mux_addr == 12'h1e8) begin
+            readback_data_var[31:0] = hwif_in.fl_log2.log.next;
+        end
+        if(rd_mux_addr == 12'h1ec) begin
+            readback_data_var[0] = field_storage.fl_cnt.cnt_en.value;
+            readback_data_var[3:2] = field_storage.fl_cnt.events.value;
+            readback_data_var[11:4] = field_storage.fl_cnt.trigger.value;
+            readback_data_var[18:16] = hwif_in.fl_cnt.width.next;
+            readback_data_var[19] = hwif_in.fl_cnt.int_gen.next;
+            readback_data_var[31:24] = hwif_in.fl_cnt.count.next;
+        end
+        if(rd_mux_addr == 12'h1f0) begin
+            readback_data_var[0] = field_storage.fl_fber.fber_en.value;
+            readback_data_var[1] = 1'h0;
+            readback_data_var[3:2] = field_storage.fl_fber.granularity.value;
+            readback_data_var[4] = field_storage.fl_fber.longest.value;
+        end
+        if(rd_mux_addr == 12'h1f4) begin
+            readback_data_var[31:0] = hwif_in.fl_flits.flits.next;
+        end
+        if(rd_mux_addr == 12'h1f8) begin
+            readback_data_var[15:0] = hwif_in.fl_invalid.invalid.next;
+        end
+        for(int i0=0; i0<8; i0++) begin
+            if(rd_mux_addr == 12'h1fc + (12)'(i0) * 12'h4) begin
+                readback_data_var[31:0] = hwif_in.fl_lane[i0].lanes.next;
+            end
+        end
+        if(rd_mux_addr == 12'h220) begin
+            readback_data_var[15:0] = 16'h2f;
+            readback_data_var[19:16] = 4'h1;
+            readback_data_var[31:20] = 12'h230;
+        end
+        if(rd_mux_addr == 12'h224) begin
+            readback_data_var[1] = 1'h1;
+            readback_data_var[2] = 1'h1;
+            readback_data_var[9:3] = 7'h0;
+        end
+        if(rd_mux_addr == 12'h228) begin
+            readback_data_var[2] = field_storage.dev3_ctl.tag14_requester_en.value;
+            readback_data_var[3] = field_storage.dev3_ctl.l0p_en.value;
+            readback_data_var[6:4] = field_storage.dev3_ctl.target_width.value;
+        end
+        if(rd_mux_addr == 12'h22c) begin
+            readback_data_var[2:0] = hwif_in.dev3_sts.initial_width.next;
+            readback_data_var[3] = hwif_in.dev3_sts.segment_captured.next;
+            readback_data_var[4] = 1'h0;
+        end
+        if(rd_mux_addr == 12'h230) begin
+            readback_data_var[15:0] = 16'h27;
+            readback_data_var[19:16] = 4'h1;
+            readback_data_var[31:20] = 12'h0;
+        end
+        if(rd_mux_addr == 12'h234) begin
+            readback_data_var[31:0] = 32'h0;
+        end
+        for(int i0=0; i0<16; i0++) begin
+            if(rd_mux_addr == 12'h238 + (12)'(i0) * 12'h4) begin
+                readback_data_var[2:0] = field_storage.mrg_lane[i0].rcv_num.value;
+                readback_data_var[5:3] = field_storage.mrg_lane[i0].margin_type.value;
+                readback_data_var[6] = field_storage.mrg_lane[i0].usage.value;
+                readback_data_var[15:8] = field_storage.mrg_lane[i0].payload.value;
+            end
         end
         readback_data = readback_data_var;
         readback_done = decoded_req & ~decoded_req_is_wr;

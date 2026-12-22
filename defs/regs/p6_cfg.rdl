@@ -2,6 +2,15 @@
 //   00h-3Fh  Type 0 Configuration Space Header       PCIe 6.0 §7.5.1
 //   40h      Power Management Capability             §7.5.2
 //   50h      PCI Express Capability                  §7.5.3
+//   90h      MSI Capability                          §7.7.1
+//   B0h      MSI-X Capability                        §7.7.2
+//   100h     Advanced Error Reporting                §7.8.4
+//   160h     Secondary PCI Express                   §7.7.3
+//   190h     Physical Layer 32.0 GT/s                §7.7.6
+//   1C0h     Physical Layer 64.0 GT/s                §7.7.7
+//   1E0h     Flit Logging                            §7.7.8
+//   220h     Device 3                                §7.7.9
+//   230h     Lane Margining at the Receiver          §7.7.10
 // Generated into rtl/ctrl/cfg/gen/ with PeakRDL-regblock (make gen). Reads of offsets with no
 // register return 0. Values that depend on IP parameters or on link state are hardware inputs
 // (hw = w); p6_cfg drives them. BAR size masking is done in p6_cfg (§7.5.1.2.1).
@@ -10,12 +19,18 @@
 field ro_hw  { sw = r;  hw = w; };                       // read-only, value from hardware
 field ro_0   { sw = r;  hw = na; reset = 0; };           // read-only zero
 field rw_f   { sw = rw; hw = r; reset = 0; };            // read-write, used by hardware
-field rw1c_f { sw = rw; hw = na; onwrite = woclr; hwset; reset = 0; };  // status, write 1 to clear
+field rw1c_f { sw = rw; hw = na; onwrite = woclr; hwset; precedence = hw; reset = 0; };  // status, write 1 to clear
 
 addrmap p6_cfg_regs {
     name = "p6 Endpoint configuration space";
     default regwidth = 32;
     default accesswidth = 32;
+
+    // "Sticky" fields (§7.4) keep their value through Hot Reset and DL_Down: reset at power-on only
+    signal { name = "power-on reset"; activelow; async; } por_n;
+    field ros_f   { sw = r;  hw = rw; we; resetsignal = por_n; };               // ROS, written by hardware
+    field rws_f   { sw = rw; hw = r; resetsignal = por_n; };                   // RWS
+    field rw1cs_f { sw = rw; hw = r; onwrite = woclr; hwset; precedence = hw; reset = 0; resetsignal = por_n; };
 
     // ------------------------------------------------------------------ Type 0 header
     reg {
@@ -87,6 +102,14 @@ addrmap p6_cfg_regs {
     } bar2 @ 0x18;
 
     reg {
+        name = "BAR4: 32-bit memory, 4 KB: MSI-X Table and PBA";
+        ro_0  mem_io[0:0];
+        ro_0  mem_type[2:1];
+        ro_0  prefetchable[3:3];
+        rw_f  base[31:12];
+    } bar4 @ 0x20;
+
+    reg {
         name = "Subsystem Vendor ID / Subsystem ID";
         ro_hw subsys_vendor_id[15:0];
         ro_hw subsys_id[31:16];
@@ -100,7 +123,7 @@ addrmap p6_cfg_regs {
     reg {
         name = "Interrupt Line / Interrupt Pin / Min_Gnt / Max_Lat";
         field { sw = rw; hw = na; reset = 0; } int_line[7:0];
-        ro_0  int_pin[15:8];                              // INTx not used (M9)
+        field { sw = r; hw = na; reset = 1; } int_pin[15:8];   // INTA
         ro_0  min_gnt[23:16];
         ro_0  max_lat[31:24];
     } intr @ 0x3C;
@@ -134,7 +157,7 @@ addrmap p6_cfg_regs {
     reg {
         name = "PCI Express Capability List / PCI Express Capabilities";
         field { sw = r; hw = na; reset = 0x10; } cap_id[7:0];
-        ro_0  next_ptr[15:8];
+        field { sw = r; hw = na; reset = 0x90; } next_ptr[15:8];
         field { sw = r; hw = na; reset = 2; } version[19:16];
         ro_0  port_type[23:20];                           // 0000b: PCI Express Endpoint
         ro_0  slot_impl[24:24];
@@ -150,8 +173,8 @@ addrmap p6_cfg_regs {
         ro_0  l0s_latency[8:6];
         ro_0  l1_latency[11:9];
         field { sw = r; hw = na; reset = 1; } rber[15:15]; // Role-Based Error Reporting: must be 1
-        ro_0  slot_power_value[25:18];
-        ro_0  slot_power_scale[27:26];
+        field { sw = r; hw = w; we; reset = 0; } slot_power_value[25:18];   // from the Set_Slot_Power_Limit Message
+        field { sw = r; hw = w; we; reset = 0; } slot_power_scale[27:26];
         ro_0  flr[28:28];
     } devcap @ 0x54;
 
@@ -210,8 +233,8 @@ addrmap p6_cfg_regs {
 
     reg {
         name = "Device Capabilities 2";
-        ro_0  cpl_timeout_ranges[3:0];
-        ro_0  cpl_timeout_disable[4:4];
+        ro_0  cpl_timeout_ranges[3:0];                      // fixed 40 to 50 ms (§2.8)
+        field { sw = r; hw = na; reset = 1; } cpl_timeout_disable[4:4];   // required for an Endpoint that sends requests
         field { sw = r; hw = na; reset = 1; } tag10_completer[16:16];
         field { sw = r; hw = na; reset = 1; } tag10_requester[17:17];
         field { sw = r; hw = na; reset = 1; } ext_fmt_field[20:20];
@@ -219,6 +242,7 @@ addrmap p6_cfg_regs {
 
     reg {
         name = "Device Control 2 / Device Status 2";
+        rw_f  cpl_timeout_dis[4:4];
         rw_f  tag10_requester_en[12:12];
     } devctl2 @ 0x78;
 
@@ -226,7 +250,7 @@ addrmap p6_cfg_regs {
         name = "Link Capabilities 2";
         ro_hw supported_speeds[7:1];
         ro_0  crosslink[8:8];
-        ro_0  drs_supported[31:31];                        // DRS comes with messages (M9)
+        field { sw = r; hw = na; reset = 1; } drs_supported[31:31];   // required with Flit Mode (§6.22.1)
     } linkcap2 @ 0x7C;
 
     reg {
@@ -240,4 +264,258 @@ addrmap p6_cfg_regs {
         rw_f  compliance_preset[15:12];
         ro_hw flit_mode_status[26:26];                      // Link Status 2 bit 10
     } linkctl2 @ 0x80;
+
+    // ------------------------------------------------------------------ MSI Capability (90h): 64-bit, per-vector masks
+    reg {
+        name = "MSI Capability Header / Message Control";
+        field { sw = r; hw = na; reset = 0x05; } cap_id[7:0];
+        field { sw = r; hw = na; reset = 0xB0; } next_ptr[15:8];
+        rw_f  msi_en[16:16];
+        ro_hw mm_capable[19:17];                              // vectors asked for: parameter
+        rw_f  mm_enable[22:20];
+        field { sw = r; hw = na; reset = 1; } addr64[23:23];
+        field { sw = r; hw = na; reset = 1; } pvm[24:24];
+        ro_0  ext_data[26:25];
+    } msi_cap @ 0x90;
+    reg { name = "MSI Message Address"; rw_f addr[31:2]; } msi_addr @ 0x94;
+    reg { name = "MSI Message Upper Address"; rw_f addr[31:0]; } msi_addr_hi @ 0x98;
+    reg { name = "MSI Message Data"; rw_f data[15:0]; } msi_data @ 0x9C;
+    reg { name = "MSI Mask Bits"; rw_f mask[31:0]; } msi_mask @ 0xA0;      // bits of missing vectors: see p6_cfg
+    reg { name = "MSI Pending Bits"; ro_hw pend[31:0]; } msi_pend @ 0xA4;
+
+    // ------------------------------------------------------------------ MSI-X Capability (B0h)
+    reg {
+        name = "MSI-X Capability Header / Message Control";
+        field { sw = r; hw = na; reset = 0x11; } cap_id[7:0];
+        ro_0  next_ptr[15:8];
+        ro_hw table_size[26:16];                              // N - 1: parameter
+        rw_f  func_mask[30:30];
+        rw_f  msix_en[31:31];
+    } msix_cap @ 0xB0;
+    reg {
+        name = "MSI-X Table Offset / BIR";
+        field { sw = r; hw = na; reset = 4; } bir[2:0];       // BAR4, offset 0
+        ro_0  offset[31:3];
+    } msix_table @ 0xB4;
+    reg {
+        name = "MSI-X PBA Offset / BIR";
+        field { sw = r; hw = na; reset = 4; } bir[2:0];       // BAR4, offset 800h
+        field { sw = r; hw = na; reset = 0x100; } offset[31:3];
+    } msix_pba @ 0xB8;
+
+    // ------------------------------------------------------------------ Advanced Error Reporting (100h)
+    // Optional errors that are not built read 0 in all three uncorrectable registers (docs/design/err_arch.md §5)
+    reg {
+        name = "AER Extended Capability Header";
+        field { sw = r; hw = na; reset = 0x0001; } cap_id[15:0];
+        field { sw = r; hw = na; reset = 3; } version[19:16];      // 3h: Flit Mode Supported
+        field { sw = r; hw = na; reset = 0x160; } next_ptr[31:20];
+    } aer_hdr @ 0x100;
+
+    reg {
+        name = "Uncorrectable Error Status";
+        rw1cs_f dl_protocol[4:4];
+        rw1cs_f poisoned[12:12];
+        rw1cs_f fc_protocol[13:13];
+        rw1cs_f cpl_timeout[14:14];
+        rw1cs_f unexpected_cpl[16:16];
+        rw1cs_f rx_overflow[17:17];
+        rw1cs_f malformed[18:18];
+        rw1cs_f unsupported_req[20:20];
+    } aer_unc_status @ 0x104;
+
+    reg {
+        name = "Uncorrectable Error Mask";
+        rws_f dl_protocol[4:4] = 0;
+        rws_f poisoned[12:12] = 0;
+        rws_f fc_protocol[13:13] = 0;
+        rws_f cpl_timeout[14:14] = 0;
+        rws_f unexpected_cpl[16:16] = 0;
+        rws_f rx_overflow[17:17] = 0;
+        rws_f malformed[18:18] = 0;
+        rws_f unsupported_req[20:20] = 0;
+    } aer_unc_mask @ 0x108;
+
+    reg {
+        name = "Uncorrectable Error Severity";
+        rws_f dl_protocol[4:4] = 1;
+        rws_f poisoned[12:12] = 0;
+        rws_f fc_protocol[13:13] = 1;
+        rws_f cpl_timeout[14:14] = 0;
+        rws_f unexpected_cpl[16:16] = 0;
+        rws_f rx_overflow[17:17] = 1;
+        rws_f malformed[18:18] = 1;
+        rws_f unsupported_req[20:20] = 0;
+    } aer_unc_sever @ 0x10C;
+
+    reg {
+        name = "Correctable Error Status";
+        rw1cs_f receiver_err[0:0];
+        rw1cs_f rollover[8:8];
+        rw1cs_f replay_timeout[12:12];
+        rw1cs_f advisory[13:13];
+        ro_0  bad_tlp[6:6];                                  // Non-Flit Mode only: never set here
+        ro_0  bad_dllp[7:7];
+    } aer_cor_status @ 0x110;
+
+    reg {
+        name = "Correctable Error Mask";
+        rws_f receiver_err[0:0] = 0;
+        rws_f rollover[8:8] = 0;
+        rws_f replay_timeout[12:12] = 0;
+        rws_f advisory[13:13] = 1;
+        rws_f bad_tlp[6:6] = 0;
+        rws_f bad_dllp[7:7] = 0;
+    } aer_cor_mask @ 0x114;
+
+    reg {
+        name = "Advanced Error Capabilities and Control";
+        ros_f first_error_ptr[4:0] = 1;                       // a reserved bit: nothing recorded (§6.2.4.2)
+        ro_0  ecrc[8:5];
+        ro_0  multi_header[10:9];
+        ro_0  prefix_log_present[11:11];
+        ro_0  cto_header_log[12:12];
+        field { sw = r; hw = na; reset = 14; } header_log_size[17:13];
+        ros_f logged_flit_mode[18:18] = 0;
+        ros_f logged_tlp_size[23:19] = 0;
+    } aer_ctl @ 0x118;
+
+    // Header Log DW 1-4 at 1Ch, DW 5-14 at 38h (Figure 7-153)
+    reg { name = "Header Log DW 1-4"; ros_f dw[31:0] = 0; } aer_log_lo[4] @ 0x11C += 4;
+    reg { name = "Header Log DW 5-14"; ros_f dw[31:0] = 0; } aer_log_hi[10] @ 0x138 += 4;
+
+    // ------------------------------------------------------------------ Secondary PCI Express (160h)
+    // 8 GT/s is not supported: Link Control 3 has no bit for an Upstream Port, and the Lane Equalization Control
+    // Register is hardwired to 0 (§7.7.3.2, §7.7.3.4). It ends at 18Bh (16 Lanes)
+    reg {
+        name = "Secondary PCI Express Extended Capability Header";
+        field { sw = r; hw = na; reset = 0x0019; } cap_id[15:0];
+        field { sw = r; hw = na; reset = 1; } version[19:16];
+        field { sw = r; hw = na; reset = 0x190; } next_ptr[31:20];
+    } sec_hdr @ 0x160;
+    reg { name = "Lane Error Status"; ro_0 lanes[31:0]; } lane_err @ 0x168;      // Lane-based errors: not told apart yet
+
+    // ------------------------------------------------------------------ Physical Layer 32.0 GT/s (190h)
+    reg {
+        name = "Physical Layer 32.0 GT/s Extended Capability Header";
+        field { sw = r; hw = na; reset = 0x002a; } cap_id[15:0];
+        field { sw = r; hw = na; reset = 1; } version[19:16];
+        field { sw = r; hw = na; reset = 0x1c0; } next_ptr[31:20];
+    } pl32_hdr @ 0x190;
+    reg {
+        name = "32.0 GT/s Capabilities";
+        field { sw = r; hw = na; reset = 1; } bypass_supported[0:0];
+        ro_hw noeq_supported[1:1];
+        field { sw = r; hw = na; reset = 1; } usage_mode0[8:8];
+    } pl32_cap @ 0x194;
+    reg {
+        name = "32.0 GT/s Control";
+        rws_f bypass_disable[0:0] = 0;
+        rws_f noeq_disable[1:1] = 0;                          // p6_cfg: reads 0 if not supported
+    } pl32_ctl @ 0x198;
+    reg {
+        name = "32.0 GT/s Status";
+        ro_hw complete[0:0];
+        ro_hw ph1[1:1];
+        ro_hw ph2[2:2];
+        ro_hw ph3[3:3];
+        rw1cs_f eq_request[4:4];
+        ro_0  modified_ts[5:5];
+        ro_hw enh_ctrl[7:6];
+        ro_hw precode_on[8:8];
+        ro_hw precode_req[9:9];
+        ro_hw noeq_received[10:10];
+    } pl32_sts @ 0x19C;
+    reg { name = "32.0 GT/s Lane Equalization Control, 4 Lanes"; ro_hw lanes[31:0]; } pl32_eq[4] @ 0x1B0 += 4;
+
+    // ------------------------------------------------------------------ Physical Layer 64.0 GT/s (1C0h)
+    reg {
+        name = "Physical Layer 64.0 GT/s Extended Capability Header";
+        field { sw = r; hw = na; reset = 0x0031; } cap_id[15:0];
+        field { sw = r; hw = na; reset = 1; } version[19:16];
+        field { sw = r; hw = na; reset = 0x1e0; } next_ptr[31:20];
+    } pl64_hdr @ 0x1C0;
+    reg {
+        name = "64.0 GT/s Status";
+        ro_hw complete[0:0];
+        ro_hw ph1[1:1];
+        ro_hw ph2[2:2];
+        ro_hw ph3[3:3];
+        rw1cs_f eq_request[4:4];
+        ro_hw precode_on[5:5];
+        ro_hw precode_req[6:6];
+        ro_hw noeq_received[7:7];
+    } pl64_sts @ 0x1CC;
+    reg { name = "64.0 GT/s Lane Equalization Control, 4 Lanes"; ro_hw lanes[31:0]; } pl64_eq[4] @ 0x1D0 += 4;
+
+    // ------------------------------------------------------------------ Flit Logging (1E0h); the state is in p6_flit_log
+    reg {
+        name = "Flit Logging Extended Capability Header";
+        field { sw = r; hw = na; reset = 0x0032; } cap_id[15:0];
+        field { sw = r; hw = na; reset = 1; } version[19:16];
+        field { sw = r; hw = na; reset = 0x220; } next_ptr[31:20];
+    } fl_hdr @ 0x1E0;
+    reg { name = "Flit Error Log 1"; ro_hw log[31:0]; } fl_log1 @ 0x1E4;
+    reg { name = "Flit Error Log 2"; ro_hw log[31:0]; } fl_log2 @ 0x1E8;
+    reg {
+        name = "Flit Error Counter Control / Status";
+        rw_f  cnt_en[0:0];
+        rw_f  events[3:2];
+        rw_f  trigger[11:4];
+        ro_hw width[18:16];
+        ro_hw int_gen[19:19];
+        ro_hw count[31:24];
+    } fl_cnt @ 0x1EC;
+    reg {
+        name = "FBER Measurement Control";
+        rw_f  fber_en[0:0];
+        ro_0  clear[1:1];                                     // reads 0; the write is seen by p6_cfg
+        rw_f  granularity[3:2];
+        rw_f  longest[4:4];
+    } fl_fber @ 0x1F0;
+    reg { name = "FBER Measurement Status 1"; ro_hw flits[31:0]; } fl_flits @ 0x1F4;
+    reg { name = "FBER Measurement Status 2"; ro_hw invalid[15:0]; } fl_invalid @ 0x1F8;
+    reg { name = "FBER Measurement Status 3 to 10, 2 Lanes"; ro_hw lanes[31:0]; } fl_lane[8] @ 0x1FC += 4;
+
+    // ------------------------------------------------------------------ Device 3 (220h)
+    reg {
+        name = "Device 3 Extended Capability Header";
+        field { sw = r; hw = na; reset = 0x002f; } cap_id[15:0];
+        field { sw = r; hw = na; reset = 1; } version[19:16];
+        field { sw = r; hw = na; reset = 0x230; } next_ptr[31:20];
+    } dev3_hdr @ 0x220;
+    reg {
+        name = "Device Capabilities 3";
+        field { sw = r; hw = na; reset = 1; } tag14_completer[1:1];
+        field { sw = r; hw = na; reset = 1; } tag14_requester[2:2];
+        ro_0  l0p[9:3];                                       // L0p: M10
+    } dev3_cap @ 0x224;
+    reg {
+        name = "Device Control 3";
+        rw_f  tag14_requester_en[2:2];
+        field { sw = rw; hw = r; reset = 1; } l0p_en[3:3];
+        field { sw = rw; hw = r; reset = 7; } target_width[6:4];
+    } dev3_ctl @ 0x228;
+    reg {
+        name = "Device Status 3";
+        ro_hw initial_width[2:0];
+        ro_hw segment_captured[3:3];
+        ro_0  remote_l0p[4:4];
+    } dev3_sts @ 0x22C;
+
+    // ------------------------------------------------------------------ Lane Margining at the Receiver (230h)
+    reg {
+        name = "Lane Margining at the Receiver Extended Capability Header";
+        field { sw = r; hw = na; reset = 0x0027; } cap_id[15:0];
+        field { sw = r; hw = na; reset = 1; } version[19:16];
+        ro_0  next_ptr[31:20];
+    } mrg_hdr @ 0x230;
+    reg { name = "Margining Port Capabilities / Status"; ro_0 caps[31:0]; } mrg_port @ 0x234;   // Margining Ready = 0
+    reg {
+        name = "Margining Lane Control / Status";             // p6_cfg: only the Lanes that exist
+        field { sw = rw; hw = r; reset = 0; } rcv_num[2:0];
+        field { sw = rw; hw = r; reset = 7; } margin_type[5:3];
+        field { sw = rw; hw = r; reset = 0; } usage[6:6];
+        field { sw = rw; hw = r; reset = 0x9C; } payload[15:8];
+    } mrg_lane[16] @ 0x238 += 4;
 };

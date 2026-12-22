@@ -4,6 +4,7 @@
   * AppMemory: the Endpoint's application, a memory behind each BAR. Memory writes are applied,
     memory reads are answered with completions split at the RCB (dv/vip/tl/completer.py).
   * Random ready / np_ok to exercise the core's back-pressure paths.
+  * dma(): the application as a requester: random writes to and reads from host memory, checked against a copy.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import random
 
 from cocotb.triggers import ReadOnly, RisingEdge
 
-from dv.vip.tl.completer import Memory, read_completions, write_request
+from dv.vip.tl.completer import Memory, read_completions, read_span, write_request
 
 TL_HDR = [  # (name, width), most significant first
     ("kind", 3), ("tlp_type", 8), ("tc", 3), ("attr", 3), ("len", 10), ("addr", 64), ("first_be", 4),
@@ -48,8 +49,10 @@ class AppMemory:
         self.ready_prob = ready_prob
         self.np_ok_prob = np_ok_prob
         self.tx_q: list[tuple[dict, bytes]] = []      # completions to send
+        self.reads: dict[int, dict] = {}               # DMA reads waiting for completions, by Tag
+        self.timeouts: list[int] = []
         self.errors: list[str] = []
-        self.stats = dict(mwr=0, mrd=0, cpl_rx=0, cpl_tx=0, other=0, beats_rx=0)
+        self.stats = dict(poisoned=0, mwr=0, mrd=0, cpl_rx=0, dma_rd=0, dma_wr=0, cpl_tx=0, other=0, beats_rx=0)
         self.received: list[dict] = []                 # every request header, in order
 
     def _err(self, m: str) -> None:
@@ -66,6 +69,11 @@ class AppMemory:
             dut.app_rx_ready.value = int(self.rng.random() < self.ready_prob)
             dut.app_rx_np_ok.value = int(self.rng.random() < self.np_ok_prob)
             await ReadOnly()
+            if int(dut.app_cpl_tmo.value):
+                tag = int(dut.app_cpl_tmo_tag.value)
+                self.timeouts.append(tag)
+                if self.reads.pop(tag, None) is None:
+                    self._err(f"Completion Timeout for Tag {tag:#x}, which has no read")
             if int(dut.app_rx_valid.value) and int(dut.app_rx_ready.value):
                 self.stats["beats_rx"] += 1
                 if int(dut.app_rx_sop.value):
@@ -83,7 +91,9 @@ class AppMemory:
     def _handle(self, h: dict, data: bytes) -> None:
         self.received.append(h)
         n = h["len"] or 1024
-        if h["kind"] == K_MWR:
+        if h["kind"] == K_MWR and h["ep"]:
+            self.stats["poisoned"] += 1            # a poisoned write must not change the memory (§2.7.2.1)
+        elif h["kind"] == K_MWR:
             self.stats["mwr"] += 1
             off = h["addr"] & ((1 << self.bar_bits[h["bar"]]) - 1)
             write_request(self.mem[h["bar"]], off, data[:4 * n], h["first_be"], h["last_be"])
@@ -98,9 +108,89 @@ class AppMemory:
                 self.tx_q.append((ch, c["data"]))
         elif h["kind"] in (K_CPL, K_CPLD):
             self.stats["cpl_rx"] += 1
+            self._completion(h, data)
         else:
             self.stats["other"] += 1
             self._err(f"unexpected TLP to the application: {h}")
+
+    # ------------------------------------------------------------------ DMA
+    def _completion(self, h: dict, data: bytes) -> None:
+        r = self.reads.get(h["tag"])
+        if r is None:
+            self._err(f"completion for Tag {h['tag']:#x}, which has no read: the core must drop it")
+            return
+        if h["cpl_status"]:
+            r["status"] = h["cpl_status"]
+            del self.reads[h["tag"]]
+            return
+        r["poisoned"] |= h["ep"]
+        skip = h["lower_addr"] & 3
+        r["data"] += data[skip:4 * (h["len"] or 1024)]
+        if len(r["data"]) >= r["total"]:
+            r["status"] = 0
+            r["data"] = r["data"][:r["total"]]
+            if r["expect"] is not None and r["data"] != r["expect"] and not r["poisoned"]:
+                self._err(f"DMA read {r['addr']:#x}: data differ")
+            del self.reads[h["tag"]]
+
+    def read(self, addr: int, ndw: int, fbe: int = 0xF, lbe: int | None = None, expect: bytes | None = None,
+             tag: int | None = None) -> dict:
+        """Queue a memory read; the result appears in the returned dict (`status` is None until it is complete)."""
+        if lbe is None:
+            lbe = 0 if ndw == 1 else 0xF
+        if tag is None:
+            low = self.rng.choice([t for t in range(256) if all(t != x & 0xFF for x in self.reads)])
+            tag = self.rng.choice([low, low | self.rng.randrange(1, 64) << 8])
+        _, total = read_span(addr, ndw, fbe, lbe)
+        r = dict(addr=addr, total=total, expect=expect, data=b"", status=None, tag=tag, poisoned=0)
+        self.reads[tag] = r
+        self.stats["dma_rd"] += 1
+        self.tx_q.append((dict(kind=K_MRD, addr=addr, len=ndw & 0x3FF, first_be=fbe, last_be=lbe, tag=tag,
+                               attr=self.rng.randrange(4)), b""))
+        return r
+
+    def write(self, addr: int, data: bytes) -> None:
+        n = len(data) // 4
+        self.stats["dma_wr"] += 1
+        self.tx_q.append((dict(kind=K_MWR, addr=addr, len=n & 0x3FF, first_be=0xF, last_be=0 if n == 1 else 0xF), data))
+
+    async def dma(self, n: int, base: int = 0x40_0000, size: int = 0x4000, max_reads: int = 24) -> None:
+        """n random reads and writes of host memory. The space is written once first, so every read has a known result."""
+        rng, host, inflight = self.rng, bytearray(size), []
+        mps, mrrs = (128 << int(self.dut.cfg_mps.value)), (128 << int(self.dut.cfg_mrrs.value))
+        todo = [("wr", a, mps // 4) for a in range(0, size, mps)] + [None] * n
+        for t in todo:
+            while len(self.tx_q) > 8 or len(self.reads) >= max_reads:
+                await RisingEdge(self.dut.pclk)
+            if t is None:
+                kind = rng.choice(["wr", "rd"])
+                lim = (mps if kind == "wr" else mrrs) // 4
+                ndw = rng.choice([1, 2, 3, rng.randint(1, lim), lim])
+                a = rng.randrange(0, size - 4 * ndw + 1, 4)
+                if (a & 0xFFF) + 4 * ndw > 0x1000:
+                    a &= ~0xFFF
+            else:
+                kind, a, ndw = t
+            if kind == "wr":
+                # a read may be passed by a write that is sent later (§2.4.1): not to the same place
+                while any(a < x + 4 * k and x < a + 4 * ndw and r["status"] is None and r["tag"] in self.reads
+                          for r, x, k in inflight):
+                    await RisingEdge(self.dut.pclk)
+                data = rng.randbytes(4 * ndw)
+                host[a:a + 4 * ndw] = data
+                self.stats["dma_wr"] += 1
+                self.tx_q.append((dict(kind=K_MWR, addr=base + a, len=ndw & 0x3FF, first_be=0xF,
+                                       last_be=0 if ndw == 1 else 0xF), data))
+            else:
+                fbe, lbe = 0xF, 0 if ndw == 1 else 0xF
+                if rng.random() < 0.4:
+                    fbe = rng.choice([0xE, 0xC, 0x8]) if ndw > 1 else rng.randrange(1, 16)
+                    lbe = 0 if ndw == 1 else rng.choice([0x7, 0x3, 0x1])
+                first, total = read_span(a, ndw, fbe, lbe)
+                inflight = [x for x in inflight if x[0]["status"] is None]
+                inflight.append((self.read(base + a, ndw, fbe, lbe, expect=bytes(host[first:first + total])), a, ndw))
+        while self.reads or self.tx_q:
+            await RisingEdge(self.dut.pclk)
 
     # ------------------------------------------------------------------ TX
     async def tx(self) -> None:

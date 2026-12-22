@@ -65,6 +65,7 @@ module p6_flit_link
     output logic              ev_sel_nak_o,    // Selective Nak scheduled
     output logic              ev_sel_replay_o, // the replay that starts is a Selective Replay
     output logic              ev_rx_invalid_o,
+    output p6_link_regs_pkg::flit_chk_t chk_o,      // FEC and CRC result of every flit (Flit Logging, §7.7.8)
     output logic              ev_protocol_err_o,
     output logic              rollover_o,      // REPLAY_NUM rollover: the Port must enter Recovery
     output logic              seq_tmo_o        // 256 / 512 flits in the Sequence Number Handshake: Recovery
@@ -152,16 +153,19 @@ module p6_flit_link
   logic [8*250-1:0] corr;
   logic [2:0] unc;
   logic [63:0] crc_rx;
+  logic [2:0] fec_single;
+  logic [2:0][6:0] fec_idx;
+  logic [2:0][7:0] fec_sc, fec_sp;
   /* verilator lint_off PINCONNECTEMPTY */
   p6_fec_dec u_fec_dec (
       .flit_i       (rx_flit_i),
       .data_o       (corr),
       .no_err_o     (),
-      .single_err_o (),
+      .single_err_o (fec_single),
       .unc_err_o    (unc),
-      .err_idx_o    (),
-      .synd_check_o (),
-      .synd_parity_o()
+      .err_idx_o    (fec_idx),
+      .synd_check_o (fec_sc),
+      .synd_parity_o(fec_sp)
   );
   /* verilator lint_on PINCONNECTEMPTY */
   p6_flit_crc u_crc_rx (
@@ -186,6 +190,23 @@ module p6_flit_link
         for (int i = 0; i < 6; i++) r_dlp_q[47-8*i-:8] <= corr[8*(236+i)+:8];
       end
     end
+  end
+
+  p6_link_regs_pkg::flit_chk_t chk_q;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) chk_q <= '0;
+    else if (rx_flit_valid_i) begin
+      chk_q.single <= fec_single;
+      chk_q.idx    <= fec_idx;
+      chk_q.synd_c <= fec_sc;
+      chk_q.synd_p <= fec_sp;
+    end
+  end
+  always_comb begin
+    chk_o = chk_q;
+    chk_o.valid = r_v_q;
+    chk_o.good = r_ok_q;
+    chk_o.reserved = r_ok_q && !(r_dlp_q.flit_usage inside {FLIT_USAGE_IDLE_OR_NOP, FLIT_USAGE_PAYLOAD});
   end
 
   // =================================================================== next state

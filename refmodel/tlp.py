@@ -153,16 +153,18 @@ def cfg_read(dest_bdf: int, reg_num: int, requester_id: int = 0, tag: int = 0, t
 
 
 def cfg_write(dest_bdf: int, reg_num: int, data: bytes, requester_id: int = 0, tag: int = 0,
-              type1: bool = False, first_be: int = 0xF) -> Tlp:
+              type1: bool = False, first_be: int = 0xF, segment: int | None = None) -> Tlp:
+    """segment: Destination Segment, with DSV = 1 (a Root Complex always gives it, Segment Rules of §2.2.1.2)."""
     if len(data) != 4:
         raise ValueError("config write carries exactly 1 DW")
     hdr = _bytes("tlp_cfg", dict(_dw0(0x45 if type1 else 0x44, 1, 0b00001), requester_id=requester_id,
                                  tag=tag, dest_bdf=dest_bdf, reg_num=reg_num))
-    return Tlp(hdr, _bytes("ohc_a3", dict(first_be=first_be, last_be=0)), bytes(data))
+    seg = {} if segment is None else dict(dest_seg=segment, dsv=1)
+    return Tlp(hdr, _bytes("ohc_a3", dict(first_be=first_be, last_be=0, **seg)), bytes(data))
 
 
 def completion(completer_id: int, requester_id: int, tag: int, byte_count: int, lower_addr: int = 0,
-               data: bytes = b"", status: int = 0, tc: int = 0, attr: int = 0) -> Tlp:
+               data: bytes = b"", status: int = 0, tc: int = 0, attr: int = 0, cpl_seg: int = 0) -> Tlp:
     """Cpl (no data) or CplD. OHC-A5 is added when the status is not SC or LA[1:0] is not 0."""
     if len(data) % 4:
         raise ValueError("payload must be whole DW")
@@ -172,7 +174,7 @@ def completion(completer_id: int, requester_id: int, tag: int, byte_count: int, 
     hdr = _bytes("tlp_cpl", dict(_dw0(0x4A if data else 0x0A, ndw, ohc, tc, attr), completer_id=completer_id,
                                  lower_addr=(lower_addr >> 2) & 0x1F, tag=tag, dest_bdf=requester_id,
                                  byte_count=byte_count & 0xFFF))
-    ohc_bytes = _bytes("ohc_a5", dict(lower_addr_lo=lower_addr & 3, cpl_status=status)) if need_a5 else b""
+    ohc_bytes = _bytes("ohc_a5", dict(lower_addr_lo=lower_addr & 3, cpl_status=status, cpl_seg=cpl_seg)) if need_a5 else b""
     return Tlp(hdr, ohc_bytes, bytes(data))
 
 

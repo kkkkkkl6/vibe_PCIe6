@@ -136,9 +136,11 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 | `lanes_configured`, `lane_logical` | Which physical lanes are in the Link and their logical numbers |
 | `rx_locked`, `rx_inverted`, `deskew_ok` | Per-lane symbol lock and polarity, lane deskew done |
 | `to_detect`, `rx_code_err`, `rx_flit_cut`, `rx_misalign` | Pulses for counters and tests |
+| `link_sts` | Equalization status, precoding and received presets for the 32.0 and 64.0 GT/s registers ([err_arch.md](err_arch.md) §8) |
+| `rx_link_err` | Pulse: Framing Error in L0 (Receiver Error) |
 | `hot_reset`, `idle_hs` | LTSSM in Hot Reset; pulse when Configuration.Idle or Recovery.Idle is entered (to the flit layer) |
 
-Inputs `retrain` (go to Recovery from L0), `speed_req` (level: go to the highest common rate) and `hot_reset_req` (Downstream Port: start and hold a Hot Reset) are the "directed" requests of §4.2.7.5 and §4.2.7.11.
+Inputs `retrain` (go to Recovery from L0), `speed_req` (level: go to the highest common rate) and `hot_reset_req` (Downstream Port: start and hold a Hot Reset) are the "directed" requests of §4.2.7.5 and §4.2.7.11. `eq_byp_dis` and `eq_noeq_dis` are the disable bits of the 32.0 GT/s Control Register (§7.7.6.3).
 
 ## 6. Verification
 
@@ -427,5 +429,4 @@ A rejected request is sent back with Reject Coefficient Values and the setting s
 | Preset table, FS, LF | Taken from Lane 0; all PHY Lanes must have the same values |
 | Phases 2 and 3 | A Downstream Port always runs them |
 | Equalization redo | Perform Equalization, and a received Request Equalization, are not acted on |
-| Status registers | Equalization status bits and Current Link Speed are not in the configuration space yet |
 | 8 and 16 GT/s | Tier 2 |

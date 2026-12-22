@@ -1,6 +1,6 @@
 # Transaction Layer and config space (M7)
 
-`p6_core` is the full Endpoint controller: `p6_link` ([link_arch.md](link_arch.md)) plus the Transaction Layer (`p6_tl_tx`, `p6_tl_rx`) and the configuration space (`p6_cfg`). PIPE is on one side; the application interface is on the other.
+`p6_core` is the full Endpoint controller: `p6_link` ([link_arch.md](link_arch.md)) plus the Transaction Layer (`p6_tl_tx`, `p6_tl_rx`) and the configuration space (`p6_cfg`). PIPE is on one side; the application interface is on the other. Errors, messages and interrupts (M9) are in [err_arch.md](err_arch.md).
 
 ## 1. Structure
 
@@ -47,10 +47,10 @@
 | Optimized_Update_FC | Received and used; never sent | Optional to send |
 | Merged credits (Table 3-2 rows 5–8) | Not supported: a merged Cpl InitFC raises `ev_fc_err` | P2; the VIP never merges |
 | Completions for application reads | Made by the application (RCB split, Byte Count, Lower Address) | Same split as common IP. The core makes completions only for config requests and UR |
-| Tag tracking, Completion Timeout | Not in M7: received completions go to the application unchecked | M9 (`tl_cpl_track`) |
-| Messages | Received messages are dropped and flagged (`ev_msg`) | M9 |
+| Tag tracking, Completion Timeout | `p6_tl_cpl_track`: only completions that match an outstanding read reach the application | [err_arch.md](err_arch.md) §6 |
+| Messages | Received messages that an Endpoint supports or ignores are taken and flagged (`ev_msg`); the slot power limit goes to the Device Capabilities register. The rest are Unsupported Requests | [err_arch.md](err_arch.md) |
 | Local TLP prefixes | Removed and flagged (`ev_prefix`, once per 32-DW chunk) | We advertise Zero dedicated credits, so the Flit Mode prefix should not come |
-| DRS | Config requests always get Successful Completion; the DRS Message is not sent, DRS Supported = 0 | M9 (messages) |
+| DRS | Config requests always get Successful Completion; one DRS Message after every DL_Up | [err_arch.md](err_arch.md) §8 |
 
 ## 3. Application interface
 
@@ -64,6 +64,8 @@ All signals are on PCLK. A TLP is one or more beats; the header is valid with th
 | `app_tx_sop`, `app_tx_eop` | 1, 1 | First / last beat of a TLP. A TLP with no data is one beat with both set |
 | `app_tx_hdr` | `tl_hdr_t` (172 bits) | Decoded header; read on every beat, used from the `sop` beat |
 | `app_tx_data` | 512 | Payload, payload DW 0 in bits [31:0] of the first beat |
+| `app_cpl_tmo`, `app_cpl_tmo_tag` | 1, 14 | Pulse: the read with this Tag got no completion in time; the Tag is free again |
+| `app_irq` | `NUM_IRQ` | Interrupt sources, levels ([err_arch.md](err_arch.md) §7) |
 
 `tl_hdr_t` fields: `kind` (MRd, MWr, Cpl, CplD; RX also CfgRd, CfgWr, Msg, Other), `tlp_type` (RX), `tc`, `attr`, `len` (DW, 0 = 1024), `addr[63:0]` (the core uses the 32-bit format below 4 GB), `first_be`, `last_be`, `tag[13:0]`, `ep`, `req_id`, `cpl_id`, `cpl_status`, `byte_count[12:0]`, `lower_addr[6:0]`, `bar` (RX). The core fills in its own Requester / Completer ID from the captured Bus and Device Number and adds OHC only when needed. Requests wait while Bus Master Enable is Clear.
 
@@ -77,7 +79,7 @@ All signals are on PCLK. A TLP is one or more beats; the header is valid with th
 | `app_rx_data` | 512 | Payload, as on TX; DW past the end of the payload read as 0 |
 | `app_rx_np_ok` | 1 | Input: the application can take a memory read now. While low, Posted requests and completions still pass (§2.4) |
 
-**Config / status / events:** `cfg_own_id`, `cfg_mse`, `cfg_bme`, `cfg_mps`, `cfg_mrrs`; link and DL state; `tx_tlp_count`; pulses `ev_malformed`, `ev_ur`, `ev_msg`, `ev_rx_overflow`, `ev_prefix`, `ev_fc_err` and the M6 link events. M9 turns the error pulses into AER logging and error messages.
+**Config / status / events:** `cfg_own_id`, `cfg_mse`, `cfg_bme`, `cfg_mps`, `cfg_mrrs`; link and DL state; `tx_tlp_count`; pulses `ev_malformed`, `ev_ur`, `ev_msg`, `ev_rx_overflow`, `ev_prefix`, `ev_fc_err`, `ev_err_msg` (an error message was sent) and the M6 link events. The errors also go to AER and to the Root Complex as messages ([err_arch.md](err_arch.md)).
 
 ## 4. Transmit path (`p6_tl_tx`)
 
@@ -102,21 +104,28 @@ All signals are on PCLK. A TLP is one or more beats; the header is valid with th
 | Checks and routing | §5.1. The header is decoded from the ring window, the TLP goes to the application, the config space (then a completion), a UR completion, or is dropped |
 | Credit release | `p6_tl_fc_rx`, when a TLP has left its ring: 1 header credit and its data credits, released as the sender's 4-credit blocks. The new CREDITS_ALLOCATED values go out in UpdateFC |
 
-### 5.1 Receive checks in M7
+### 5.1 Receive checks
 
 | Check | Result | Spec |
 |---|---|---|
-| Reserved Type encoding | Malformed (dropped, `ev_malformed`) | 2.3 |
+| Reserved Type encoding | Posted: dropped, UR. Non-Posted: UR completion. FC Type CPL: dropped, Unexpected Completion | 2.2.1.2 |
 | Payload larger than Max_Payload_Size | Malformed | 2.2.2 |
 | Memory request crossing a 4 KB boundary | Malformed | 2.2.7 |
 | Byte enables: Length 1 with Last DW BE ≠ 0, or Length > 1 with a zero BE field | Malformed | 2.2.5 |
 | Cfg request with Length ≠ 1 | Malformed | 2.2.7.2 |
 | Request without the OHC its type requires (Cfg without OHC-A3) | UR | 2.2.1.2 |
+| Memory request inside BAR4 | 1 or 2 DW: MSI-X registers of the core. Longer: UR | 7.7.2 |
+| Completion that matches no outstanding read | Dropped. Error: Unexpected Completion | 2.3.2 |
 | Memory request outside the BARs (whole request inside one BAR), or Memory Space Enable Clear | UR: Cpl with UR status for a read, dropped for a write (`ev_ur`) | 2.3.1 |
 | Cfg Type 0 to a Function other than 0 | UR | 2.3.1 |
-| Any other request type (I/O, AtomicOps, MRdLk, Cfg Type 1, DMWr, ...) | UR | 2.3.1 |
-| Message | Dropped (`ev_msg`) | 2.2.8 |
-| Poisoned request or completion | Passed to the application with `ep` set | 2.7.2 (M9) |
+| Any other request type (I/O, AtomicOps, MRdLk, Cfg Type 1, DMWr, ...) | UR. The completion of a MRdLk is a CplLk; Byte Count of an AtomicOp is its operand size, of a MRdLk that of the read, of the others 4 | 2.3.1, 6.5.2, 2.2.9 |
+| CplLk, CplDLk | Dropped. Error: Unexpected Completion (the core never sends a MRdLk) | 2.3.2 |
+| Message: Unlock, PM_Active_State_Nak, PME_Turn_Off, Set_Slot_Power_Limit, the ignored messages, Vendor_Defined Type 1 | Taken (`ev_msg`) | 2.2.8, Table F-1 |
+| Any other message, wrong routing, or routed by ID to a Function other than 0 | UR | 2.3.1 |
+| Unlock, INTx, error, power management or slot power message with a TC other than 0 | Malformed | 2.2.8.1 to 2.2.8.5 |
+| Poisoned memory write or completion | Passed to the application with `ep` set; the application must not write poisoned data. Error: Poisoned TLP Received | 2.7.2.1 |
+| Poisoned Configuration Write | Not done, UR completion. Error: Poisoned TLP Received | 2.7.2.1 |
+| Shared UpdateFC with another scale than InitFC | Values not used, Flow Control Protocol Error | 2.6.1 |
 
 ## 6. Configuration space (`p6_cfg`)
 
@@ -124,12 +133,12 @@ The registers are described in SystemRDL (`defs/regs/p6_cfg.rdl`) and generated 
 
 | Offset | Structure | Contents in M7 |
 |---|---|---|
-| 00h–3Fh | Type 0 header | IDs (parameters), Command (MSE, BME, Parity Error Response, SERR# Enable, INTx Disable), Status (Capabilities List, error bits RW1C), Class Code, Header Type 00h, BAR0/1 = 64-bit prefetchable memory (2^`BAR0_BITS` bytes), BAR2 = 32-bit memory (2^`BAR2_BITS` bytes), BAR3–5 and Expansion ROM not implemented, Capabilities Pointer 40h, Interrupt Pin 0 |
+| 00h–3Fh | Type 0 header | IDs (parameters), Command (MSE, BME, Parity Error Response, SERR# Enable, INTx Disable), Status (Capabilities List, error bits RW1C), Class Code, Header Type 00h, BAR0/1 = 64-bit prefetchable memory (2^`BAR0_BITS` bytes), BAR2 = 32-bit memory (2^`BAR2_BITS` bytes), BAR4 = 32-bit memory, 4 KB, for the MSI-X structures, BAR3, BAR5 and Expansion ROM not implemented, Capabilities Pointer 40h, Interrupt Pin 1 (INTA) |
 | 40h | Power Management Capability | Version 011b, D0 / D3hot only, No_Soft_Reset = 1, PowerState field: writes of D1 / D2 are discarded (§7.5.2.2). Power behaviour comes in M10 |
-| 50h | PCI Express Capability | Version 2, Endpoint, Flit Mode Supported; Device Capabilities (MPS 512 B, Extended Tag, Role-Based Error Reporting); Device Control / Status (MPS, MRRS, Extended Tag Enable, error enables and status); Link Capabilities / Status (Max Link Speed 64 GT/s, current speed, width); Device Capabilities 2 (10-bit tags); Device Control 2 (10-Bit Tag Requester Enable); Link Capabilities 2 (2.5, 32, 64 GT/s); Link Control 2 (Target Link Speed 64 GT/s, not used by the LTSSM yet); Link Status 2 (Flit Mode Status) |
-| 100h | Extended capabilities | None in M7 (header reads 0). The 6.0 extended capabilities come in M9 |
-
-The extended capabilities that go with 8 GT/s and higher (§7.7.3 and later) are not there yet (M9).
+| 50h | PCI Express Capability | Version 2, Endpoint, Flit Mode Supported; Device Capabilities (MPS 512 B, Extended Tag, Role-Based Error Reporting); Device Control / Status (MPS, MRRS, Extended Tag Enable, error enables and status); Link Capabilities / Status (Max Link Speed 64 GT/s, current speed, width); Device Capabilities 2 (10-bit tags, Completion Timeout Disable); Device Control 2 (10-Bit Tag Requester Enable, Completion Timeout Disable); Link Capabilities 2 (2.5, 32, 64 GT/s); Link Control 2 (Target Link Speed 64 GT/s, not used by the LTSSM yet); Link Status 2 (Flit Mode Status) |
+| 90h, B0h | MSI, MSI-X | [err_arch.md](err_arch.md) §7 |
+| 100h | Advanced Error Reporting | [err_arch.md](err_arch.md) §5 |
+| 160h–24Fh and later | Secondary PCI Express, Physical Layer 32 / 64 GT/s, Flit Logging, Device 3, Lane Margining | [err_arch.md](err_arch.md) §8 |
 
 ## 7. Verification
 
@@ -139,9 +148,9 @@ The extended capabilities that go with 8 GT/s and higher (§7.7.3 and later) are
 | `test_completer` | VIP | Completer rules: Byte Count, Lower Address, RCB / MPS splitting, data reassembly |
 | `test_tl_vip` | VIP ↔ VIP | The VIP Root Complex enumerates the VIP Endpoint model and runs random reads and writes over the full VIP link, x1 / x4 / x16; small credits with a slow receiver; UR cases; the order each VIP TL put TLPs on the wire is checked against §2.4.1; a directed test blocks a Posted write on credits (a read and a completion must wait) and a read on credits (a write must pass) |
 | `test_cfg` | RTL `p6_cfg` | Golden values written from §7.5 (not from the RDL): reset value of every DW of the 4 KB space, RW / RO / RW1C bits with every byte enable, BAR size masks, PowerState D1 / D2 discarded, status inputs, control outputs, Bus / Device Number capture |
-| `test_tl_fc` | RTL `p6_tl_fc_tx` | Gate output of all three classes compared with `refmodel.fc.SharedTx` every clock: scales 01b / 10b / 11b, infinite types, UpdateFC, Optimized_Update_FC, wrap-around; illegal InitFC flagged |
+| `test_tl_fc` | RTL `p6_tl_fc_tx` | Gate output of all three classes compared with `refmodel.fc.SharedTx` every clock: scales 01b / 10b / 11b, infinite types, UpdateFC, Optimized_Update_FC, wrap-around; illegal InitFC and an UpdateFC with the wrong scale flagged |
 | `test_tl_tx` | RTL `p6_tl_tx` | Random application TLPs (8-, 10-, 14-bit Tags, 4 KB reads) and core completions: each TLP byte for byte as the Python builders make it, NOP rule, ≤ 8 TLPs per flit half, ordering, credits never exceeded (finite and infinite); one run with a reset in the middle of traffic, one with only 3-DW TLPs back to back (the 8-per-half rule acts in both halves) |
-| `test_tl_rx` | RTL `p6_tl_rx` | Dense random TLP streams packed by the Python model, with small credits so the rings wrap: every TLP to the right place with the right fields and payload, config requests and core completions, exact malformed / UR / message / prefix event counts, ordering, all credits back at the end; a second test resets the block in the middle of traffic |
+| `test_tl_rx` | RTL `p6_tl_rx` | Dense random TLP streams packed by the Python model, with small credits so the rings wrap: every TLP to the right place with the right fields and payload, config requests and core completions, exact malformed / UR / message / prefix event counts, one error record per bad TLP with its header, every message rule, every Reserved Type and every unsupported request type, poisoned TLPs, ordering, all credits back at the end; a second test resets the block in the middle of traffic |
 | `test_core` | RTL `p6_core` ↔ VIP over PIPE | **First light:** enumeration (IDs, capability walk, PCI Express Capability, BAR sizing and assignment, MSE / BME), then random reads and writes to both BARs with a clean scoreboard (1,000 at x4 and x16, 300 at x1); error case (UR completions, malformed write dropped, traffic fine after); flit CRC errors both ways (Nak and replay under the TLP traffic); back-pressure case (slow application, small credits on both sides). M8: three Recoveries (VIP, DUT, VIP) during 1,000 random reads and writes, nothing lost and no credit error; Hot Reset from the Root Port after traffic: in Hot Reset MSE, BME, Bus / Device Number, LinkUp and DL_Up are 0, then the Link trains again, the Root Complex enumerates again (same BARs) and a new random read / write run is checked. The same reads and writes after training to 32 and 64 GT/s with equalization: CRC errors both ways (x4), and first bit errors at 1e-4 with bursts at 64 GT/s (x4, x16) |
 
 The TL block tests and the core tests are built with `P6_CHECKS` defined and `--assert`, so the assertions below run on every simulated clock. The formal jobs define `P6_CHECKS` and `FORMAL`. (`FORMAL` alone is not used in these simulations: it would also turn on formal-only blocks of other modules, such as the async FIFO's multi-clock assumptions.)
@@ -167,11 +176,9 @@ The TL block tests and the core tests are built with `P6_CHECKS` defined and `--
 
 | Gap | Why / plan |
 |---|---|
-| Tag tracking, Completion Timeout, completion checks in the core | M9 (`tl_cpl_track`) |
-| Messages dropped, DRS Message not sent, DRS Supported = 0 | M9 (messages) |
+| Power management messages have no effect yet | M10 |
 | Merged credits (Table 3-2 rows 5–8) and dedicated credits not used | P2; flagged on `ev_fc_err` |
-| Error events are pulses only (no AER logging or error messages) | M9 |
-| TX packs one TLP segment, at most 16 DW, per clock, and the application interface is 16 DW wide. x16 at 64 GT/s needs 30 DW per clock, so about half of the flit is NOPs | Needs a wider application interface (owner's decision). Receive keeps up with the line |
+| TX packs one TLP segment, at most 16 DW, per clock, and the application interface is 16 DW wide. x16 at 64 GT/s needs 30 DW per clock, so about half of the flit is NOPs | Kept at 16 DW for now (project decision); full rate needs a wider application interface. Receive keeps up with the line |
 | Receive rings are flip-flops (`p6_core` about 1.3M cells) | SRAM macros at sign-off (M11) |
-| 6.0 extended capabilities; equalization status in the config space; Target Link Speed has no effect on the LTSSM | M9 |
+| Target Link Speed has no effect on the LTSSM | M10 |
 | `p6_tl_tx` and `p6_tl_rx` as a whole are not formally proven | Large packer / parser datapaths: dense random simulation with the §7.1 assertions instead (DoD §5) |

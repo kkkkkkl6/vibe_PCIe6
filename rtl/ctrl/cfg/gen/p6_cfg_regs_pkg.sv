@@ -5,7 +5,7 @@ package p6_cfg_regs_pkg;
 
     localparam P6_CFG_REGS_DATA_WIDTH = 32;
     localparam P6_CFG_REGS_MIN_ADDR_WIDTH = 12;
-    localparam P6_CFG_REGS_SIZE = 'h84;
+    localparam P6_CFG_REGS_SIZE = 'h278;
 
     typedef struct {
         logic [15:0] next;
@@ -57,7 +57,19 @@ package p6_cfg_regs_pkg;
     } ro_hw_w3__in_t;
 
     typedef struct {
+        logic [7:0] next;
+        logic we;
+    } p6_cfg_regs__devcap__slot_power_value__in_t;
+
+    typedef struct {
+        logic [1:0] next;
+        logic we;
+    } p6_cfg_regs__devcap__slot_power_scale__in_t;
+
+    typedef struct {
         ro_hw_w3__in_t mps_supported;
+        p6_cfg_regs__devcap__slot_power_value__in_t slot_power_value;
+        p6_cfg_regs__devcap__slot_power_scale__in_t slot_power_scale;
     } p6_cfg_regs__devcap__in_t;
 
     typedef struct {
@@ -99,6 +111,148 @@ package p6_cfg_regs_pkg;
     } p6_cfg_regs__linkctl2__in_t;
 
     typedef struct {
+        ro_hw_w3__in_t mm_capable;
+    } p6_cfg_regs__msi_cap__in_t;
+
+    typedef struct {
+        logic [31:0] next;
+    } ro_hw_w32__in_t;
+
+    typedef struct {
+        ro_hw_w32__in_t pend;
+    } p6_cfg_regs__msi_pend__in_t;
+
+    typedef struct {
+        logic [10:0] next;
+    } ro_hw_w11__in_t;
+
+    typedef struct {
+        ro_hw_w11__in_t table_size;
+    } p6_cfg_regs__msix_cap__in_t;
+
+    typedef struct {
+        logic hwset;
+    } p6_cfg_regs__rw1cs_f__in_t;
+
+    typedef struct {
+        p6_cfg_regs__rw1cs_f__in_t dl_protocol;
+        p6_cfg_regs__rw1cs_f__in_t poisoned;
+        p6_cfg_regs__rw1cs_f__in_t fc_protocol;
+        p6_cfg_regs__rw1cs_f__in_t cpl_timeout;
+        p6_cfg_regs__rw1cs_f__in_t unexpected_cpl;
+        p6_cfg_regs__rw1cs_f__in_t rx_overflow;
+        p6_cfg_regs__rw1cs_f__in_t malformed;
+        p6_cfg_regs__rw1cs_f__in_t unsupported_req;
+    } p6_cfg_regs__aer_unc_status__in_t;
+
+    typedef struct {
+        p6_cfg_regs__rw1cs_f__in_t receiver_err;
+        p6_cfg_regs__rw1cs_f__in_t rollover;
+        p6_cfg_regs__rw1cs_f__in_t replay_timeout;
+        p6_cfg_regs__rw1cs_f__in_t advisory;
+    } p6_cfg_regs__aer_cor_status__in_t;
+
+    typedef struct {
+        logic [4:0] next;
+        logic we;
+    } p6_cfg_regs__ros_f_w5__in_t;
+
+    typedef struct {
+        logic next;
+        logic we;
+    } p6_cfg_regs__ros_f__in_t;
+
+    typedef struct {
+        p6_cfg_regs__ros_f_w5__in_t first_error_ptr;
+        p6_cfg_regs__ros_f__in_t logged_flit_mode;
+        p6_cfg_regs__ros_f_w5__in_t logged_tlp_size;
+    } p6_cfg_regs__aer_ctl__in_t;
+
+    typedef struct {
+        logic [31:0] next;
+        logic we;
+    } p6_cfg_regs__ros_f_w32__in_t;
+
+    typedef struct {
+        p6_cfg_regs__ros_f_w32__in_t dw;
+    } p6_cfg_regs__aer_log_lo__in_t;
+
+    typedef struct {
+        p6_cfg_regs__ros_f_w32__in_t dw;
+    } p6_cfg_regs__aer_log_hi__in_t;
+
+    typedef struct {
+        ro_hw__in_t noeq_supported;
+    } p6_cfg_regs__pl32_cap__in_t;
+
+    typedef struct {
+        logic [1:0] next;
+    } ro_hw_w2__in_t;
+
+    typedef struct {
+        ro_hw__in_t complete;
+        ro_hw__in_t ph1;
+        ro_hw__in_t ph2;
+        ro_hw__in_t ph3;
+        p6_cfg_regs__rw1cs_f__in_t eq_request;
+        ro_hw_w2__in_t enh_ctrl;
+        ro_hw__in_t precode_on;
+        ro_hw__in_t precode_req;
+        ro_hw__in_t noeq_received;
+    } p6_cfg_regs__pl32_sts__in_t;
+
+    typedef struct {
+        ro_hw_w32__in_t lanes;
+    } p6_cfg_regs__pl32_eq__in_t;
+
+    typedef struct {
+        ro_hw__in_t complete;
+        ro_hw__in_t ph1;
+        ro_hw__in_t ph2;
+        ro_hw__in_t ph3;
+        p6_cfg_regs__rw1cs_f__in_t eq_request;
+        ro_hw__in_t precode_on;
+        ro_hw__in_t precode_req;
+        ro_hw__in_t noeq_received;
+    } p6_cfg_regs__pl64_sts__in_t;
+
+    typedef struct {
+        ro_hw_w32__in_t lanes;
+    } p6_cfg_regs__pl64_eq__in_t;
+
+    typedef struct {
+        ro_hw_w32__in_t log;
+    } p6_cfg_regs__fl_log1__in_t;
+
+    typedef struct {
+        ro_hw_w32__in_t log;
+    } p6_cfg_regs__fl_log2__in_t;
+
+    typedef struct {
+        ro_hw_w3__in_t width;
+        ro_hw__in_t int_gen;
+        ro_hw_w8__in_t count;
+    } p6_cfg_regs__fl_cnt__in_t;
+
+    typedef struct {
+        ro_hw_w32__in_t flits;
+    } p6_cfg_regs__fl_flits__in_t;
+
+    typedef struct {
+        ro_hw_w16__in_t invalid;
+    } p6_cfg_regs__fl_invalid__in_t;
+
+    typedef struct {
+        ro_hw_w32__in_t lanes;
+    } p6_cfg_regs__fl_lane__in_t;
+
+    typedef struct {
+        ro_hw_w3__in_t initial_width;
+        ro_hw__in_t segment_captured;
+    } p6_cfg_regs__dev3_sts__in_t;
+
+    typedef struct {
+        logic por_n;
         p6_cfg_regs__id__in_t id;
         p6_cfg_regs__cmd_sts__in_t cmd_sts;
         p6_cfg_regs__class_rev__in_t class_rev;
@@ -109,6 +263,26 @@ package p6_cfg_regs_pkg;
         p6_cfg_regs__linkctl__in_t linkctl;
         p6_cfg_regs__linkcap2__in_t linkcap2;
         p6_cfg_regs__linkctl2__in_t linkctl2;
+        p6_cfg_regs__msi_cap__in_t msi_cap;
+        p6_cfg_regs__msi_pend__in_t msi_pend;
+        p6_cfg_regs__msix_cap__in_t msix_cap;
+        p6_cfg_regs__aer_unc_status__in_t aer_unc_status;
+        p6_cfg_regs__aer_cor_status__in_t aer_cor_status;
+        p6_cfg_regs__aer_ctl__in_t aer_ctl;
+        p6_cfg_regs__aer_log_lo__in_t aer_log_lo[4];
+        p6_cfg_regs__aer_log_hi__in_t aer_log_hi[10];
+        p6_cfg_regs__pl32_cap__in_t pl32_cap;
+        p6_cfg_regs__pl32_sts__in_t pl32_sts;
+        p6_cfg_regs__pl32_eq__in_t pl32_eq[4];
+        p6_cfg_regs__pl64_sts__in_t pl64_sts;
+        p6_cfg_regs__pl64_eq__in_t pl64_eq[4];
+        p6_cfg_regs__fl_log1__in_t fl_log1;
+        p6_cfg_regs__fl_log2__in_t fl_log2;
+        p6_cfg_regs__fl_cnt__in_t fl_cnt;
+        p6_cfg_regs__fl_flits__in_t fl_flits;
+        p6_cfg_regs__fl_invalid__in_t fl_invalid;
+        p6_cfg_regs__fl_lane__in_t fl_lane[8];
+        p6_cfg_regs__dev3_sts__in_t dev3_sts;
     } p6_cfg_regs__in_t;
 
     typedef struct {
@@ -144,6 +318,14 @@ package p6_cfg_regs_pkg;
     } p6_cfg_regs__bar2__out_t;
 
     typedef struct {
+        logic [19:0] value;
+    } rw_f_w20__out_t;
+
+    typedef struct {
+        rw_f_w20__out_t base;
+    } p6_cfg_regs__bar4__out_t;
+
+    typedef struct {
         logic [1:0] value;
     } rw_f_w2__out_t;
 
@@ -175,6 +357,7 @@ package p6_cfg_regs_pkg;
     } p6_cfg_regs__linkctl__out_t;
 
     typedef struct {
+        rw_f__out_t cpl_timeout_dis;
         rw_f__out_t tag10_requester_en;
     } p6_cfg_regs__devctl2__out_t;
 
@@ -197,14 +380,219 @@ package p6_cfg_regs_pkg;
     } p6_cfg_regs__linkctl2__out_t;
 
     typedef struct {
+        rw_f__out_t msi_en;
+        rw_f_w3__out_t mm_enable;
+    } p6_cfg_regs__msi_cap__out_t;
+
+    typedef struct {
+        logic [29:0] value;
+    } rw_f_w30__out_t;
+
+    typedef struct {
+        rw_f_w30__out_t addr;
+    } p6_cfg_regs__msi_addr__out_t;
+
+    typedef struct {
+        rw_f_w32__out_t addr;
+    } p6_cfg_regs__msi_addr_hi__out_t;
+
+    typedef struct {
+        logic [15:0] value;
+    } rw_f_w16__out_t;
+
+    typedef struct {
+        rw_f_w16__out_t data;
+    } p6_cfg_regs__msi_data__out_t;
+
+    typedef struct {
+        rw_f_w32__out_t mask;
+    } p6_cfg_regs__msi_mask__out_t;
+
+    typedef struct {
+        rw_f__out_t func_mask;
+        rw_f__out_t msix_en;
+    } p6_cfg_regs__msix_cap__out_t;
+
+    typedef struct {
+        logic value;
+    } p6_cfg_regs__rw1cs_f__out_t;
+
+    typedef struct {
+        p6_cfg_regs__rw1cs_f__out_t dl_protocol;
+        p6_cfg_regs__rw1cs_f__out_t poisoned;
+        p6_cfg_regs__rw1cs_f__out_t fc_protocol;
+        p6_cfg_regs__rw1cs_f__out_t cpl_timeout;
+        p6_cfg_regs__rw1cs_f__out_t unexpected_cpl;
+        p6_cfg_regs__rw1cs_f__out_t rx_overflow;
+        p6_cfg_regs__rw1cs_f__out_t malformed;
+        p6_cfg_regs__rw1cs_f__out_t unsupported_req;
+    } p6_cfg_regs__aer_unc_status__out_t;
+
+    typedef struct {
+        logic value;
+    } p6_cfg_regs__rws_f__out_t;
+
+    typedef struct {
+        p6_cfg_regs__rws_f__out_t dl_protocol;
+        p6_cfg_regs__rws_f__out_t poisoned;
+        p6_cfg_regs__rws_f__out_t fc_protocol;
+        p6_cfg_regs__rws_f__out_t cpl_timeout;
+        p6_cfg_regs__rws_f__out_t unexpected_cpl;
+        p6_cfg_regs__rws_f__out_t rx_overflow;
+        p6_cfg_regs__rws_f__out_t malformed;
+        p6_cfg_regs__rws_f__out_t unsupported_req;
+    } p6_cfg_regs__aer_unc_mask__out_t;
+
+    typedef struct {
+        p6_cfg_regs__rws_f__out_t dl_protocol;
+        p6_cfg_regs__rws_f__out_t poisoned;
+        p6_cfg_regs__rws_f__out_t fc_protocol;
+        p6_cfg_regs__rws_f__out_t cpl_timeout;
+        p6_cfg_regs__rws_f__out_t unexpected_cpl;
+        p6_cfg_regs__rws_f__out_t rx_overflow;
+        p6_cfg_regs__rws_f__out_t malformed;
+        p6_cfg_regs__rws_f__out_t unsupported_req;
+    } p6_cfg_regs__aer_unc_sever__out_t;
+
+    typedef struct {
+        p6_cfg_regs__rw1cs_f__out_t receiver_err;
+        p6_cfg_regs__rw1cs_f__out_t rollover;
+        p6_cfg_regs__rw1cs_f__out_t replay_timeout;
+        p6_cfg_regs__rw1cs_f__out_t advisory;
+    } p6_cfg_regs__aer_cor_status__out_t;
+
+    typedef struct {
+        p6_cfg_regs__rws_f__out_t receiver_err;
+        p6_cfg_regs__rws_f__out_t bad_tlp;
+        p6_cfg_regs__rws_f__out_t bad_dllp;
+        p6_cfg_regs__rws_f__out_t rollover;
+        p6_cfg_regs__rws_f__out_t replay_timeout;
+        p6_cfg_regs__rws_f__out_t advisory;
+    } p6_cfg_regs__aer_cor_mask__out_t;
+
+    typedef struct {
+        logic [4:0] value;
+    } p6_cfg_regs__ros_f_w5__out_t;
+
+    typedef struct {
+        logic value;
+    } p6_cfg_regs__ros_f__out_t;
+
+    typedef struct {
+        p6_cfg_regs__ros_f_w5__out_t first_error_ptr;
+        p6_cfg_regs__ros_f__out_t logged_flit_mode;
+        p6_cfg_regs__ros_f_w5__out_t logged_tlp_size;
+    } p6_cfg_regs__aer_ctl__out_t;
+
+    typedef struct {
+        logic [31:0] value;
+    } p6_cfg_regs__ros_f_w32__out_t;
+
+    typedef struct {
+        p6_cfg_regs__ros_f_w32__out_t dw;
+    } p6_cfg_regs__aer_log_lo__out_t;
+
+    typedef struct {
+        p6_cfg_regs__ros_f_w32__out_t dw;
+    } p6_cfg_regs__aer_log_hi__out_t;
+
+    typedef struct {
+        p6_cfg_regs__rws_f__out_t bypass_disable;
+        p6_cfg_regs__rws_f__out_t noeq_disable;
+    } p6_cfg_regs__pl32_ctl__out_t;
+
+    typedef struct {
+        p6_cfg_regs__rw1cs_f__out_t eq_request;
+    } p6_cfg_regs__pl32_sts__out_t;
+
+    typedef struct {
+        p6_cfg_regs__rw1cs_f__out_t eq_request;
+    } p6_cfg_regs__pl64_sts__out_t;
+
+    typedef struct {
+        logic [7:0] value;
+    } rw_f_w8__out_t;
+
+    typedef struct {
+        rw_f__out_t cnt_en;
+        rw_f_w2__out_t events;
+        rw_f_w8__out_t trigger;
+    } p6_cfg_regs__fl_cnt__out_t;
+
+    typedef struct {
+        rw_f__out_t fber_en;
+        rw_f_w2__out_t granularity;
+        rw_f__out_t longest;
+    } p6_cfg_regs__fl_fber__out_t;
+
+    typedef struct {
+        logic value;
+    } p6_cfg_regs__dev3_ctl__l0p_en__out_t;
+
+    typedef struct {
+        logic [2:0] value;
+    } p6_cfg_regs__dev3_ctl__target_width__out_t;
+
+    typedef struct {
+        rw_f__out_t tag14_requester_en;
+        p6_cfg_regs__dev3_ctl__l0p_en__out_t l0p_en;
+        p6_cfg_regs__dev3_ctl__target_width__out_t target_width;
+    } p6_cfg_regs__dev3_ctl__out_t;
+
+    typedef struct {
+        logic [2:0] value;
+    } p6_cfg_regs__mrg_lane__rcv_num__out_t;
+
+    typedef struct {
+        logic [2:0] value;
+    } p6_cfg_regs__mrg_lane__margin_type__out_t;
+
+    typedef struct {
+        logic value;
+    } p6_cfg_regs__mrg_lane__usage__out_t;
+
+    typedef struct {
+        logic [7:0] value;
+    } p6_cfg_regs__mrg_lane__payload__out_t;
+
+    typedef struct {
+        p6_cfg_regs__mrg_lane__rcv_num__out_t rcv_num;
+        p6_cfg_regs__mrg_lane__margin_type__out_t margin_type;
+        p6_cfg_regs__mrg_lane__usage__out_t usage;
+        p6_cfg_regs__mrg_lane__payload__out_t payload;
+    } p6_cfg_regs__mrg_lane__out_t;
+
+    typedef struct {
         p6_cfg_regs__cmd_sts__out_t cmd_sts;
         p6_cfg_regs__bar0__out_t bar0;
         p6_cfg_regs__bar1__out_t bar1;
         p6_cfg_regs__bar2__out_t bar2;
+        p6_cfg_regs__bar4__out_t bar4;
         p6_cfg_regs__pmcsr__out_t pmcsr;
         p6_cfg_regs__devctl__out_t devctl;
         p6_cfg_regs__linkctl__out_t linkctl;
         p6_cfg_regs__devctl2__out_t devctl2;
         p6_cfg_regs__linkctl2__out_t linkctl2;
+        p6_cfg_regs__msi_cap__out_t msi_cap;
+        p6_cfg_regs__msi_addr__out_t msi_addr;
+        p6_cfg_regs__msi_addr_hi__out_t msi_addr_hi;
+        p6_cfg_regs__msi_data__out_t msi_data;
+        p6_cfg_regs__msi_mask__out_t msi_mask;
+        p6_cfg_regs__msix_cap__out_t msix_cap;
+        p6_cfg_regs__aer_unc_status__out_t aer_unc_status;
+        p6_cfg_regs__aer_unc_mask__out_t aer_unc_mask;
+        p6_cfg_regs__aer_unc_sever__out_t aer_unc_sever;
+        p6_cfg_regs__aer_cor_status__out_t aer_cor_status;
+        p6_cfg_regs__aer_cor_mask__out_t aer_cor_mask;
+        p6_cfg_regs__aer_ctl__out_t aer_ctl;
+        p6_cfg_regs__aer_log_lo__out_t aer_log_lo[4];
+        p6_cfg_regs__aer_log_hi__out_t aer_log_hi[10];
+        p6_cfg_regs__pl32_ctl__out_t pl32_ctl;
+        p6_cfg_regs__pl32_sts__out_t pl32_sts;
+        p6_cfg_regs__pl64_sts__out_t pl64_sts;
+        p6_cfg_regs__fl_cnt__out_t fl_cnt;
+        p6_cfg_regs__fl_fber__out_t fl_fber;
+        p6_cfg_regs__dev3_ctl__out_t dev3_ctl;
+        p6_cfg_regs__mrg_lane__out_t mrg_lane[16];
     } p6_cfg_regs__out_t;
 endpackage

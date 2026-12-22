@@ -16,14 +16,15 @@ smtbmc bitwuzla
 
 [script]
 plugin -i slang
-prove: read_slang -D FORMAL -G NL=2 -G FAST_SIM=1 p6_mac_pkg.sv p6_msgbus.sv p6_eq_bus.sv p6_eq.sv --top p6_eq
+prove: read_slang -D FORMAL -G NL=2 -G FAST_SIM=1 p6_link_regs_pkg.sv p6_mac_pkg.sv p6_msgbus.sv p6_eq_bus.sv p6_eq.sv --top p6_eq
 prove: prep -top p6_eq
-prove_dsp: read_slang -D FORMAL -G NL=2 -G FAST_SIM=1 -G IS_DSP=1 p6_mac_pkg.sv p6_msgbus.sv p6_eq_bus.sv p6_eq.sv --top p6_eq
+prove_dsp: read_slang -D FORMAL -G NL=2 -G FAST_SIM=1 -G IS_DSP=1 p6_link_regs_pkg.sv p6_mac_pkg.sv p6_msgbus.sv p6_eq_bus.sv p6_eq.sv --top p6_eq
 prove_dsp: prep -top p6_eq
 bus: read_slang -D FORMAL p6_mac_pkg.sv p6_msgbus.sv p6_eq_bus.sv --top p6_eq_bus
 bus: prep -top p6_eq_bus
 
 [files]
+../../rtl/ctrl/err/p6_link_regs_pkg.sv
 ../../rtl/ctrl/mac/p6_mac_pkg.sv
 ../../rtl/ctrl/mac/p6_msgbus.sv
 ../../rtl/ctrl/mac/p6_eq_bus.sv

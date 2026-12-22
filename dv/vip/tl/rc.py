@@ -10,6 +10,7 @@
     what was written). A write never overlaps a read still in flight, so a read result does not
     depend on how Posted writes passed it (§2.4.1).
   * Requests from the Endpoint (DMA) are served from host memory.
+  * Messages from the Endpoint are checked for their format (§2.2.8.1, §2.2.8.3) and kept in `messages`.
 """
 
 from __future__ import annotations
@@ -25,7 +26,11 @@ from dv.vip.tl.completer import Memory, read_completions, read_span, write_reque
 from dv.vip.tl.tl import TransactionLayer, fc_class
 
 CPL_SC, CPL_UR, CPL_RRS, CPL_CA = 0, 1, 2, 4
-CAP_PM, CAP_PCIE = 0x01, 0x10
+CAP_PM, CAP_PCIE, CAP_MSI, CAP_MSIX = 0x01, 0x10, 0x05, 0x11
+
+
+def c_seg(rc: "RootComplex") -> int:
+    return rc.cfg.segment
 
 
 def bdf(bus: int, dev: int = 0, fn: int = 0) -> int:
@@ -58,6 +63,7 @@ class Request:
 class RcConfig:
     rid: int = 0x0000              # Root Port's Requester ID
     ep_bus: int = 1                # bus number given to the Endpoint
+    segment: int = 0x5A            # Segment of the hierarchy, given with every Configuration Write (§2.2.6.2)
     max_tags: int = 64
     mem64_base: int = 0x1_0000_0000
     mem32_base: int = 0x8000_0000
@@ -78,8 +84,17 @@ class RootComplex:
         self.ep_id: int | None = None          # Completer ID expected (after the first CfgWr)
         self.now = 0
         self.seqs: list = []                   # running sequences: [generator, waiting Request | None]
-        self.stats = dict(cfgrd=0, cfgwr=0, mrd=0, mwr=0, cpl=0, ep_req=0, ur=0)
+        self.stats = dict(cfgrd=0, cfgwr=0, mrd=0, mwr=0, cpl=0, ep_req=0, ep_mwr=0, ur=0)
         self.enum: dict = {}
+        self.msi_ranges: list[tuple[int, int]] = []       # (address, bytes) of interrupt messages (MSI, MSI-X)
+        self.msi: list[tuple[int, int, int]] = []         # (address, data, writes received before it)
+        self.last_msi_after = 0
+        self.intx = 0                 # virtual wire INTA
+        self.drs = 0                  # DRS Messages received
+        self.need_drs = False         # the Endpoint supports DRS: checks its place
+        self.flit_ep = False          # the Endpoint captures its Segment: check the Completer Segment
+        self.cpl_hook = None          # completion to the Endpoint -> changed one, or None: not sent (error injection)
+        self.messages: list[tuple[int, int]] = []     # (Message Code, Requester ID) in order of arrival
 
     def _err(self, msg: str) -> None:
         self.errors.append(msg)
@@ -106,7 +121,8 @@ class RootComplex:
             t = tlpmod.cfg_read(dest, reg, requester_id=c.rid, tag=r.tag, first_be=r.first_be)
         elif r.kind == "cfgwr":
             dest, reg = r.addr
-            t = tlpmod.cfg_write(dest, reg, r.data, requester_id=c.rid, tag=r.tag, first_be=r.first_be)
+            t = tlpmod.cfg_write(dest, reg, r.data, requester_id=c.rid, tag=r.tag, first_be=r.first_be,
+                                 segment=c.segment)
         elif r.kind == "mrd":
             r.span = read_span(r.addr, r.length_dw, r.first_be, r.last_be)
             t = tlpmod.mem_read(r.addr, r.length_dw, requester_id=c.rid, tag=r.tag, first_be=r.first_be,
@@ -147,6 +163,8 @@ class RootComplex:
             a5 = fields.unpack("ohc_a5", tl.ohc[:4])
             status, la_lo = a5["cpl_status"], a5["lower_addr_lo"]
         lower = (h["lower_addr"] << 2) | la_lo
+        if d0["ohc"] & 1 and self.ep_id is not None and self.flit_ep and a5["cpl_seg"] != c_seg(self):
+            self._err(f"Completer Segment {a5['cpl_seg']:02x}h, expected {c_seg(self):02x}h")
         r = self.outstanding.get(h["tag"])
         if r is None:
             self._err(f"Unexpected Completion: tag {h['tag']}")
@@ -162,6 +180,8 @@ class RootComplex:
             r.status = status
             self._finish(r)
             return
+        if r.kind in ("cfgrd", "cfgwr") and self.need_drs and not self.drs:
+            self._err("a Configuration Request was completed before the DRS Message (§2.3.1, §6.22.1)")
         if r.kind == "cfgwr":
             if tl.payload:
                 self._err("CfgWr completion with data")
@@ -210,6 +230,9 @@ class RootComplex:
         self.stats["ep_req"] += 1
         tl = tlpmod.Tlp.from_bytes(t)
         name = fields.tlp_type_info(d0["tlp_type"])["name"]
+        if d0["tlp_type"] & 0x38 == 0x30:
+            self._message(tl, d0)
+            return
         if name not in ("MRD32", "MRD64", "MWR32", "MWR64"):
             self.log.info("Endpoint sent %s (ignored)", name)
             return
@@ -220,12 +243,54 @@ class RootComplex:
             a1 = fields.unpack("ohc_a1", tl.ohc[:4])
             fbe, lbe = a1["first_be"], a1["last_be"]
         if name.startswith("MWR"):
+            if any(a <= addr < a + n for a, n in self.msi_ranges):
+                # §7.7.1.5: a DWORD write with all bytes enabled
+                if d0["length"] != 1 or fbe != 0xF or lbe or h["ep"]:
+                    self._err(f"interrupt message to {addr:#x}: length {d0['length']}, byte enables {fbe:x} / {lbe:x}")
+                self.last_msi_after = self.stats["ep_mwr"]
+                self.msi.append((addr, int.from_bytes(tl.payload, "little"), self.last_msi_after))
+                return
+            self.stats["ep_mwr"] += 1
             write_request(self.host, addr, tl.payload, fbe, lbe)
             return
         n = d0["length"] or 1024
         for c in read_completions(self.host, addr, n, fbe, lbe, mps=self.cfg.mps):
-            self.tl.send(tlpmod.completion(self.cfg.rid, h["requester_id"], h["tag"], c["byte_count"],
-                                           c["lower_addr"], c["data"]))
+            # TC and Attr are those of the request (§2.2.9)
+            t = tlpmod.completion(self.cfg.rid, h["requester_id"], h["tag"], c["byte_count"], c["lower_addr"],
+                                  c["data"], tc=d0["tc"], attr=d0["attr"]).to_bytes()
+            if self.cpl_hook is not None:
+                t = self.cpl_hook(t)
+            if t is not None:
+                self.tl.send(t)
+
+    # Message Code -> routing r[2:0] of the messages an Endpoint may send here (Tables 2-21, 2-24)
+    MSG_ROUTE = {0x30: 0, 0x31: 0, 0x33: 0, 0x20: 4, 0x24: 4}
+
+    def _message(self, tl, d0: dict) -> None:
+        h = fields.unpack("tlp_msg", tl.hdr)
+        code = h["msg_code"]
+        if code == 0x7F and h["msg_dw2"] & 0xFFFF == 0x0001 and h["msg_dw3"] >> 24 == 0x08:
+            # Device Readiness Status (§2.2.8.6.2, Figure 2-52): Msg, local, TC0, no Attributes
+            if d0["tlp_type"] != 0x34 or d0["tc"] or d0["attr"] or d0["length"] or h["ep"] or h["msg_dw2"] >> 16 \
+                    or h["msg_dw3"] & 0xFFFFFF:
+                self._err(f"DRS Message with wrong fields: {h}")
+            if self.need_drs and self.stats["ep_req"] + self.stats["cpl"] != 1 and self.drs == 0:
+                self._err("the DRS Message is not the first TLP after DL_Up")
+            self.drs += 1
+            return
+        if code not in self.MSG_ROUTE:
+            self._err(f"unexpected Message, code {code:02x}h")
+        elif d0["tlp_type"] != 0x30 | self.MSG_ROUTE[code]:
+            self._err(f"Message {code:02x}h with Type {d0['tlp_type']:02x}h")
+        if d0["tc"] or d0["length"] or d0["attr"] or d0["ohc"] or h["ep"] or h["msg_dw2"] or h["msg_dw3"] or tl.payload:
+            self._err(f"Message {code:02x}h: a field that must be 0 is not: {h}")
+        if self.ep_id is not None and h["requester_id"] != self.ep_id:
+            self._err(f"Message Requester ID {h['requester_id']:04x} != {self.ep_id:04x}")
+        if code in (0x20, 0x24):
+            if self.intx == (code == 0x20):
+                self._err(f"Message {code:02x}h does not change the state of INTA")
+            self.intx = int(code == 0x20)
+        self.messages.append((code, h["requester_id"]))
 
     # =============================================================== running sequences
     def start(self, gen) -> None:
@@ -269,6 +334,7 @@ class RootComplex:
     def enumerate_ep(self):
         """Generator: enumerate the Endpoint at bus ep_bus. Results in self.enum."""
         self.enum = e = {}       # a new enumeration starts from nothing (e.g. after a Hot Reset)
+        self.intx = 0            # DL_Down takes the virtual wires back (§2.2.8.1)
         self.ep_id = None        # not known until the first CfgWr (again after a reset of the Endpoint)
         r = yield self.cfg_rd(0x00)
         if r.status != CPL_SC:
@@ -396,13 +462,19 @@ class RootComplex:
         r = yield self.cfg_rd(0x04)
         if (r.dw & 0x6) != 0x6:
             self._err("Memory Space / Bus Master Enable did not stick")
+        # BARs of the MSI-X Table and PBA (§7.7.2.3): not for ordinary traffic
+        cx = e["caps"].get(CAP_MSIX)
+        if cx is not None:
+            r = yield self.cfg_rd(cx + 4)
+            r2 = yield self.cfg_rd(cx + 8)
+            e["msix_bars"] = {r.dw & 7, r2.dw & 7}
         e["done"] = True
 
     # =============================================================== random traffic
     def random_rw(self, n: int, rng: random.Random, max_reads: int = 16, max_len_dw: int | None = None,
                   write_frac: float = 0.5, results: dict | None = None):
         """Generator: n random MRd / MWr to the assigned BARs, checked against a shadow memory."""
-        bars = self.enum.get("bars", [])
+        bars = [b for b in self.enum.get("bars", []) if b["index"] not in self.enum.get("msix_bars", ())]
         if not bars:
             self._err("random_rw: no BARs assigned")
             return

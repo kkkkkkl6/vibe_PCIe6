@@ -17,6 +17,7 @@
 // Not built: coefficient requests of our own (the answers to them are), RxEqTraining, Retimer extension.
 module p6_eq
   import p6_mac_pkg::*;
+  import p6_link_regs_pkg::*;
 #(
     parameter int unsigned NL         = 4,
     parameter bit          IS_DSP     = 1'b0,
@@ -67,7 +68,9 @@ module p6_eq
     output logic                 cnt_clr_o,     // pulse: restart the count of 32 TS (§4.2.5.3)
     output logic                 eieos_req_o,   // pulse: 65536 TS without an EIEOS
     output logic [NL-1:0]        tx_precode_o,
-    output logic                 rx_precode_o
+    output logic                 rx_precode_o,
+    // for the configuration space
+    output eq_sts_t [1:0]        sts_o
 );
 
   // ---- times in 16 ns units (1 ms = 62500)
@@ -424,6 +427,60 @@ module p6_eq
       end else if (done_o) start_rej_q <= '0;
     end
   end
+  // ---- 32.0 / 64.0 GT/s Status Registers (§7.7.6.4, §7.7.7.4) and the presets received (§7.7.6.9, §7.7.7.5)
+  logic [1:0] sc_q, s1_q, s2_q, s3_q;
+  logic [1:0][NL-1:0][3:0] upre_q;
+  logic in_eq_q;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      sc_q    <= '0;
+      s1_q    <= '0;
+      s2_q    <= '0;
+      s3_q    <= '0;
+      upre_q  <= '1;
+      in_eq_q <= 1'b0;
+    end else begin
+      in_eq_q <= in_eq_i;
+      if (detect_i) begin                          // §4.2.7.1.1
+        sc_q <= '0;
+        s1_q <= '0;
+        s2_q <= '0;
+        s3_q <= '0;
+      end else if (in_eq_i) begin
+        if (!in_eq_q) begin                        // cleared on entry (§4.2.7.4.2.1.1, §4.2.7.4.2.2.1)
+          sc_q[r64] <= 1'b0;
+          s1_q[r64] <= 1'b0;
+          s2_q[r64] <= 1'b0;
+          s3_q[r64] <= 1'b0;
+        end
+        if (ph_new && ph_q == 2'd1) s1_q[r64] <= 1'b1;
+        if (ph_new && ph_q == 2'd2) s2_q[r64] <= 1'b1;
+        if (done_o) begin                          // from Phase 3, or (Upstream Port) already from Phase 1
+          s1_q[r64] <= 1'b1;
+          s3_q[r64] <= ph_q == 2'd3;
+        end
+        if (done_o || fail_o) sc_q[r64] <= 1'b1;
+      end
+      // captured from EQ TS2, and from requests with Use Preset = 1
+      for (int l = 0; l < int'(NL); l++) begin
+        if (take_i && take_v_i[l]) upre_q[take64_i][l] <= take_pre_i[l];
+        else if (rq_new[l] && last_q[l].use_pre) upre_q[r64][l] <= last_q[l].preset;
+      end
+    end
+  end
+  always_comb begin
+    for (int r = 0; r < 2; r++) begin
+      sts_o[r].complete = sc_q[r];
+      sts_o[r].ph1 = s1_q[r];
+      sts_o[r].ph2 = s2_q[r];
+      sts_o[r].ph3 = s3_q[r];
+      sts_o[r].precode_on = txpre_q[r][0];
+      sts_o[r].precode_req = PRECODE[r];
+      sts_o[r].preset = '1;
+      for (int l = 0; l < int'(NL); l++) sts_o[r].preset[l] = upre_q[r][l];
+    end
+  end
+
   assign tx_precode_o = rate_i == RATE_2G5 ? '0 : txpre_q[r64];
   assign rx_precode_o = rate_i != RATE_2G5 && rxpre_q[r64];
 

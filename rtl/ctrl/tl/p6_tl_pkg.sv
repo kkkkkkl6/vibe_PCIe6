@@ -121,6 +121,20 @@ package p6_tl_pkg;
     data_credits = 9'((pdw + 11'd3) >> 2);
   endfunction
 
+  // first and last enabled byte of a DW (a zero-length read: byte 0)
+  function automatic logic [1:0] low_be(input logic [3:0] be);
+    low_be = be[0] ? 2'd0 : be[1] ? 2'd1 : be[2] ? 2'd2 : be[3] ? 2'd3 : 2'd0;
+  endfunction
+  function automatic logic [1:0] high_be(input logic [3:0] be);
+    high_be = be[3] ? 2'd3 : be[2] ? 2'd2 : be[1] ? 2'd1 : 2'd0;
+  endfunction
+
+  // Byte Count of a memory read (Table 2-40): from the first to the last enabled byte; a zero-length read counts as 1
+  function automatic logic [12:0] rd_bytes(input logic [9:0] len, input logic [3:0] fbe, input logic [3:0] lbe);
+    rd_bytes = (len == 10'd1) ? 13'(high_be(fbe)) - 13'(low_be(fbe)) + 13'd1 :
+               ((len == 10'd0) ? 13'd4096 : {1'b0, len, 2'b00}) - 13'(low_be(fbe)) - (13'd3 - 13'(high_be(lbe)));
+  endfunction
+
   /* verilator lint_on UNUSEDPARAM */
   /* verilator lint_on UNUSEDSIGNAL */
 

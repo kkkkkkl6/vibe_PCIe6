@@ -22,7 +22,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, ReadOnly, RisingEdge
 
 from dv.common.runner import run_cocotb
-from dv.test.core.app_agent import BEAT_DW, K_CPL, K_CPLD, K_MRD, K_MWR, hdr_pack
+from dv.test.core.app_agent import BEAT_DW, K_CPL, K_CPLD, K_MRD, K_MSG, K_MWR, hdr_pack, hdr_unpack
 from dv.vip.tl.tl import fc_class, tlp_credits
 from refmodel import fields
 from refmodel import flit as flitmodel
@@ -31,6 +31,7 @@ from refmodel.fc import SharedRx
 from refmodel.tlp import size_dw
 
 OWN = 0x0100
+SEG = 0xA7                 # our Segment: in every completion with OHC-A5 (§2.2.9.2)
 
 
 class _Ports:
@@ -59,7 +60,7 @@ def _small_tlp(rng: random.Random, i: int) -> tuple[dict, bytes, bytes]:
         return h, b"", tlpmod.mem_read(addr, 1, OWN, tag).to_bytes()
     rid, bc, la = rng.randrange(1 << 16), rng.randint(1, 4096), rng.randrange(0, 128, 4)
     h = dict(kind=K_CPL, len=0, tag=tag, req_id=rid, byte_count=bc, lower_addr=la, cpl_status=0)
-    return h, b"", tlpmod.completion(OWN, rid, tag, bc, la).to_bytes()
+    return h, b"", tlpmod.completion(OWN, rid, tag, bc, la, cpl_seg=SEG).to_bytes()
 
 
 def _app_tlp(rng: random.Random, i: int) -> tuple[dict, bytes, bytes]:
@@ -89,7 +90,7 @@ def _app_tlp(rng: random.Random, i: int) -> tuple[dict, bytes, bytes]:
     tc, attr = rng.randrange(8), rng.randrange(8)
     h = dict(kind=K_CPLD if n else K_CPL, tc=tc, attr=attr, len=n, tag=tag, req_id=rid, byte_count=bc,
              lower_addr=la, cpl_status=st)
-    return h, data, tlpmod.completion(OWN, rid, tag, bc, la, data, st, tc, attr).to_bytes()
+    return h, data, tlpmod.completion(OWN, rid, tag, bc, la, data, st, tc, attr, SEG).to_bytes()
 
 
 def _check_packing(area: bytes, rem: int, errs: list) -> int:
@@ -136,12 +137,14 @@ async def tl_tx_random(dut):
         adv.update(NP=(0, 0), CPL=(0, 0))    # infinite (Table 3-2 row 3): no credit stall leaves gaps
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     dut.rst_n.value = 0
-    for s in ("app_valid", "app_sop", "app_eop", "app_hdr", "app_data", "ic_valid", "ic_hdr", "ic_data", "fc_init",
+    for s in ("app_valid", "app_sop", "app_eop", "app_hdr", "app_data", "ic_valid", "ic_hdr", "ic_data", "cp_valid", "cp_hdr", "cp_data", "fc_init",
               "fc_init_val", "fc_upd_valid", "fc_upd", "fc_opt_valid", "fc_opt", "tx_tlp_ready", "bme"):
         getattr(d, s).value = 0
     d.dl_up.value = 1
     d.own_id.value = OWN
+    d.own_seg.value = SEG
     d.bme.value = 1
+    d.rd_free.value = 1
     await ClockCycles(dut.clk, 3)
     dut.rst_n.value = 1
     # InitFC (shared, scale 01b): P, NP, Cpl
@@ -187,13 +190,30 @@ async def tl_tx_random(dut):
     ics = []
     for i in range(n_app // 4):
         st = rng.choice([0, 0, 1])
-        data = rng.getrandbits(32) if st == 0 and rng.random() < 0.5 else None
+        ndw = rng.choice([1, 1, 2])
+        data = rng.getrandbits(32 * ndw) if st == 0 and rng.random() < 0.6 else None
+        la = rng.randrange(128) if data is not None and ndw == 2 else 0
         rid, tag = rng.randrange(1 << 16), rng.randrange(1 << 14)
-        h = dict(kind=K_CPLD if data is not None else K_CPL, len=1 if data is not None else 0, tag=tag, req_id=rid,
-                 byte_count=4, cpl_status=st)
-        exp = tlpmod.completion(OWN, rid, tag, 4, 0, (data or 0).to_bytes(4, "little") if data is not None else b"",
-                                status=st).to_bytes()
+        h = dict(kind=K_CPLD if data is not None else K_CPL, len=ndw if data is not None else 0, tag=tag, req_id=rid,
+                 byte_count=4, cpl_status=st, lower_addr=la)
+        exp = tlpmod.completion(OWN, rid, tag, 4, la, (data or 0).to_bytes(4 * ndw, "little") if data is not None else b"",
+                                status=st, cpl_seg=SEG).to_bytes()
+        if data is None and rng.random() < 0.3:             # the completion of a MRdLk is a CplLk (§6.5.2)
+            h["tlp_type"] = 0x0B
+            exp = b"\x0b" + exp[1:]
         ics.append((h, data or 0, exp))
+    # core Posted TLPs: messages without data and 1-DW writes (MSI), in order among themselves
+    cps = []
+    for i in range(n_app // 4):
+        if rng.random() < 0.6:
+            code = rng.choice([0x30, 0x31, 0x33, 0x20])
+            route = 4 if code == 0x20 else 0
+            cps.append((dict(kind=K_MSG, tlp_type=0x30 | route, tag=code), 0,
+                        tlpmod.message(code, route=route, requester_id=OWN).to_bytes()))
+        else:
+            a, v = rng.choice([rng.getrandbits(32), rng.getrandbits(64) | 1 << 40]) & ~3, rng.getrandbits(32)
+            cps.append((dict(kind=K_MWR, addr=a, len=1, first_be=0xF, last_be=0), v,
+                        tlpmod.mem_write(a, v.to_bytes(4, "little"), requester_id=OWN).to_bytes()))
     rx = {}
     for k in ("P", "NP", "CPL"):
         rx[(k, "H")], rx[(k, "D")] = SharedRx(8), SharedRx(12)
@@ -203,7 +223,26 @@ async def tl_tx_random(dut):
     got: list[bytes] = []
     buffered: deque = deque()          # received TLPs not yet freed (receiver buffer)
     sent_order: list[tuple[str, int]] = []
-    done = {"app": False, "ic": False}
+    done = {"app": False, "ic": False, "cp": False}
+
+    rd_log: list[tuple[str, int]] = []       # reads taken and sent, by Tag
+
+    async def reads():
+        """p6_tl_cpl_track's side: a read waits while its Tag is in use; each one taken is reported once when it goes."""
+        while True:
+            d.rd_free.value = int(rng.random() < 0.7)
+            await ReadOnly()
+            h = hdr_unpack(int(d.app_hdr.value))
+            rd = int(d.app_valid.value) and int(d.app_sop.value) and h["kind"] == K_MRD
+            if rd and not int(d.rd_free.value) and int(d.app_ready.value):
+                errs.append("a read was taken while its Tag is in use")
+            if int(d.rd_take.value) != int(rd and int(d.app_ready.value)):
+                errs.append("rd_take is wrong")
+            if int(d.rd_take.value):
+                rd_log.append(("take", h["tag"]))
+            if int(d.rd_sent.value):
+                rd_log.append(("sent", int(d.rd_sent_tag.value)))
+            await RisingEdge(dut.clk)
 
     async def drive_app():
         for i, (h, data, _) in enumerate(app):
@@ -239,6 +278,21 @@ async def tl_tx_random(dut):
                     break
             d.ic_valid.value = 0
         done["ic"] = True
+
+    async def drive_cp():
+        for h, data, _ in cps:
+            await ClockCycles(dut.clk, rng.randint(0, 20))
+            d.cp_hdr.value = hdr_pack(**h)
+            d.cp_data.value = data
+            d.cp_valid.value = 1
+            while True:
+                await ReadOnly()
+                ok = int(d.cp_ready.value)
+                await RisingEdge(dut.clk)
+                if ok:
+                    break
+            d.cp_valid.value = 0
+        done["cp"] = True
 
     async def take_flits():
         ext = flitmodel.TlpExtractor()
@@ -285,18 +339,23 @@ async def tl_tx_random(dut):
 
     cocotb.start_soon(take_flits())
     cocotb.start_soon(drive_ic())
+    cocotb.start_soon(drive_cp())
+    cocotb.start_soon(reads())
     await drive_app()
     for _ in range(400):
         await ClockCycles(dut.clk, 100)
-        if done["ic"] and len(got) == len(app) + len(ics):
+        if done["ic"] and done["cp"] and len(got) == len(app) + len(ics) + len(cps):
             break
     assert not errs, errs[:5]
-    assert len(got) == len(app) + len(ics), (len(got), len(app) + len(ics))
+    assert len(got) == len(app) + len(ics) + len(cps), (len(got), len(app) + len(ics) + len(cps))
     # every application TLP, byte for byte, in order within its class; core completions likewise
     exp_by = {"P": deque(), "NP": deque(), "CPL": deque()}
     for _, _, e in app:
         exp_by[fc_class(e)].append(e)
     exp_ic = deque(e for _, _, e in ics)
+    tags = [h["tag"] for h, _, _ in app if h["kind"] == K_MRD]
+    assert [t for k, t in rd_log if k == "take"] == tags == [t for k, t in rd_log if k == "sent"], "reads taken / sent"
+    exp_cp = deque(e for _, _, e in cps)
     app_cpl = exp_by["CPL"]
     p_seen = 0
     p_total_before = {}
@@ -310,8 +369,11 @@ async def tl_tx_random(dut):
     for t in got:
         k = fc_class(t)
         if k == "P":
-            assert t == exp_by["P"].popleft(), "Posted TLP differs or out of order"
-            p_seen += 1
+            if exp_by["P"] and t == exp_by["P"][0]:
+                exp_by["P"].popleft()
+                p_seen += 1
+            else:
+                assert exp_cp and t == exp_cp.popleft(), "Posted TLP differs or out of order"
         elif k == "NP":
             e = exp_by["NP"].popleft()
             assert t == e, "Non-Posted TLP differs or out of order"

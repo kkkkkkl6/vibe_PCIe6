@@ -43,6 +43,7 @@ class Equalizer:
         self.log: list[tuple] = []       # (rate, lane, request, accepted, figure of merit) of our requests
         self.best: dict[tuple[int, int], tuple] = {}         # (rate, lane) -> (request, figure of merit) kept
         self.answered: dict[tuple[int, int], list] = {}      # (rate, lane) -> [(request, accepted)] of the partner
+        self.last_preset: dict[tuple[int, int], int] = {}    # (rate, lane) -> last preset asked for
         self.phases: list[tuple[int, int]] = []              # (rate, phase) in order
         self.reset()
 
@@ -318,6 +319,8 @@ class Equalizer:
             else:
                 key = self.plan[i].pop()
             self.req[i] = (key, rst)
+            if key[0] == "preset":
+                self.last_preset[(self.p.rate, i)] = key[1]
         self.t_req, self.n_sent, self.t_rx2 = self.p.port.now(), 0, None
         self.p._free_eieos(rst)
 

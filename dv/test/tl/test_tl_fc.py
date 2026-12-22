@@ -160,6 +160,22 @@ async def fc_tx_illegal_init(dut):
     assert seen, "illegal InitFC not flagged"
     assert not int(dut.ok_o.value) >> 2 & 1, "01b/0 must not be read as infinite"
     assert int(dut.ok_o.value) & 1
+    # an UpdateFC with another scale than InitFC: Flow Control Protocol Error (§2.6.1), and its value is not used.
+    # 16 data credits: P is allowed with 64 credits; the bad update would lower the limit to 4
+    await RisingEdge(dut.clk)
+    dut.need_d_i.value = 16
+    for scale, hdr, data, err in ((2, 1, 1, 1), (1, 8, 64, 0)):
+        await RisingEdge(dut.clk)
+        dut.upd_i.value = fields.pack("dllp_fc", fc_kind=0x8, shared=1, hdr_scale=scale, hdr_fc=hdr, data_scale=1,
+                                      data_fc=data)
+        dut.upd_valid_i.value = 1
+        await RisingEdge(dut.clk)
+        dut.upd_valid_i.value = 0
+        await ReadOnly()
+        assert int(dut.fc_err_o.value) == err, f"scale {scale}: error {int(dut.fc_err_o.value)}"
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+        assert int(dut.ok_o.value) & 1, "the credit limit was taken from an UpdateFC with the wrong scale"
 
 
 @pytest.mark.parametrize("k", [1, 2, 3])

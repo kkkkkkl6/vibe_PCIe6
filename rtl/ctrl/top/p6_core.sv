@@ -3,11 +3,14 @@
 // other (docs/design/tl_arch.md). The Transaction Layer and the configuration registers are held in
 // reset while Physical LinkUp = 0 (DL_Inactive, which includes Hot Reset): for an Upstream Port
 // DL_Down is handled as a reset (§2.9.1, §6.6.1). They leave reset long before DL_Up, so no early
-// TLP is missed.
+// TLP is missed. Errors of all layers go to p6_err, which sets the AER registers and sends the error
+// messages (docs/design/err_arch.md). Sticky registers are reset by rst_n only (§7.4).
 module p6_core
   import p6_mac_pkg::*;
   import p6_fields_pkg::*;
   import p6_tl_pkg::*;
+  import p6_err_pkg::*;
+  import p6_link_regs_pkg::*;
 #(
     parameter int unsigned NUM_LANES      = 4,
     parameter bit          LANE_REVERSAL  = 1'b1,
@@ -28,7 +31,8 @@ module p6_core
     parameter logic [15:0] VENDOR_ID      = 16'h1234,
     parameter logic [15:0] DEVICE_ID      = 16'h0006,
     parameter int unsigned BAR0_BITS      = 20,
-    parameter int unsigned BAR2_BITS      = 12
+    parameter int unsigned BAR2_BITS      = 12,
+    parameter int unsigned NUM_IRQ        = 16      // interrupt sources and vectors: 1, 2, 4, 8, 16 or 32
 ) (
     input  logic                     pclk,
     input  logic                     rst_n,
@@ -63,6 +67,11 @@ module p6_core
     input  logic                     app_tx_eop,
     input  tl_hdr_t                  app_tx_hdr,
     input  logic [32*BEAT_DW-1:0]    app_tx_data,
+    // a read of the application got no completion in time (pulse): its Tag is free again
+    output logic                     app_cpl_tmo,
+    output logic [13:0]              app_cpl_tmo_tag,
+    // interrupt sources of the application (levels): INTx, MSI or MSI-X, as software enables
+    input  logic [NUM_IRQ-1:0]       app_irq,
     // application RX
     output logic                     app_rx_valid,
     input  logic                     app_rx_ready,
@@ -89,6 +98,7 @@ module p6_core
     input  logic                     speed_req,      // go to the highest common rate (level)
     output logic                     hot_reset,      // LTSSM in Hot Reset (received from the Root Port)
     // events (pulses)
+    output logic                     ev_err_msg,     // an error message was handed to the transmitter
     output logic                     ev_replay,
     output logic                     ev_rx_invalid,
     output logic                     ev_protocol_err,
@@ -111,6 +121,16 @@ module p6_core
   dllp_fc_t rx_upd;
   logic [31:0] rx_ofc;
   logic [6*32-1:0] remote_fc;
+  logic ev_replay_tmo, ev_rx_err;
+  // for the configuration space
+  logic eq_byp_dis, eq_noeq_dis;
+  link_sts_t link_sts;
+  logic [1:0] eq_request;
+  flit_chk_t flit_chk;
+  flitlog_ctl_t flog_ctl;
+  flitlog_sts_t flog_sts;
+  logic [NUM_LANES-1:0] lane_on;
+  logic [4*NUM_LANES-1:0] lane_logical;
 
   /* verilator lint_off PINCONNECTEMPTY */
   p6_link #(
@@ -174,8 +194,8 @@ module p6_core
       .hot_reset           (hot_reset),
       .link_width          (link_width),
       .flit_mode           (flit_mode),
-      .lanes_configured    (),
-      .lane_logical        (),
+      .lanes_configured    (lane_on),
+      .lane_logical        (lane_logical),
       .rx_inverted         (),
       .dl_state            (dl_state),
       .dl_up               (dl_up),
@@ -184,7 +204,7 @@ module p6_core
       .remote_feature      (),
       .remote_fc           (remote_fc),
       .ev_replay           (ev_replay),
-      .ev_timeout          (),
+      .ev_timeout          (ev_replay_tmo),
       .ev_nak_tx           (),
       .ev_sel_nak          (),
       .ev_sel_replay       (),
@@ -192,7 +212,13 @@ module p6_core
       .ev_protocol_err     (ev_protocol_err),
       .ev_rollover         (ev_rollover),
       .ev_seq_tmo          (ev_seq_tmo),
-      .ev_flit_cut         ()
+      .ev_flit_cut         (),
+      .ev_rx_err           (ev_rx_err),
+      .eq_byp_dis          (eq_byp_dis),
+      .eq_noeq_dis         (eq_noeq_dis),
+      .link_sts            (link_sts),
+      .eq_request          (eq_request),
+      .flit_chk            (flit_chk)
   );
   /* verilator lint_on PINCONNECTEMPTY */
 
@@ -208,18 +234,42 @@ module p6_core
       .rst_n_o(tl_rst_n)
   );
 
+  // ------------------------------------------------------------------ Flit Logging (sticky: reset by rst_n only)
+  p6_flit_log #(
+      .NL(NUM_LANES)
+  ) u_flog (
+      .clk           (pclk),
+      .por_n         (rst_n),
+      .chk_i         (flit_chk),
+      .frame_err_i   (ev_rx_err),
+      .rate_i        (rate),
+      .width_i       (link_width),
+      .lane_on_i     (lane_on),
+      .lane_logical_i(lane_logical),
+      .ctl_i         (flog_ctl),
+      .sts_o         (flog_sts)
+  );
+
   // ------------------------------------------------------------------ configuration space
   logic [15:0] own_id;
   logic mse, bme;
   logic [2:0] mps, mrrs;
   logic [63:0] bar0_base;
-  logic [31:0] bar2_base;
+  logic [31:0] bar2_base, bar4_base, msi_pend;
+  p6_intr_pkg::intr_regs_t intr_regs;
   logic cfg_valid, cfg_wr, cfg_ack;
   logic [9:0] cfg_reg;
   logic [3:0] cfg_be;
   logic [31:0] cfg_wdata, cfg_rdata;
   logic [15:0] cfg_dest;
-  logic tl_pending, rx_ur;
+  logic [8:0] cfg_seg;
+  logic [7:0] own_seg;
+  logic rd_pending, cto_dis;
+  err_regs_t err_regs;
+  err_set_t  err_set;
+  tlp_err_t  tlp_err;
+  logic tlp_err_valid, poison_rx, poison_cpl, cpl_ur, cpl_ca, spl_valid;
+  logic [9:0] spl;
 
   /* verilator lint_off PINCONNECTEMPTY */
   p6_cfg #(
@@ -229,49 +279,181 @@ module p6_core
       .SUBSYS_ID (DEVICE_ID),
       .BAR0_BITS (BAR0_BITS),
       .BAR2_BITS (BAR2_BITS),
-      .MAX_WIDTH (NUM_LANES)
+      .MAX_WIDTH (NUM_LANES),
+      .NUM_IRQ   (NUM_IRQ),
+      .EQ_CTRL   (EQ_CTRL)
   ) u_cfg (
       .clk          (pclk),
       .rst_n        (tl_rst_n),  // DL_Down / Hot Reset reset the registers (§2.9.1)
+      .por_n        (rst_n),     // ... except the sticky ones (§7.4)
       .req_valid_i  (cfg_valid),
       .req_wr_i     (cfg_wr),
       .req_reg_i    (cfg_reg),
       .req_be_i     (cfg_be),
       .req_wdata_i  (cfg_wdata),
       .req_dest_i   (cfg_dest),
+      .req_seg_i    (cfg_seg),
       .ack_o        (cfg_ack),
       .rdata_o      (cfg_rdata),
       .link_speed_i (4'(rate + 4'd1)),  // PIPE Rate code 0, 4, 5 -> 1, 5, 6 (2.5, 32, 64 GT/s)
       .link_width_i (6'(link_width)),
       .flit_mode_i  (flit_mode),
-      .tx_pending_i (tl_pending),
-      .ur_det_i     (rx_ur),
+      .dl_up_i      (dl_up),
+      .link_sts_i   (link_sts),
+      .eq_request_i (eq_request),
+      .flog_i       (flog_sts),
+      .flog_o       (flog_ctl),
+      .eq_byp_dis_o (eq_byp_dis),
+      .eq_noeq_dis_o(eq_noeq_dis),
+      .tx_pending_i (rd_pending),
+      .err_regs_o   (err_regs),
+      .err_set_i    (err_set),
+      .poison_rx_i  (poison_rx),
+      .poison_cpl_i (poison_cpl),
+      .cpl_ur_i     (cpl_ur),
+      .cpl_ca_i     (cpl_ca),
+      .spl_valid_i  (spl_valid),
+      .spl_i        (spl),
       .own_id_o     (own_id),
+      .own_seg_o    (own_seg),
       .mse_o        (mse),
       .bme_o        (bme),
       .mps_o        (mps),
       .mrrs_o       (mrrs),
       .bar0_base_o  (bar0_base),
       .bar2_base_o  (bar2_base),
+      .bar4_base_o  (bar4_base),
+      .intr_regs_o  (intr_regs),
+      .msi_pend_i   (msi_pend),
+      .intx_status_i(|app_irq || flog_sts.cnt_int),
+      .cto_dis_o    (cto_dis),
       .ext_tag_en_o (),
       .tag10_en_o   ()
   );
   /* verilator lint_on PINCONNECTEMPTY */
 
+  // ------------------------------------------------------------------ errors
+  logic msg_valid, msg_ready;
+  logic [7:0] msg_code;
+  tl_hdr_t cp_hdr, irq_hdr;
+  logic [31:0] irq_data;
+  logic irq_valid, irq_ready, cp_ready;
+  p6_err u_err (
+      .clk         (pclk),
+      .rst_n       (tl_rst_n),
+      .rx_err_i    (ev_rx_err),
+      .rollover_i  (ev_rollover),
+      .replay_tmo_i(ev_replay_tmo),
+      .dl_proto_i  (ev_protocol_err),
+      .fc_proto_i  (ev_fc_err),
+      .overflow_i  (ev_rx_overflow),
+      .cpl_tmo_i   (app_cpl_tmo),
+      .tlp_valid_i (tlp_err_valid),
+      .tlp_err_i   (tlp_err),
+      .regs_i      (err_regs),
+      .set_o       (err_set),
+      .msg_valid_o (msg_valid),
+      .msg_ready_i (msg_ready),
+      .msg_code_o  (msg_code)
+  );
+  // error messages: Msg, routed to the Root Complex, TC0 (§2.2.8.3)
+  always_comb begin
+    cp_hdr = '0;
+    cp_hdr.kind = K_MSG;
+    cp_hdr.tlp_type = TLP_MSG_RC;
+    cp_hdr.tag = 14'(msg_code);
+  end
+  assign ev_err_msg = msg_valid && msg_ready;
+
+  // ------------------------------------------------------------------ interrupts
+  logic reg_valid, reg_wr;
+  logic [11:0] reg_addr;
+  logic [1:0]  reg_dw;
+  logic [7:0]  reg_be;
+  logic [63:0] reg_wdata, reg_rdata;
+  p6_intr #(
+      .NV(NUM_IRQ)
+  ) u_intr (
+      .clk        (pclk),
+      .rst_n      (tl_rst_n),
+      .irq_i      (app_irq),
+      .core_irq_i (flog_sts.cnt_int),
+      .regs_i     (intr_regs),
+      .msi_pend_o (msi_pend),
+      .reg_valid_i(reg_valid),
+      .reg_wr_i   (reg_wr),
+      .reg_addr_i (reg_addr),
+      .reg_dw_i   (reg_dw),
+      .reg_be_i   (reg_be),
+      .reg_wdata_i(reg_wdata),
+      .reg_rdata_o(reg_rdata),
+      .tx_valid_o (irq_valid),
+      .tx_ready_i (irq_ready),
+      .tx_hdr_o   (irq_hdr),
+      .tx_data_o  (irq_data)
+  );
+  // ------------------------------------------------------------------ Device Readiness Status (§6.22.1)
+  // The Function is ready as soon as the Link is up. The DRS Message goes first after every DL_Up; Configuration
+  // Requests wait until it is queued, so none is answered before it (§2.3.1)
+  logic drs_q;
+  tl_hdr_t drs_hdr;
+  always_ff @(posedge pclk or negedge tl_rst_n) begin
+    if (!tl_rst_n) drs_q <= 1'b0;
+    else if (dl_up && cp_ready) drs_q <= 1'b1;
+  end
+  always_comb begin
+    drs_hdr = '0;
+    drs_hdr.kind = K_MSG;
+    drs_hdr.tlp_type = TLP_MSG_LOCAL;
+    drs_hdr.tag = 14'h7F;                                 // Vendor_Defined Type 1
+    drs_hdr.addr = {32'h0000_0001, 32'h0800_0000};        // Vendor ID 0001h, Subtype 08h (Figure 2-52)
+  end
+
+  // order of the core's Posted TLPs: DRS, error messages, interrupts
+  assign msg_ready = cp_ready && drs_q;
+  assign irq_ready = cp_ready && drs_q && !msg_valid;
+
   // ------------------------------------------------------------------ transmit
   logic ic_valid, ic_ready;
   tl_hdr_t ic_hdr;
-  logic [31:0] ic_data;
+  logic [63:0] ic_data;
   dllp_fc_t [2:0] init_shared;
   assign init_shared[0] = remote_fc[32*3+:32];
   assign init_shared[1] = remote_fc[32*4+:32];
   assign init_shared[2] = remote_fc[32*5+:32];
 
+  // memory reads of the application, until they are completed or time out
+  logic rd_free, rd_take, rd_sent, cpl_chk, cpl_ok;
+  logic [13:0] rd_sent_tag;
+  tl_hdr_t cpl_hdr;
+  p6_tl_cpl_track #(
+      .FAST_SIM(FAST_SIM)
+  ) u_track (
+      .clk        (pclk),
+      .rst_n      (tl_rst_n),
+      .rate_i     (rate),
+      .disable_i  (cto_dis),
+      .req_i      (app_tx_hdr),
+      .req_free_o (rd_free),
+      .req_take_i (rd_take),
+      .sent_i     (rd_sent),
+      .sent_tag_i (rd_sent_tag),
+      .cpl_valid_i(cpl_chk),
+      .cpl_i      (cpl_hdr),
+      .own_id_i   (own_id),
+      .cpl_ok_o   (cpl_ok),
+      .pending_o  (rd_pending),
+      .tmo_o      (app_cpl_tmo),
+      .tmo_tag_o  (app_cpl_tmo_tag)
+  );
+
+  /* verilator lint_off PINCONNECTEMPTY */
   p6_tl_tx u_tx (
       .clk           (pclk),
       .rst_n         (tl_rst_n),
       .dl_up_i       (dl_up),
       .own_id_i      (own_id),
+      .own_seg_i     (own_seg),
       .bme_i         (bme),
       .app_valid_i   (app_tx_valid),
       .app_ready_o   (app_tx_ready),
@@ -279,10 +461,18 @@ module p6_core
       .app_eop_i     (app_tx_eop),
       .app_hdr_i     (app_tx_hdr),
       .app_data_i    (app_tx_data),
+      .rd_free_i     (rd_free),
+      .rd_take_o     (rd_take),
+      .rd_sent_o     (rd_sent),
+      .rd_sent_tag_o (rd_sent_tag),
       .ic_valid_i    (ic_valid),
       .ic_ready_o    (ic_ready),
       .ic_hdr_i      (ic_hdr),
       .ic_data_i     (ic_data),
+      .cp_valid_i    (!drs_q || msg_valid || irq_valid),
+      .cp_ready_o    (cp_ready),
+      .cp_hdr_i      (!drs_q ? drs_hdr : msg_valid ? cp_hdr : irq_hdr),
+      .cp_data_i     ((!drs_q || msg_valid) ? 32'd0 : irq_data),
       .fc_init_i     (dl_up),
       .fc_init_val_i (init_shared),
       .fc_upd_valid_i(rx_upd_valid),
@@ -293,9 +483,10 @@ module p6_core
       .tx_tlp_valid_o(tx_tlp_valid),
       .tx_tlp_o      (tx_tlp),
       .tx_tlp_ready_i(tx_tlp_ready),
-      .pending_o     (tl_pending),
+      .pending_o     (),
       .sent_o        (tx_tlp_count)
   );
+  /* verilator lint_on PINCONNECTEMPTY */
 
   // ------------------------------------------------------------------ receive
   /* verilator lint_off PINCONNECTEMPTY */
@@ -319,6 +510,7 @@ module p6_core
       .mps_i         (mps),
       .bar0_base_i   (bar0_base),
       .bar2_base_i   (bar2_base),
+      .bar4_base_i   (bar4_base),
       .app_valid_o   (app_rx_valid),
       .app_ready_i   (app_rx_ready),
       .app_sop_o     (app_rx_sop),
@@ -332,8 +524,17 @@ module p6_core
       .cfg_be_o      (cfg_be),
       .cfg_wdata_o   (cfg_wdata),
       .cfg_dest_o    (cfg_dest),
+      .cfg_seg_o     (cfg_seg),
+      .cfg_go_i      (drs_q),
       .cfg_ack_i     (cfg_ack),
       .cfg_rdata_i   (cfg_rdata),
+      .reg_valid_o   (reg_valid),
+      .reg_wr_o      (reg_wr),
+      .reg_addr_o    (reg_addr),
+      .reg_dw_o      (reg_dw),
+      .reg_be_o      (reg_be),
+      .reg_wdata_o   (reg_wdata),
+      .reg_rdata_i   (reg_rdata),
       .ic_valid_o    (ic_valid),
       .ic_ready_i    (ic_ready),
       .ic_hdr_o      (ic_hdr),
@@ -341,14 +542,24 @@ module p6_core
       .alloc_h_o     (alloc_h),
       .alloc_d_o     (alloc_d),
       .fi2_o         (),
+      .cpl_chk_o     (cpl_chk),
+      .cpl_hdr_o     (cpl_hdr),
+      .cpl_ok_i      (cpl_ok),
+      .err_valid_o   (tlp_err_valid),
+      .err_o         (tlp_err),
+      .poison_rx_o   (poison_rx),
+      .poison_cpl_o  (poison_cpl),
+      .cpl_ur_o      (cpl_ur),
+      .cpl_ca_o      (cpl_ca),
+      .spl_valid_o   (spl_valid),
+      .spl_o         (spl),
       .ev_malformed_o(ev_malformed),
-      .ev_ur_o       (rx_ur),
+      .ev_ur_o       (ev_ur),
       .ev_msg_o      (ev_msg),
       .ev_overflow_o (ev_rx_overflow),
       .ev_prefix_o   (ev_prefix)
   );
   /* verilator lint_on PINCONNECTEMPTY */
-  assign ev_ur = rx_ur;
 
   // dedicated InitFC values (Zero, per Table 3-2 row 4) are not used: only shared credits are
   logic unused;

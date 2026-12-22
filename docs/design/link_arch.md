@@ -89,9 +89,8 @@ MAC ↔ flit layer: the MAC takes `tx_flit` when a flit starts on the wire (`tx_
 
 | Feature | Spec | Milestone |
 |---|---|---|
-| Flit_Marker (nullified / poisoned TLPs), PTM bit | Table 4-19 | M7, M9 |
+| Flit_Marker (nullified / poisoned TLPs), PTM bit | Table 4-19 | Tier 2 |
 | Retry buffers for x16 at 64 GT/s: the full rate needs about 256 flits (`RETRY_DEPTH`; checked by `x16_64g_line_rate`). The default is 16 flits in flip-flops; with it the sender waits for Acks (correct, slower) | — | M11 (SRAM) |
-| Data Link Protocol Error logging into AER | 6.2 | M9 (pulsed on `ev_protocol_err` now) |
 
 ## 4. Data Link Layer (§3.2–3.4)
 

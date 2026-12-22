@@ -93,7 +93,11 @@ module p6_tl_fc_tx
   logic upd_ok;
   logic [1:0] upd_c;
   assign upd_c = upd_i.fc_kind[1:0];
-  assign upd_ok = upd_valid_i && upd_i.shared && upd_i.fc_kind inside {4'h8, 4'h9, 4'hA} && inited_q;
+  // the scale must be the one of InitFC (§2.6.1): otherwise a Flow Control Protocol Error, and the values are not used
+  logic upd_sh, scale_bad;
+  assign upd_sh = upd_valid_i && upd_i.shared && upd_i.fc_kind inside {4'h8, 4'h9, 4'hA} && inited_q;
+  assign scale_bad = upd_i.hdr_scale != scale_q[2*upd_c] || upd_i.data_scale != scale_q[2*upd_c+1];
+  assign upd_ok = upd_sh && !scale_bad;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -132,9 +136,8 @@ module p6_tl_fc_tx
             limit_q[2*upd_c] <= 16'(upd_i.hdr_fc) << fshift(scale_q[2*upd_c]);
           if (!inf_q[2*upd_c+1])
             limit_q[2*upd_c+1] <= 16'(upd_i.data_fc) << fshift(scale_q[2*upd_c+1]);
-          if (upd_i.hdr_scale != scale_q[2*upd_c] || upd_i.data_scale != scale_q[2*upd_c+1])
-            fc_err_o <= 1'b1;
         end
+        if (upd_sh && scale_bad) fc_err_o <= 1'b1;
         if (opt_valid_i) begin  // Optimized_Update_FC: shared NP header, P header, P data
           if (!inf_q[2]) limit_q[2] <= 16'(opt_i.shared_np_hdr_fc) << fshift(scale_q[2]);
           if (!inf_q[0]) limit_q[0] <= 16'(opt_i.shared_p_hdr_fc) << fshift(scale_q[0]);
@@ -191,8 +194,7 @@ module p6_tl_fc_tx
           assume (((f_new[i] - cons_q[i]) & fmask(i[0], scale_q[i])) <= (fmask(i[0], scale_q[i]) >> 1));
         end
   end
-  // scale fields in updates match the initial ones (§3.4.2); Optimized_Update_FC only with scale 01b
-  always_comb if (upd_ok) assume (upd_i.hdr_scale == scale_q[2*upd_c] && upd_i.data_scale == scale_q[2*upd_c+1]);
+  // Optimized_Update_FC only with scale 01b
   always_comb if (opt_valid_i && inited_q) assume (scale_q[0] == 2'd1 && scale_q[1] == 2'd1 && scale_q[2] == 2'd1);
   // initial values are legal advertisements: infinite (00b/0) or a scale with a value, at most
   // 2^([Field Size]-1) - 1 credits (Table 3-3)

@@ -62,6 +62,10 @@ module p6_ltssm
     input  logic                  retrain_i,        // go to Recovery (level or pulse, taken in L0)
     input  logic                  speed_req_i,      // go to the highest common rate (level, taken in L0)
     input  logic                  hot_reset_req_i,  // Downstream Port: start / hold a Hot Reset
+    // 32.0 GT/s Control Register: Equalization Bypass / No Equalization Needed Disable (§7.7.6.3)
+    input  logic                  byp_dis_i,
+    input  logic                  noeq_dis_i,
+    output logic [1:0]            enh_o,            // Enhanced Link Behavior Control last received (Table 4-25)
     // equalization (p6_eq)
     input  logic                  eq_done_i,        // Recovery.Equalization is over
     input  logic                  eq_fail_i,        // ... by a timeout
@@ -169,6 +173,9 @@ module p6_ltssm
   logic dsc_q;                   // directed_speed_change
   logic csr_q;                   // changed_speed_recovery
   logic noeq_q;                  // No Equalization Needed negotiated: equalization_done_* are 1b
+  // what we advertise: 10b No Equalization Needed includes 01b Equalization Bypass (Table 4-25)
+  logic [1:0] eq_ctrl, enh_q;
+  assign eq_ctrl = byp_dis_i ? 2'b00 : (EQ_CTRL == 2'b10 && noeq_dis_i) ? 2'b01 : EQ_CTRL;
   logic byp_q;                   // Equalization Bypass negotiated: 8 and 16 GT/s count as done
   logic eq32_q, eq64_q;          // equalization_done_32GT_data_rate, equalization_done_64GT_data_rate
   logic start_eq_q;              // start_equalization_w_preset
@@ -861,8 +868,8 @@ module p6_ltssm
         // §4.2.7.3.6, LinkUp = 0b: both sides advertised No Equalization Needed and 32 GT/s or more
         // both: equalization_done_* = 1b. Else both at least Equalization Bypass: 8 and 16 GT/s are done
         if (st_q == ST_CFG_COMPLETE && st_d == ST_CFG_IDLE && !link_up_q && p_speeds inside {5'h17, 5'h1F}) begin
-          noeq_q <= SPEED_CHANGE && EQ_CTRL == 2'b10 && rx_noeq;
-          byp_q  <= SPEED_CHANGE && EQ_CTRL inside {2'b01, 2'b10} && rx_byp && !(EQ_CTRL == 2'b10 && rx_noeq);
+          noeq_q <= SPEED_CHANGE && eq_ctrl == 2'b10 && rx_noeq;
+          byp_q  <= SPEED_CHANGE && eq_ctrl inside {2'b01, 2'b10} && rx_byp && !(eq_ctrl == 2'b10 && rx_noeq);
         end
         case (st_d)
           ST_DETECT_QUIET: begin
@@ -1041,7 +1048,7 @@ module p6_ltssm
   // TS symbol 5, Training Control: Hot Reset [0] in Hot Reset (TS1), and in the TS2 of
   // Recovery.RcvrCfg of a Downstream Port directed to Hot Reset in Flit Mode (§4.2.7.4.4)
   // Enhanced Link Behavior Control [7:6] in Polling and Configuration with LinkUp = 0 (Table 4-25)
-  assign ctrl_o = {(SPEED_CHANGE && !link_up_q && !hot_reset_o) ? EQ_CTRL : 2'b00, 5'd0,
+  assign ctrl_o = {(SPEED_CHANGE && !link_up_q && !hot_reset_o) ? eq_ctrl : 2'b00, 5'd0,
                    st_tx == ST_HOT_RESET || (IS_DSP && flit_en_q && st_q == ST_RCV_CFG && hot_reset_req_i)};
   assign hot_reset_o = st_q == ST_HOT_RESET;
   // §4.2.3.4.2.1.1: the flit layer enters the IDLE Flit Handshake Phase with Configuration.Idle
@@ -1058,6 +1065,14 @@ module p6_ltssm
   assign link_num_o = link_q;
   assign noeq_o = noeq_q;
   assign byp_o = byp_q;
+  assign enh_o = enh_q;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) enh_q <= '0;
+    else if (st_q == ST_DETECT_QUIET) enh_q <= '0;
+    else if (!link_up_q && st_q inside {ST_POLLING_ACTIVE, ST_POLLING_CONFIG, ST_CFG_LW_START, ST_CFG_LW_ACCEPT,
+                                        ST_CFG_LN_WAIT, ST_CFG_LN_ACCEPT, ST_CFG_COMPLETE})
+      for (int l = 0; l < int'(NL); l++) if (ts_valid_i[l]) enh_q <= ts_i[l].ctrl[7:6];
+  end
   // equalization
   assign tb_o = tb;
   assign eq_next_o = start_eq_q;

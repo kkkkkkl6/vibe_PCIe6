@@ -3,6 +3,7 @@
 -f rtl/ctrl/flit/flit.f
 -f rtl/ctrl/mac/mac.f
 rtl/ctrl/common/p6_fields_pkg.sv
+rtl/ctrl/err/p6_link_regs_pkg.sv
 rtl/ctrl/mac/p6_mac_pkg.sv
 rtl/ctrl/mac/p6_rx_align.sv
 rtl/ctrl/mac/p6_rx_symalign.sv

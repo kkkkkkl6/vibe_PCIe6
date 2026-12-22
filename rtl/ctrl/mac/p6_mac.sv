@@ -87,12 +87,18 @@ module p6_mac
     output logic                     to_detect,
     output logic                     rx_code_err,
     output logic                     rx_flit_cut,
-    output logic                     rx_misalign
+    output logic                     rx_link_err,    // pulse: Framing Error in L0 (Receiver Error, Table 4-48)
+    output logic                     rx_misalign,
+    // configuration space
+    input  logic                     eq_byp_dis,     // 32.0 GT/s Control Register
+    input  logic                     eq_noeq_dis,
+    output p6_link_regs_pkg::link_sts_t link_sts,
+    output logic [1:0]               eq_request      // Link Equalization Request: {64, 32} GT/s
 );
 
   localparam int unsigned NL = NUM_LANES;
 
-  logic rate_ok, hs, rate64, tx_quiet;
+  logic rate_ok, hs, rate64, tx_quiet, frame_err;
   logic [3:0] want_rate;
   assign hs = rate != RATE_2G5;
   assign rate64 = rate == RATE_64G;
@@ -355,6 +361,9 @@ module p6_mac
   assign ts_cnt_clr = lt_cnt_clr || eq_cnt_clr;
   assign eq_used = byp;
 
+  assign frame_err = hs && |(hs_ferr & cfg_mask);
+  assign rx_link_err = frame_err && ltssm_state == ST_L0;
+  assign eq_request = {2{eq_req}} & {rate64, hs && !rate64};
   p6_ltssm #(
       .NL           (NL),
       .IS_DSP       (IS_DSP),
@@ -384,7 +393,7 @@ module p6_mac
       .idle_flit_i   (idle_flit),
       .bad_flit_i    (bad_flit),
       .idle_word_i   (idle_word),
-      .frame_err_i   (hs && |(hs_ferr & cfg_mask)),
+      .frame_err_i   (frame_err),
       .retrain_i     (retrain),
       .speed_req_i   (speed_req && (noeq || byp)),
       .eq_done_i     (eq_done),
@@ -398,6 +407,9 @@ module p6_mac
       .eq_take_pre_o (eq_take_pre),
       .eq_take_prec_o(eq_take_prec),
       .eq_ts2_o      (eq_ts2),
+      .byp_dis_i     (eq_byp_dis),
+      .noeq_dis_i    (eq_noeq_dis),
+      .enh_o         (link_sts.enh_ctrl),
       .eq_req_o      (eq_req),
       .eq_block_o    (eq_block),
       .hot_reset_req_i(hot_reset_req),
@@ -484,7 +496,8 @@ module p6_mac
       .cnt_clr_o   (eq_cnt_clr),
       .eieos_req_o (eq_eieos_req),
       .tx_precode_o(tx_precode),
-      .rx_precode_o(rx_precode)
+      .rx_precode_o(rx_precode),
+      .sts_o       (link_sts.eq)
   );
   /* verilator lint_on PINCONNECTEMPTY */
 

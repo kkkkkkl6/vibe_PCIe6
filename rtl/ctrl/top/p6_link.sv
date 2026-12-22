@@ -92,7 +92,14 @@ module p6_link
     output logic                     ev_protocol_err,
     output logic                     ev_rollover,
     output logic                     ev_seq_tmo,     // 256 / 512 flits in the Sequence Number Handshake
-    output logic                     ev_flit_cut
+    output logic                     ev_flit_cut,
+    output logic                     ev_rx_err,      // Receiver Error (Framing Error in L0)
+    // configuration space (§7.7.6 to §7.7.8)
+    input  logic                     eq_byp_dis,
+    input  logic                     eq_noeq_dis,
+    output p6_link_regs_pkg::link_sts_t link_sts,
+    output logic [1:0]               eq_request,
+    output p6_link_regs_pkg::flit_chk_t flit_chk
 );
 
   logic [8*256-1:0] tx_flit, rx_flit;
@@ -156,7 +163,12 @@ module p6_link
       .to_detect       (),
       .rx_code_err     (),
       .rx_flit_cut     (ev_flit_cut),
-      .rx_misalign     ()
+      .rx_link_err     (ev_rx_err),
+      .rx_misalign     (),
+      .eq_byp_dis      (eq_byp_dis),
+      .eq_noeq_dis     (eq_noeq_dis),
+      .link_sts        (link_sts),
+      .eq_request      (eq_request)
   );
   /* verilator lint_on PINCONNECTEMPTY */
 
@@ -219,6 +231,7 @@ module p6_link
       .ev_sel_replay_o  (ev_sel_replay),
       .ev_rx_invalid_o  (ev_rx_invalid),
       .ev_protocol_err_o(ev_protocol_err),
+      .chk_o            (flit_chk),
       .rollover_o       (ev_rollover),
       .seq_tmo_o        (ev_seq_tmo)
   );

@@ -74,6 +74,7 @@ class TransactionLayer:
         self.log = logging.getLogger(f"vip.{name}.tl")
         self.rng = random.Random(self.cfg.seed)
         self.errors: list[str] = []
+        self.break_credits = False
         self.stats = dict(tx_tlps=0, rx_tlps=0, credit_stalls=0, rx_overflow=0, updatefc_tx=0, updatefc_rx=0)
         self.sent_log: list[bytes] = []      # TLPs in the order they went into flits
         self.queued_log: list[bytes] = []    # TLPs in the order send() was called
@@ -158,6 +159,9 @@ class TransactionLayer:
             return False                          # an older Posted TLP is still queued (§2.4.1)
         h, d = tlp_credits(b)
         if not (self.tx_fc[(k, "H")].can_send(h) and self.tx_fc[(k, "D")].can_send(d)):
+            if k == "P" and self.break_credits:
+                self.stats["over_credit"] = self.stats.get("over_credit", 0) + 1
+                return True                       # error injection: sent without credits
             self.stats["credit_stalls"] += 1
             return False
         return True
@@ -170,8 +174,9 @@ class TransactionLayer:
             if self._eligible(k):
                 b, _ = self.q[k].popleft()
                 h, d = tlp_credits(b)
-                self.tx_fc[(k, "H")].consume(h)
-                self.tx_fc[(k, "D")].consume(d)
+                for part, n in (("H", h), ("D", d)):
+                    if self.tx_fc[(k, part)].can_send(n):   # always, unless break_credits
+                        self.tx_fc[(k, part)].consume(n)
                 if k == "P":
                     self.p_sent += 1
                 return b

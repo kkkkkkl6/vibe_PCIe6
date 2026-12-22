@@ -1,7 +1,8 @@
 // Transaction Layer transmit path (Flit Mode, VC0).
 //   1. Application TLPs (decoded header + payload beats) are encoded into a Flit Mode Header Base
 //      + OHC and stored whole (header entry + payload beats) in the Posted, Non-Posted or Completion
-//      queue. The core's own completions (config, UR) go into a separate small queue.
+//      queue. The core's own completions (config, UR) go into a separate small queue; its Posted TLPs
+//      (messages, MSI) share the Posted queue with the application, so they stay in order with its writes.
 //   2. Ordering (§2.4.1): each NP / Cpl entry carries the number of Posted TLPs queued before it and
 //      may leave only after that many Posted TLPs were sent. Posted TLPs may pass NP and Cpl.
 //   3. Arbiter: Posted, then completions, then Non-Posted, among heads allowed by ordering and by the
@@ -25,6 +26,7 @@ module p6_tl_tx
     input  logic                   rst_n,
     input  logic                   dl_up_i,       // queues and credits reset while DL is down
     input  logic [15:0]            own_id_i,
+    input  logic [7:0]             own_seg_i,     // Completer Segment (00h: not captured)
     input  logic                   bme_i,
     // application TLPs
     input  logic                   app_valid_i,
@@ -33,11 +35,21 @@ module p6_tl_tx
     input  logic                   app_eop_i,
     input  tl_hdr_t                app_hdr_i,
     input  logic [32*BEAT_DW-1:0]  app_data_i,
-    // core completions (config, UR): header + at most 1 DW of data
+    // memory reads: p6_tl_cpl_track keeps them until they are completed
+    input  logic                   rd_free_i,     // the Tag of the read offered now is free
+    output logic                   rd_take_o,     // the read offered now is taken
+    output logic                   rd_sent_o,     // a read goes out (pulse) ...
+    output logic [13:0]            rd_sent_tag_o, // ... with this Tag
+    // core completions (config, UR, MSI-X registers): header + at most 2 DW of data
     input  logic                   ic_valid_i,
     output logic                   ic_ready_o,
     input  tl_hdr_t                ic_hdr_i,
-    input  logic [31:0]            ic_data_i,
+    input  logic [63:0]            ic_data_i,     // 1 or 2 DW
+    // core Posted TLPs: Msg without data (Type in tlp_type, Message Code in tag[7:0]) or MWr of 1 DW
+    input  logic                   cp_valid_i,
+    output logic                   cp_ready_o,
+    input  tl_hdr_t                cp_hdr_i,
+    input  logic [31:0]            cp_data_i,
     // credits
     input  logic                   fc_init_i,
     input  dllp_fc_t [2:0]         fc_init_val_i,
@@ -55,7 +67,7 @@ module p6_tl_tx
     output logic [31:0]            sent_o         // TLPs sent (wraps)
 );
 
-  localparam int unsigned PRE_DW = 6;  // Header Base + OHC (+ 1 DW of data for core completions)
+  localparam int unsigned PRE_DW = 6;  // Header Base + OHC (+ data of core TLPs)
 
   typedef struct packed {
     logic [32*PRE_DW-1:0] pre;      // bus order, DW 0 in [31:0]
@@ -85,12 +97,13 @@ module p6_tl_tx
 
   // encode() reads only the header fields that the TLP kind uses
   /* verilator lint_off UNUSEDSIGNAL */
-  function automatic entry_t encode(input tl_hdr_t h, input logic [15:0] id, input logic [7:0] stamp,
-                                    input logic [31:0] data, input logic core);
+  function automatic entry_t encode(input tl_hdr_t h, input logic [15:0] id, input logic [7:0] seg,
+                                    input logic [7:0] stamp, input logic [63:0] data, input logic core);
     entry_t e;
     tlp_mem32_t m32;
     tlp_mem64_t m64;
     tlp_cpl_t   cp;
+    tlp_msg_t   ms;
     ohc_a1_t    a1;
     ohc_a5_t    a5;
     logic       need_a1, need_a5, is64;
@@ -108,6 +121,7 @@ module p6_tl_tx
     a1.last_be = h.last_be;
     a5 = '0;
     a5.cpl_status = h.cpl_status;
+    a5.cpl_seg = seg;    // §2.2.9.2
     a5.lower_addr_lo = h.lower_addr[1:0];
     case (h.kind)
       K_MRD, K_MWR: begin
@@ -141,11 +155,28 @@ module p6_tl_tx
           if (need_a1) e.pre = put_dws(e.pre, 3, {96'd0, a1}, 1);
           e.pre_dw = need_a1 ? 3'd4 : 3'd3;
         end
-        e.pay_dw = (h.kind == K_MWR) ? pdw : 11'd0;
+        if (core) begin  // core write (MSI): its 1 DW of data sits after the header
+          e.pre[32*e.pre_dw+:32] = data[31:0];
+          e.pre_dw = e.pre_dw + 3'd1;
+          e.pay_dw = '0;
+        end else e.pay_dw = (h.kind == K_MWR) ? pdw : 11'd0;
+      end
+      K_MSG: begin
+        ms = '0;
+        ms.tlp_type = h.tlp_type;
+        ms.tc = h.tc;
+        ms.requester_id = id;
+        ms.msg_code = h.tag[7:0];
+        ms.msg_dw2 = h.addr[63:32];
+        ms.msg_dw3 = h.addr[31:0];
+        e.pre = put_dws(e.pre, 0, ms, 4);
+        e.pre_dw = 3'd4;
+        e.pay_dw = '0;
       end
       default: begin  // K_CPL, K_CPLD
         cp = '0;
-        cp.tlp_type = (h.kind == K_CPLD) ? TLP_CPLD : TLP_CPL;
+        cp.tlp_type = (h.kind == K_CPLD) ? TLP_CPLD :
+                      (core && h.tlp_type == TLP_CPLLK) ? TLP_CPLLK : TLP_CPL;   // CplLk: UR of a MRdLk (§6.5.2)
         cp.tc = h.tc;
         cp.attr = h.attr;
         cp.length = (h.kind == K_CPLD) ? h.len : 10'd0;
@@ -159,10 +190,11 @@ module p6_tl_tx
         e.pre = put_dws(e.pre, 0, {32'd0, cp}, 3);
         if (need_a5) e.pre = put_dws(e.pre, 3, {96'd0, a5}, 1);
         e.pre_dw = need_a5 ? 3'd4 : 3'd3;
-        if (core) begin  // core completion: its 1 DW of data sits after the header
+        if (core) begin  // core completion: its 1 or 2 DW of data sit after the header (at most 3 + 1 + 2 DW)
           if (h.kind == K_CPLD) begin
-            e.pre[32*e.pre_dw+:32] = data;
-            e.pre_dw = e.pre_dw + 3'd1;
+            if (need_a5) e.pre[32*4+:64] = data;
+            else e.pre[32*3+:64] = data;
+            e.pre_dw = e.pre_dw + 3'(h.len[1:0]);
           end
           e.pay_dw = '0;
         end else e.pay_dw = (h.kind == K_CPLD) ? pdw : 11'd0;
@@ -177,7 +209,7 @@ module p6_tl_tx
   // q index: 0 P, 1 NP, 2 Cpl (application), 3 core completions
   logic [3:0]        hq_push, hq_pop, hq_full, hq_empty;
   entry_t [3:0]      hq_head;
-  entry_t            app_entry, ic_entry;
+  entry_t            app_entry, ic_entry, cp_entry;
   logic [2:0]        dq_push, dq_pop, dq_full, dq_empty;
   logic [2:0][32*BEAT_DW-1:0] dq_head;
 
@@ -199,22 +231,28 @@ module p6_tl_tx
   logic has_data, is_req, beat_ok;
   assign has_data = hdr_now.kind inside {K_MWR, K_CPLD};
   assign is_req = hdr_now.kind inside {K_MRD, K_MWR};
-  assign beat_ok = dl_up_i && !hq_full[q_now] && (!has_data || !dq_full[q_now]) && (!is_req || bme_i);
+  assign beat_ok = dl_up_i && !hq_full[q_now] && (!has_data || !dq_full[q_now]) && (!is_req || bme_i) &&
+                   (hdr_now.kind != K_MRD || rd_free_i);
   assign app_ready_o = beat_ok;
 
   logic app_fire;
   assign app_fire = app_valid_i && app_ready_o;
-  assign app_entry = encode(hdr_now, own_id_i, p_queued_q, 32'd0, 1'b0);
-  assign ic_entry = encode(ic_hdr_i, own_id_i, p_queued_q, ic_data_i, 1'b1);
+  assign rd_take_o = app_fire && hdr_now.kind == K_MRD;
+  assign app_entry = encode(hdr_now, own_id_i, own_seg_i, p_queued_q, 64'd0, 1'b0);
+  assign ic_entry = encode(ic_hdr_i, own_id_i, own_seg_i, p_queued_q, ic_data_i, 1'b1);
+  assign cp_entry = encode(cp_hdr_i, own_id_i, own_seg_i, p_queued_q, {32'd0, cp_data_i}, 1'b1);
 
   always_comb begin
     hq_push = '0;
     dq_push = '0;
     if (app_fire && app_eop_i) hq_push[q_now] = 1'b1;
+    if (cp_valid_i && cp_ready_o) hq_push[0] = 1'b1;
     if (app_fire && has_data) dq_push[q_now] = 1'b1;
     if (ic_valid_i && ic_ready_o) hq_push[3] = 1'b1;
   end
   assign ic_ready_o = dl_up_i && !hq_full[3];
+  // the Posted queue takes one entry per clock; the application goes first
+  assign cp_ready_o = dl_up_i && !hq_full[0] && !(app_fire && app_eop_i && q_now == 2'd0);
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -253,7 +291,7 @@ module p6_tl_tx
         .rst_n     (rst_n),
         .wr_valid_i(hq_push[q]),
         .wr_ready_o(wr_rdy),
-        .wr_data_i (q == 3 ? ic_entry : app_entry),
+        .wr_data_i (q == 3 ? ic_entry : (q == 0 && cp_valid_i && cp_ready_o) ? cp_entry : app_entry),
         .rd_valid_o(rd_vld),
         .rd_ready_i(hq_pop[q]),
         .rd_data_o (hq_head[q]),
@@ -395,6 +433,8 @@ module p6_tl_tx
     if (pick) hq_pop[sel] = 1'b1;
   end
   assign consume = pick;
+  assign rd_sent_o = pick && sel == 2'd1;
+  assign rd_sent_tag_o = {hq_head[1].pre[32+16+:6], hq_head[1].pre[32+24+:8]};  // header bytes 6, 7
   assign consume_class = (sel == 2'd3) ? 2'd2 : sel;
 
   // segment source and length
