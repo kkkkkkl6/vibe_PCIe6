@@ -90,6 +90,18 @@ package p6_mac_pkg;
   localparam logic [3:0] PD_P0 = 4'd0;
   localparam logic [3:0] PD_P1 = 4'd2;
 
+  // PIPE Rate encodings and the PCLK Rate used with each (PIPE Table 6-5; phy_arch.md §4)
+  localparam logic [3:0] RATE_2G5 = 4'd0;
+  localparam logic [3:0] RATE_32G = 4'd4;
+  localparam logic [3:0] RATE_64G = 4'd5;
+  function automatic logic [4:0] pclk_rate_of(input logic [3:0] r);
+    case (r)
+      RATE_32G: pclk_rate_of = 5'd3;  // 500 MHz
+      RATE_64G: pclk_rate_of = 5'd4;  // 1 GHz
+      default:  pclk_rate_of = 5'd0;  // 62.5 MHz
+    endcase
+  endfunction
+
   function automatic logic is_k(input sym_t s, input logic [7:0] v);
     is_k = s.k && !s.err && s.d == v;
   endfunction

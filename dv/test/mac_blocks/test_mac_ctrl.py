@@ -6,7 +6,7 @@
                 Sets every 1180-1538 Symbol times (§4.2.8.4), Electrical Idle on unused lanes, every
                 flit byte in the right lane order (§4.2.3), Idle data (§4.2.1.2); Electrical Idle entered
                 only through an EIOS, from every mode, for 20 ns or more (§4.2.5.3, Table 8-7)
-  p6_pipe_ctrl  PIPE handshakes against a PHY responder with random delays (PIPE §8.2, §8.3, §8.7)
+  p6_pipe_ctrl  PIPE handshakes against a PHY responder with random delays (PIPE §8.2, §8.3, §8.4.1, §8.7)
   p6_ltssm      scripted partner: the full path to L0 with the transmitter settings expected in each
                 state, every timeout path with its exact length (§4.2.7, FAST_SIM timers), partial
                 receiver detection (§4.2.7.1.2), all-PAD exit (§4.2.7.3.2). Recovery and Hot Reset
@@ -202,9 +202,14 @@ async def pipe_ctrl_random(dut):
     dut.want_p0_i.value = 0
     dut.det_req_i.value = 0
     dut.tx_idle_i.value = 1
+    dut.want_rate_i.value = 0
+    dut.pclk_change_ok_i.value = 0
+    dut.pclk_cur_i.value = 0
     dut.rst_n.value = 0
-    stats = dict(power=0, detect=0)
-    state = dict(pd=2, pend=False, det=False, det_mask=0, want=0, reqs=0, done=0, cyc=0, reset_low=0)
+    stats = dict(power=0, detect=0, rate=0, rate_p0=0)
+    PCLK_OF = {0: 0, 4: 3, 5: 4}             # PCLK Rate for Rate 2.5 / 32 / 64 GT/s (phy_arch.md §4)
+    state = dict(pd=2, pend=False, det=False, det_mask=0, want=0, reqs=0, done=0, cyc=0, reset_low=0,
+                 rate=0, want_rate=0, rpend=False, cur=0)
 
     txi = dict(last=1)                       # tx_idle_i seen by the last clock edge
 
@@ -219,10 +224,64 @@ async def pipe_ctrl_random(dut):
 
     cocotb.start_soon(transmitters())
 
+    async def clock_gen():
+        """PCLK generator: follows pclk_sel_o after a random time."""
+        while True:
+            await FallingEdge(dut.clk)
+            sel = int(dut.pclk_sel_o.value)
+            if sel != state["cur"]:
+                await ClockCycles(dut.clk, rng.randint(1, 8))
+                await FallingEdge(dut.clk)
+                state["cur"] = sel
+                dut.pclk_cur_i.value = sel
+
+    cocotb.start_soon(clock_gen())
+
+    async def rate_change(rate, before):
+        """The PHY's part of a Rate change (PIPE §8.4.1), with the rules for the MAC."""
+        def held(ack):
+            assert int(dut.rate_o.value) == rate and int(dut.pclk_rate_o.value) == PCLK_OF[rate], "Rate not held"
+            assert int(dut.power_down_o.value) == state["pd"], "PowerDown changed during a Rate change"
+            assert not int(dut.tx_detect_rx_o.value), "receiver detection during a Rate change"
+            assert int(dut.rx_standby_o.value) == (state["pd"] == 0), "RxStandby must be 1 in P0"
+            assert int(dut.pclk_change_ack_o.value) == ack, f"PclkChangeAck is not {ack}"
+
+        async def wait(k, ack):
+            for _ in range(k):
+                await FallingEdge(dut.clk)
+                held(ack)
+        assert txi["last"], "Rate changed while a transmitter was not in Electrical Idle"
+        assert before["stby"] or state["pd"] != 0, "Rate changed before RxStandby"
+        assert not state["pend"], "Rate changed while a PowerDown change was pending"
+        old = state["cur"]
+        for _ in range(rng.randint(1, 10)):
+            await wait(1, 0)
+            assert int(dut.pclk_sel_o.value) == old, "PCLK moved before PclkChangeOk"
+        dut.pclk_change_ok_i.value = 1
+        n = 0
+        while not int(dut.pclk_change_ack_o.value):
+            await FallingEdge(dut.clk)
+            held(int(dut.pclk_change_ack_o.value))       # it may rise in any clock
+            n += 1
+            assert n < 50, "no PclkChangeAck"
+        assert state["cur"] == PCLK_OF[rate], "PclkChangeAck before PCLK runs at the new rate"
+        await wait(rng.randint(1, 10), 1)
+        dut.phy_status_i.value = 1
+        await wait(1, 1)
+        dut.phy_status_i.value = 0
+        await wait(rng.randint(0, 3), 1)
+        dut.pclk_change_ok_i.value = 0
+        state["rpend"] = False
+        await FallingEdge(dut.clk)
+        assert not int(dut.pclk_change_ack_o.value) and not int(dut.rx_standby_o.value), "PclkChangeAck / RxStandby held"
+        stats["rate"] += 1
+        stats["rate_p0"] += state["pd"] == 0
+
     async def phy():
         """PIPE PHY side: PhyStatus after reset, after each PowerDown change, after receiver detect."""
         released = False
         while True:
+            before = dict(stby=int(dut.rx_standby_o.value) if released else 0)
             await RisingEdge(dut.clk)
             await Timer(1, unit="ps")
             state["cyc"] += 1
@@ -236,7 +295,11 @@ async def pipe_ctrl_random(dut):
                 dut.phy_status_i.value = 0
                 continue
             pd = int(dut.power_down_o.value)
-            if pd != state["pd"]:
+            if int(dut.rate_o.value) != state["rate"]:
+                assert pd == state["pd"], "Rate and PowerDown changed together"
+                state["rate"], state["rpend"] = int(dut.rate_o.value), True
+                await rate_change(state["rate"], before)
+            elif pd != state["pd"]:
                 assert pd == 0 or txi["last"], "P0 left while a transmitter was not in Electrical Idle"
                 assert not state["pend"], "PowerDown changed while a change was pending"
                 assert not int(dut.tx_detect_rx_o.value), "PowerDown changed during receiver detection"
@@ -271,7 +334,11 @@ async def pipe_ctrl_random(dut):
             if int(dut.det_done_o.value):
                 assert int(dut.det_mask_o.value) == state["det_mask"], "detected lanes differ from RxStatus"
                 state["done"] += 1
+            if int(dut.rate_ok_o.value):
+                assert int(dut.rate_o.value) == state["want_rate"] and not state["rpend"], \
+                    "rate_ok without the requested Rate in effect"
             if int(dut.pwr_ok_o.value):
+                assert not state["rpend"], "pwr_ok during a Rate change"
                 assert int(dut.power_down_o.value) == (0 if state["want"] else 2) and not state["pend"], \
                     "pwr_ok without the requested PowerDown in effect"
 
@@ -289,6 +356,14 @@ async def pipe_ctrl_random(dut):
         if r < 0.3:
             state["want"] = rng.randrange(2)
             dut.want_p0_i.value = state["want"]
+        elif 0.5 <= r < 0.75:
+            state["want_rate"] = rng.choice((0, 4, 5))
+            dut.want_rate_i.value = state["want_rate"]
+            if rng.random() < 0.3:         # the request is changed or taken back at once
+                await ClockCycles(dut.clk, rng.randint(1, 3))
+                await FallingEdge(dut.clk)
+                state["want_rate"] = rng.choice((0, 4, 5))
+                dut.want_rate_i.value = state["want_rate"]
         elif r < 0.5:
             dut.det_req_i.value = 1
             state["reqs"] += 1
@@ -299,11 +374,12 @@ async def pipe_ctrl_random(dut):
     await FallingEdge(dut.clk)
     state["want"] = 0
     dut.want_p0_i.value = 0
-    await ClockCycles(dut.clk, 400)
-    assert stats["power"] > 20 and stats["detect"] > 5, stats
+    await ClockCycles(dut.clk, 600)
+    assert int(dut.rate_ok_o.value) and int(dut.pwr_ok_o.value), "a change did not finish"
+    assert stats["power"] > 20 and stats["detect"] > 5 and stats["rate_p0"] > 5 and stats["rate"] > stats["rate_p0"], stats
     assert state["done"] == stats["detect"] and state["done"] >= 1
-    dut._log.info("%d PowerDown changes, %d detections (%d requests)", stats["power"], stats["detect"],
-                  state["reqs"])
+    dut._log.info("%d PowerDown changes, %d detections (%d requests), %d Rate changes (%d in P0)", stats["power"],
+                  stats["detect"], state["reqs"], stats["rate"], stats["rate_p0"])
 
 
 # =============================================================================== p6_ltssm

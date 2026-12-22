@@ -1,15 +1,19 @@
 # MAC control blocks: PIPE handshakes (p6_pipe_ctrl), transmit unit sequencing (p6_tx), flit word
 # counter (p6_rx_data, width constant while collecting), comma lock window (p6_rx_align).
-# Full proof by k-induction, one task per block.
+# Full proof by k-induction, one task per block. pipe_ctrl_bmc searches the same properties from reset with
+# a short Reset# count, deep enough for whole PowerDown and Rate changes (a failure gives a real trace).
 [tasks]
 pipe_ctrl
+pipe_ctrl_bmc
 tx
 rx_data
 rx_align
 
 [options]
-mode prove
-depth 6
+pipe_ctrl_bmc: mode bmc
+pipe_ctrl_bmc: depth 20
+~pipe_ctrl_bmc: mode prove
+~pipe_ctrl_bmc: depth 6
 
 [engines]
 smtbmc bitwuzla
@@ -18,6 +22,8 @@ smtbmc bitwuzla
 plugin -i slang
 pipe_ctrl: read_slang -D FORMAL -G NL=2 p6_mac_pkg.sv p6_pipe_ctrl.sv --top p6_pipe_ctrl
 pipe_ctrl: prep -top p6_pipe_ctrl
+pipe_ctrl_bmc: read_slang -D FORMAL -G NL=2 -G RESET_CYCLES=1 p6_mac_pkg.sv p6_pipe_ctrl.sv --top p6_pipe_ctrl
+pipe_ctrl_bmc: prep -top p6_pipe_ctrl
 tx: read_slang -D FORMAL -G NL=2 p6_mac_pkg.sv p6_8b10b_pkg.sv p6_enc_8b10b.sv p6_scrambler.sv p6_tx.sv --top p6_tx
 tx: prep -top p6_tx
 rx_data: read_slang -D FORMAL -G NL=2 p6_mac_pkg.sv p6_scrambler.sv p6_rx_data.sv --top p6_rx_data

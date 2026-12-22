@@ -243,6 +243,18 @@ The receive path finds and checks everything, but is not yet connected into `p6_
 
 **Electrical Idle entry, all rates.** `p6_tx`, `p6_tx32` and `p6_tx64` send one EIOS (§4.2.5.3) on the Lanes that were sending, then stay in Electrical Idle for at least 20 ns, even when the mode or the Lane mask changes meanwhile. `p6_pipe_ctrl` leaves P0 only when TxElecIdle is 1 on every Lane (PIPE Table 6-5: Electrical Idle is required in P1; monitor check PIPE-EI). Checked by `test_tx_eios` (2.5 GT/s), `test_tx32` and `test_tx64`, and proven in `p6_mac_ctrl`, `p6_tx32` and `p6_tx64`. This includes the way to Detect: only Lanes on which no Receiver was detected may skip the EIOS (§4.2.7.1.2).
 
+**Rate change (`p6_pipe_ctrl`, PIPE §8.4.1, PCLK as PHY input).** Built and checked as a block; `p6_mac` still asks for 2.5 GT/s only.
+
+| Step | Controller | Waits for |
+|---|---|---|
+| 1 | RxStandby = 1 (in P0) | TxElecIdle = 1 on every Lane |
+| 2 | Rate and PCLK Rate change together | PclkChangeOk |
+| 3 | `pclk_sel_o` = new PCLK Rate | Clock generator: `pclk_cur_i` equal |
+| 4 | PclkChangeAck = 1 | PhyStatus, then PclkChangeOk = 0 |
+| 5 | PclkChangeAck = 0, RxStandby = 0, `rate_ok_o` = 1 | - |
+
+A Rate change goes before a PowerDown change, and no receiver detection runs during it. Checked by `pipe_ctrl_random` against a PHY and a clock generator with random delays (all three rates, in P0 and P1, requests changed or taken back at once), and by the `p6_mac_ctrl` proof (tasks `pipe_ctrl`, `pipe_ctrl_bmc`).
+
 | Open item | State |
 |---|---|
 | Connection into `p6_mac` | Neither path is connected yet; comes with the speed change |

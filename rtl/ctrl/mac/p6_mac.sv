@@ -71,13 +71,14 @@ module p6_mac
 
   // verilator lint_off UNUSEDSIGNAL
   logic unused;
-  assign unused = pclk_change_ok;  // rate change comes in M8
+  logic rate_ok, pclk_change_ack;
+  logic [4:0] pclk_sel;
+  assign unused = ^{rate_ok, pclk_change_ack, pclk_sel};  // used with the speed change of the LTSSM (M8)
   // verilator lint_on UNUSEDSIGNAL
 
-  assign rate       = 4'd0;  // 2.5 GT/s
   assign width      = 3'd3;  // 80 bits
-  assign pclk_rate  = 5'd0;  // 62.5 MHz
-  assign rx_standby = '0;
+  logic rx_stby;
+  assign rx_standby = {NL{rx_stby}};
 
   logic srst_n;
   p6_rst_sync u_rst (
@@ -105,6 +106,15 @@ module p6_mac
       .pipe_reset_n_o(reset_n),
       .power_down_o  (power_down),
       .tx_detect_rx_o(tx_detect_rx),
+      .rate_o        (rate),
+      .pclk_rate_o   (pclk_rate),
+      .rx_standby_o  (rx_stby),
+      .pclk_change_ok_i (pclk_change_ok),
+      .pclk_change_ack_o(pclk_change_ack),
+      .pclk_sel_o    (pclk_sel),
+      .pclk_cur_i    (pclk_sel),
+      .want_rate_i   (RATE_2G5),
+      .rate_ok_o     (rate_ok),
       .phy_status_i  (phy_status),
       .rx_status_i   (rx_status),
       .ready_o       (phy_ready),
