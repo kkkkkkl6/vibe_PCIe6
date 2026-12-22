@@ -97,6 +97,28 @@ package p6_mac_pkg;
     endcase
   endfunction
 
+  // Table 4-21, common clock / SRNS, 128b/130b: flits between Ordered Sets in a Data Stream
+  function automatic logic [8:0] os_flits32(input logic [2:0] wl);
+    case (wl)
+      3'd4: os_flits32 = 9'd374;
+      3'd3: os_flits32 = 9'd187;
+      3'd2: os_flits32 = 9'd93;
+      3'd1: os_flits32 = 9'd46;
+      default: os_flits32 = 9'd23;
+    endcase
+  endfunction
+
+  // Table 4-21, common clock / SRNS, 1b/1b: flits between Ordered Sets in a Data Stream
+  function automatic logic [9:0] os_flits64(input logic [2:0] wl);
+    case (wl)
+      3'd4: os_flits64 = 10'd748;
+      3'd3: os_flits64 = 10'd374;
+      3'd2: os_flits64 = 10'd187;
+      3'd1: os_flits64 = 10'd93;
+      default: os_flits64 = 10'd46;
+    endcase
+  endfunction
+
   // PIPE PowerDown encodings (PIPE Table 6-5)
   localparam logic [3:0] PD_P0 = 4'd0;
   localparam logic [3:0] PD_P1 = 4'd2;

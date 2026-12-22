@@ -178,7 +178,7 @@ class TxModel:
 async def rx_data_random(dut):
     rng = random.Random(cocotb.RANDOM_SEED)
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
-    for s in ("valid_i", "word_i", "skp_i", "mask_i", "logical_i", "wlog2_i", "flit_mode_i"):
+    for s in ("valid_i", "word_i", "skp_i", "plain_i", "mask_i", "logical_i", "wlog2_i", "flit_mode_i"):
         getattr(dut, s).value = 0
     dut.idle_tail_i.value = int.from_bytes(IDLE_FLIT[242:], "little")
     dut.rst_n.value = 0

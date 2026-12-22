@@ -38,6 +38,7 @@ UNITS := \
   p6_rx64_lane:rtl/ctrl/mac/p6_mac.f \
   p6_tx32:dv/test/mac_blocks/tx32.f \
   p6_rx32_lane:dv/test/mac_blocks/rx32.f \
+  p6_rx_hs:dv/test/mac_blocks/rx_hs.f \
   p6_mac:rtl/ctrl/mac/p6_mac.f \
   p6_link:rtl/ctrl/top/p6_link.f \
   p6_cfg:rtl/ctrl/cfg/cfg.f \

@@ -4,6 +4,8 @@
 //     lane k mod width), collects 256 bytes and hands the flit up (flit_o, flit_valid_o). A flit
 //     starts after an Ordered Set; an Ordered Set in the middle of a flit is reported (cut_o).
 //     Flits are also classified as IDLE or not for the LTSSM (Configuration.Idle -> L0).
+//   * plain_i = 1 (32 and 64 GT/s): the words are descrambled already, Ordered Sets have the K flag
+//     and SKP Ordered Sets are not in the stream.
 //   * Non-Flit Mode: reports words of Idle data (00h on all lanes).
 module p6_rx_data
   import p6_mac_pkg::*;
@@ -15,6 +17,7 @@ module p6_rx_data
     input  logic                     valid_i,
     input  sym_t       [NL-1:0][7:0] word_i,
     input  logic                     skp_i,
+    input  logic                     plain_i,
     input  logic       [NL-1:0]      mask_i,
     input  logic       [NL-1:0][3:0] logical_i,   // logical lane of each physical lane
     input  logic       [     2:0]    wlog2_i,     // Link width = 1 << wlog2_i
@@ -41,7 +44,7 @@ module p6_rx_data
   logic [7:0] init, adv;
 
   always_comb begin
-    in_os = prev_marker_q;
+    in_os = prev_marker_q && !plain_i;
     for (int b = 0; b < 8; b++) if (w0[b].k) in_os = 1'b1;
     for (int b = 0; b < 8; b++) begin
       init[b] = is_k(w0[b], K_COM);       // COM: the LFSR is initialized after it
@@ -83,7 +86,7 @@ module p6_rx_data
     for (int l = 0; l < int'(NL); l++) begin
       for (int b = 0; b < 8; b++) begin
         logic [7:0] got;
-        got = word_i[l][b].d ^ ks[8*b+:8];
+        got = word_i[l][b].d ^ (plain_i ? 8'h00 : ks[8*b+:8]);
         if (mask_i[l]) chunk[8*((b<<wlog2_i)+32'(logical_i[l]))+:8] = got;
         if (mask_i[l] && got != 8'h00) all_zero = 1'b0;
       end

@@ -61,17 +61,6 @@ module p6_tx32
     U_EIOS  = 3'd6
   } unit_t;
 
-  // Table 4-21, common clock / SRNS, 128b/130b: flits between Ordered Sets in a Data Stream
-  function automatic logic [8:0] os_flits(input logic [2:0] wl);
-    case (wl)
-      3'd4: os_flits = 9'd374;
-      3'd3: os_flits = 9'd187;
-      3'd2: os_flits = 9'd93;
-      3'd1: os_flits = 9'd46;
-      default: os_flits = 9'd23;
-    endcase
-  endfunction
-
   // Clocks in Electrical Idle after an EIOS: 20 ns (TTX-IDLE-MIN, Table 8-7) at 2 ns each, and one for
   // the word that still carries the end of the EIOS
   localparam logic [5:0] EI_MIN = 6'd11;
@@ -126,7 +115,7 @@ module p6_tx32
       if (unit_q == U_EIOS) begin
         unit = U_EI;                 // always Electrical Idle after an EIOS (§4.2.5.3)
         ulen = EI_MIN;
-      end else if (stream_q && flits_q != os_flits(wlog2_i)) begin
+      end else if (stream_q && flits_q != os_flits32(wlog2_i)) begin
         unit = U_FLIT;
         ulen = 6'd32 >> wlog2_i;
         flits_d = flits_q + 9'd1;
@@ -421,7 +410,7 @@ module p6_tx32
       if (skp_pend_q) assert (unit_q == U_SDS || unit_q == U_EIEOS);
       if (unit_q == U_SDS) assert (skp_pend_q && ctl_q);
       // an Ordered Set slot after exactly os_flits flits of a Data Stream (Table 4-21)
-      if (stream_q) assert (flits_q <= os_flits(f_wl));
+      if (stream_q) assert (flits_q <= os_flits32(f_wl));
       else assert (flits_q == '0);
       // flits only inside a Data Stream; a Data Stream only after the SDS and its Control SKP
       if (unit_q == U_FLIT) assert (stream_q);

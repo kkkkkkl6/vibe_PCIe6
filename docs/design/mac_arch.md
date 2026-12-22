@@ -255,6 +255,18 @@ The receive path finds and checks everything, but is not yet connected into `p6_
 
 A Rate change goes before a PowerDown change, and no receiver detection runs during it. Checked by `pipe_ctrl_random` against a PHY and a clock generator with random delays (all three rates, in P0 and P1, requests changed or taken back at once), and by the `p6_mac_ctrl` proof (tasks `pipe_ctrl`, `pipe_ctrl_bmc`).
 
+**Receive path of the Link (`p6_rx_hs`).** Used at 32 and 64 GT/s: `p6_rx32_lane` / `p6_rx64_lane` per Lane → `p6_rx_deskew` → `p6_rx_data` → flits.
+
+| Item | Value |
+|---|---|
+| Deskew marker | First word of an EIEOS (§4.2.5.12), at least 512 symbol times apart |
+| Skew handled | 5 ns (LRX-SKEW, Table 8-11): 20 symbol times at 32 GT/s, 40 at 64 GT/s. Heads up to 48 symbol times apart are taken as the same EIEOS |
+| Deskew FIFO | 16 words of 8 symbols per Lane |
+| Descrambling | Per Lane, in the Lane receivers; `p6_rx_data` gets `plain_i` = 1 |
+| Lane loses its Data Stream | The started flit is dropped (`cut_o`), no flit comes out until all Lanes have a stream again |
+
+Checked by `dv/test/mac_blocks/test_rx_hs.py`: x1 to x16 at both rates, random Lane order, 0 to 5 ns skew, a skew change between two streams, a Lane that breaks inside a flit (32 GT/s).
+
 **Speed change (`p6_ltssm`, §4.2.7.4).** Built and checked as a block (parameter `SPEED_CHANGE`).
 
 | State | What was added |
@@ -279,9 +291,8 @@ Checked by `test_ltssm_speed`, `test_ltssm_dsp_speed` and `test_ltssm_fixed_rate
 
 | Open item | State |
 |---|---|
-| Connection into `p6_mac` | Neither path is connected yet, and speed change is switched off there |
+| Connection into `p6_mac` | `p6_tx32`, `p6_tx64` and `p6_rx_hs` are not connected yet, and speed change is switched off there |
 | Recovery.Equalization | Not built. EQ TS1 / TS2 and the EC field of TS1 are not looked at in Recovery yet |
 | 5, 8 and 16 GT/s | Not built, but the advertised Supported Link Speeds codes imply them (Table 4-25). With a partner limited to one of these, this port never starts a change; one started by the partner falls back to 2.5 GT/s |
-| Lane-to-Lane deskew at 32 GT/s | The receive Lane gives the marker and stamp; `p6_rx_deskew` is not yet tested with them |
 | Lane Margining | Not built: a Control SKP always carries No Command, and received margin fields are not reported |
 | Received Data Parity | Not checked by the receive Lane |

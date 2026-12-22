@@ -1,0 +1,9 @@
+rtl/ctrl/common/p6_fields_pkg.sv
+rtl/ctrl/mac/p6_mac_pkg.sv
+rtl/ctrl/mac/p6_scrambler.sv
+rtl/ctrl/mac/p6_pam4_dec.sv
+rtl/ctrl/mac/p6_rx32_lane.sv
+rtl/ctrl/mac/p6_rx64_lane.sv
+rtl/ctrl/mac/p6_rx_deskew.sv
+rtl/ctrl/mac/p6_rx_data.sv
+rtl/ctrl/mac/p6_rx_hs.sv

@@ -61,17 +61,6 @@ module p6_tx64
 
   localparam logic [5:0] EI_MIN = 6'd20;  // words of 1 ns in Electrical Idle after an EIOS
 
-  // Table 4-21, common clock / SRNS, 1b/1b: flits between Ordered Sets in a Data Stream
-  function automatic logic [9:0] os_flits(input logic [2:0] wl);
-    case (wl)
-      3'd4: os_flits = 10'd748;
-      3'd3: os_flits = 10'd374;
-      3'd2: os_flits = 10'd187;
-      3'd1: os_flits = 10'd93;
-      default: os_flits = 10'd46;
-    endcase
-  endfunction
-
   unit_t unit_q, unit;
   logic [4:0] widx_q, widx;
   logic [5:0] ulen_q, ulen;
@@ -114,13 +103,13 @@ module p6_tx64
       if (unit_q == U_EIOS) begin
         unit = U_EI;             // always Electrical Idle after an EIOS (§4.2.5.3)
         ulen = EI_MIN;
-      end else if (mode_i == TX_EI && (!stream_q || flits_q == os_flits(wlog2_i))) begin
+      end else if (mode_i == TX_EI && (!stream_q || flits_q == os_flits64(wlog2_i))) begin
         unit = unit_q == U_EI ? U_EI : U_EIOS;
         ulen = unit_q == U_EI ? 6'd1 : 6'd2;
         stream_d = 1'b0;
         skp_pend_d = 1'b0;
         flits_d = '0;
-      end else if (stream_q && flits_q == os_flits(wlog2_i)) begin
+      end else if (stream_q && flits_q == os_flits64(wlog2_i)) begin
         // Ordered Set slot of the Data Stream: SKP, or an EIEOS that ends the stream (and a SKP after)
         flits_d = '0;
         if (mode_i == TX_FLIT) begin
@@ -393,7 +382,7 @@ module p6_tx64
       if (stream_q && unit_q == U_FLIT) assert (blocks_q == 0);
       if (skp_pend_q) assert (unit_q == U_SDS || unit_q == U_EIEOS);
       // an Ordered Set slot after exactly os_flits flits of a Data Stream (Table 4-21)
-      if (stream_q) assert (flits_q <= os_flits(f_wl));
+      if (stream_q) assert (flits_q <= os_flits64(f_wl));
       // flits only inside a Data Stream; a Data Stream only after the SDS pair and its SKP
       if (unit_q == U_FLIT) assert (stream_q);
       if (stream_q) assert (unit_q inside {U_FLIT, U_SKP});

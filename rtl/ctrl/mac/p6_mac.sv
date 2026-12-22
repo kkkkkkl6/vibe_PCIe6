@@ -199,6 +199,7 @@ module p6_mac
       .valid_i    (dk_valid),
       .word_i     (dk_word),
       .skp_i      (dk_skp),
+      .plain_i    (1'b0),
       .mask_i     (cfg_mask),
       .logical_i  (logical),
       .wlog2_i    (wlog2),
