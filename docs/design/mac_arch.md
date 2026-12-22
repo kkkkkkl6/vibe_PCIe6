@@ -18,6 +18,7 @@ The MAC trains the Link to L0 over a PIPE 7.1 SerDes-architecture interface ([ph
 |---|---|---|---|
 | `p6_mac` | `rtl/ctrl/mac/p6_mac.sv` | Top: PIPE ports, status outputs, word strobe (one word per lane every other PCLK) | — |
 | `p6_pipe_ctrl` | `p6_pipe_ctrl.sv` | Reset# and PhyStatus, PowerDown changes (P1 in Detect, P0 after), receiver detection | PIPE §8.2, §8.3, §8.7 |
+| `p6_msgbus` | `p6_msgbus.sv` | One Lane's MAC end of the PIPE message bus: register writes to the PHY, PHY writes and reads of MAC registers. Not connected in `p6_mac` yet (needed by equalization) | PIPE 6.1.4, 8.29.1 |
 | `p6_rx_lane` | `p6_rx_lane.sv` | Per lane: elastic buffer, polarity, symbol lock, 8b/10b decode, Ordered Set alignment, SKP removal, TS parse | 4.2.1, 4.2.5.5, 4.2.8 |
 | `p6_rx_align` | `p6_rx_align.sv` | Finds a comma in the raw 80-bit words and cuts the stream into symbols | 4.2.1.1 |
 | `p6_rx_symalign` | `p6_rx_symalign.sv` | Puts every Ordered Set at symbol 0 of a word; removes SKP Ordered Sets (1–5 SKPs) | 4.2.8.1 |
@@ -148,6 +149,7 @@ Inputs `retrain` (go to Recovery from L0), `speed_req` (level: go to the highest
 | `test_rx_data` | `dv/test/mac_blocks/test_rx_back.py` | `p6_rx_data`: words built as a transmitter sends them (TS, removed SKP, flits striped over logical lanes, scrambled) at x1/x2/x4 with a random lane order. Every flit byte for byte; IDLE Flits flagged; flits cut by an Ordered Set reported; Non-Flit Idle data |
 | `test_tx` | `dv/test/mac_blocks/test_mac_ctrl.py` | `p6_tx`: every output bit decoded per lane by the VIP receiver (comma lock, 8b/10b with disparity, Ordered Sets, descrambling). TS1/TS2 fields per lane, SKP every 1180–1538 symbol times, Electrical Idle on unused lanes, flits rebuilt from the lanes equal the flits taken (x4, x2, x1, random lane order), Idle data 00h |
 | `test_pipe_ctrl` | `dv/test/mac_blocks/test_mac_ctrl.py` | `p6_pipe_ctrl` with a PHY responder with random delays: Reset# held 16 PCLKs, PowerDown changes only after PhyStatus, receiver detection only in P1, detected-lane mask equals RxStatus 011b per lane |
+| `test_msgbus` | `dv/test/mac_blocks/test_msgbus.py` | `p6_msgbus` against a model of the PHY end: write groups in both directions, reads, no write before write_ack, `hold_i` only stops new groups, every broken bus rule is reported |
 | `test_ltssm` | `dv/test/mac_blocks/test_mac_ctrl.py` | `p6_ltssm` with a scripted partner: full path to L0 with the transmitter settings of every state (TS type, PAD / Link / Lane numbers); every timeout (Polling.Active, Polling.Configuration, Linkwidth.Start, each Configuration substate) goes to Detect after exactly its FAST_SIM length; partial receiver detection (same lanes twice → Polling on those lanes, different lanes → Detect); all-PAD TS1 in Linkwidth.Accept → Detect |
 | `test_ltssm_recovery` | `dv/test/mac_blocks/test_mac_ctrl.py` | `p6_ltssm`, M8: Recovery from L0 on a received TS1, when directed and on inferred Electrical Idle (after exactly 128 µs FAST_SIM length); transmitter settings and Training Control in each Recovery state and Hot Reset; one `idle_hs` pulse per Idle substate; Recovery.RcvrLock 24 ms timeout → Detect (silent partner) or Configuration (a TS with our numbers on one lane), then back to L0 with LinkUp held; Recovery.RcvrCfg 48 ms timeout; Configuration.Idle and Recovery.Idle 2 ms timeouts (first to RcvrLock, then Detect); Recovery.Idle → Configuration on Lane PAD; Hot Reset from the TS2 Hot Reset bit (Flit Mode, no IDLE Flit sent first) and from two TS1 with it (Non-Flit), held while the partner sends them, left 2 ms after the last |
 
@@ -158,6 +160,7 @@ Inputs `retrain` (go to Recovery from L0), `speed_req` (level: go to the highest
 | `p6_rx_symalign` | `p6_rx_symalign` | Buffer never over- or under-runs; words go out only with 8 symbols; no symbol lost or reordered between a COM and the next Ordered Set (tracked symbol reaches the output port at its place) |
 | `p6_rx_deskew` | `p6_rx_deskew` (x2) | FIFO occupancy ≤ depth; pops only from non-empty configured lanes; aligned reads take one word from every configured lane; data integrity of a tracked word |
 | `p6_mac_ctrl` | `p6_pipe_ctrl`, `p6_tx`, `p6_rx_data`, `p6_rx_align` | PIPE handshake rules (PowerDown only P0/P1, TxDetectRx only in P1 with nothing pending, no PowerDown change while one is pending); transmit unit lengths and SKP spacing counter, flit taken only at a flit unit start; flit word counter bounds; comma offset inside the window |
+| `p6_msgbus` | `p6_msgbus` | Length and framing of every M2P transaction, no write between write_committed and write_ack, receive buffer bound |
 | `p6_ltssm` | `p6_ltssm` (x2) | Only the allowed state transitions (Figures 4-49 to 4-52, incl. Recovery and Hot Reset); every timeout leads to a state change; LinkUp never in Detect, Polling or Hot Reset, always in L0 and Recovery; an Idle substate goes to RcvrLock at most once before L0 (idle_to_rlock_transitioned); Hot Reset sends TS1 with the Hot Reset bit; Electrical Idle in Detect; configured lanes non-empty and a subset of the detected lanes |
 
 **Known gaps.** Disabled and Loopback are not built (Hot Reset is). The LTSSM block test does not cover Polling.Compliance entry from a received Compliance Receive bit. The Recovery paths of a Downstream Port (DUT as Root Port) are tested over PIPE against the VIP, not by the scripted block test, which plays a Downstream Port partner.
@@ -246,7 +249,7 @@ The receive path finds and checks everything, but is not yet connected into `p6_
 
 **Electrical Idle entry, all rates.** `p6_tx`, `p6_tx32` and `p6_tx64` send one EIOS (§4.2.5.3) on the Lanes that were sending, then stay in Electrical Idle for at least 20 ns, even when the mode or the Lane mask changes meanwhile. `p6_pipe_ctrl` leaves P0 only when TxElecIdle is 1 on every Lane (PIPE Table 6-5: Electrical Idle is required in P1; monitor check PIPE-EI). Checked by `test_tx_eios` (2.5 GT/s), `test_tx32` and `test_tx64`, and proven in `p6_mac_ctrl`, `p6_tx32` and `p6_tx64`. This includes the way to Detect: only Lanes on which no Receiver was detected may skip the EIOS (§4.2.7.1.2).
 
-**Rate change (`p6_pipe_ctrl`, PIPE §8.4.1, PCLK as PHY input).** Built and checked as a block; `p6_mac` still asks for 2.5 GT/s only.
+**Rate change (`p6_pipe_ctrl`, PIPE §8.4.1, PCLK as PHY input).** Used by `p6_mac` for every speed change (section 9).
 
 | Step | Controller | Waits for |
 |---|---|---|

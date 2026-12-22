@@ -1,0 +1,17 @@
+# PIPE message bus, MAC end (p6_msgbus): framing of M2P (length of each transaction, consecutive cycles, zero
+# when idle), no write between write_committed and write_ack, receive buffer bound. The PHY side is free.
+# Full proof by k-induction.
+[options]
+mode prove
+depth 6
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL p6_msgbus.sv --top p6_msgbus
+prep -top p6_msgbus
+
+[files]
+../../rtl/ctrl/mac/p6_msgbus.sv

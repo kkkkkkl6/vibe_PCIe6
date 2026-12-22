@@ -21,5 +21,6 @@ rtl/ctrl/mac/p6_rx32_lane.sv
 rtl/ctrl/mac/p6_rx_hs.sv
 rtl/ctrl/mac/p6_ts_map.sv
 rtl/ctrl/mac/p6_pipe_ctrl.sv
+rtl/ctrl/mac/p6_msgbus.sv
 rtl/ctrl/mac/p6_ltssm.sv
 rtl/ctrl/mac/p6_mac.sv
