@@ -468,7 +468,10 @@ class LinkPartner:
     def _set_flit_link(self) -> None:
         eq = self.eq                               # §4.2.4: who may send DLLPs when equalization is used
         ok = not eq.bypass or (eq.next_rate() is None if eq.dsp else eq.dllp_seen)
-        self.flit_link.set_link(self.link_up, self.state == L0, ok)
+        fl, w = self.flit_link, max(self.width, 1)
+        fl.rate64 = self.rate == R64G
+        fl.flit_ns = {R2G5: 1024.0, R32G: 65.0, R64G: 32.0}[self.rate] / w     # 256 bytes, 10b / 130b / 1b/1b
+        fl.set_link(self.link_up, self.state == L0, ok)
 
     def _watch_dllp(self, dlp: dict) -> None:
         eq = self.eq

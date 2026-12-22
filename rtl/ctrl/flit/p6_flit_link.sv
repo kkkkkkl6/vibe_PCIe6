@@ -1,31 +1,39 @@
-// Flit layer: flit build / check and the Flit Mode retry mechanism (§4.2.3.4.2.1), Standard Nak.
+// Flit layer: flit build / check and the Flit Mode retry mechanism (§4.2.3.4.2.1), Standard and Selective Nak.
 //
 // Transmit: tx_flit_o always holds the next flit. When the MAC takes it (tx_take_i), the next one
 // is decided (Flit Replay Command Rules, replay, Payload or NOP) and built one clock later:
 // DLP bytes, CRC (p6_flit_crc) and ECC (p6_fec_enc). Before L0 the flits are IDLE Flits.
 // Receive: a flit from the MAC is FEC-corrected and CRC-checked (p6_fec_dec, p6_flit_crc), then the
 // IMPLICIT_RX_FLIT_SEQ_NUM and Ack/Nak/Discard rules run, received Acks/Naks purge the TX Retry
-// Buffer and schedule replays, the DLLP goes to the DLL and accepted TLP bytes go up.
+// Buffer and schedule replays, the DLLP goes to the DLL and accepted TLP bytes go up through the
+// RX Retry Buffer (p6_flit_rx_buf).
 //
 // The variable names are the spec's (flags and counters of §4.2.3.4.2.1). The TX Retry Buffer is a
 // circular buffer of the unacknowledged Payload Flits (TLP bytes only); their Flit Sequence Numbers
 // are consecutive, so only the oldest one is stored (head_seq_q). MAX_UNACKNOWLEDGED_FLITS = DEPTH.
 // The IDLE Flit Handshake Phase is entered again when the LTSSM enters Configuration.Idle or
 // Recovery.Idle (idle_hs_i); the retry state is kept. Recovery is requested (rollover_o, seq_tmo_o) on
-// a REPLAY_NUM rollover (§4.2.3.4.2.1.7) and after 256 flits in the Sequence Number Handshake Phase
-// (§4.2.3.4.2.1.2, 8b/10b). Not built yet: Selective Nak (received ones are logged as errors),
-// Flit_Marker.
+// a REPLAY_NUM rollover (§4.2.3.4.2.1.7) and after 256 flits (1b/1b: 512) in the Sequence Number Handshake
+// Phase (§4.2.3.4.2.1.2). Not built yet: Flit_Marker.
+//
+// Choices the spec leaves open (docs/design/link_arch.md §3): a Selective Nak is sent when exactly one Payload
+// Flit is missing and half of the RX Retry Buffer is free; if the buffer fills up while it is outstanding, it
+// becomes a Standard Nak. A Payload Flit that finds the buffer full with no Nak outstanding is treated as an
+// invalid flit. The Nak Ignore Window is 300 ns, and at least NAK_IGNORE flits.
 module p6_flit_link
   import p6_fields_pkg::*;
+  import p6_flit_pkg::*;
 #(
     parameter int unsigned DEPTH          = 16,    // TX Retry Buffer, in flits (power of two)
     parameter int unsigned REPLAY_TIMEOUT = 1500,  // flits (Replay Schedule Rule 0)
-    parameter int unsigned NAK_IGNORE     = 4,     // Nak Ignore Window, in flits sent
-    parameter int unsigned MAX_REPLAY_NUM = 6      // FLIT_REPLAY_NUM rollover at <= 32 GT/s (110b)
+    parameter int unsigned NAK_IGNORE     = 4,     // Nak Ignore Window: least length, in flits sent
+    parameter int unsigned RX_DEPTH       = 16,    // RX Retry Buffer, in flits (power of two)
+    parameter bit          SEL_NAK        = 1'b1   // send Selective Naks
 ) (
     input  logic              clk,
     input  logic              rst_n,
     // from the MAC / LTSSM
+    input  logic [3:0]        rate_i,          // PIPE Rate code
     input  logic              link_up_i,
     input  logic              in_l0_i,
     input  logic              idle_hs_i,       // LTSSM enters Configuration.Idle / Recovery.Idle
@@ -39,6 +47,7 @@ module p6_flit_link
     input  logic [8*236-1:0]  tx_tlp_i,
     output logic              tx_tlp_ready_o,  // pulse: tx_tlp_i was taken into a Payload Flit
     output logic              rx_tlp_valid_o,
+    input  logic              rx_tlp_ready_i,
     output logic [8*236-1:0]  rx_tlp_o,
     // Data Link Layer
     input  logic [31:0]       dllp_i,          // DLLP for the next flit
@@ -52,14 +61,21 @@ module p6_flit_link
     output logic [1:0]        phase_o,         // 0 IDLE Flit, 1 Sequence Number, 2 Normal Flit Exchange
     output logic              ev_replay_o,     // pulses
     output logic              ev_timeout_o,
-    output logic              ev_nak_tx_o,
+    output logic              ev_nak_tx_o,     // Nak sent, either type
+    output logic              ev_sel_nak_o,    // Selective Nak scheduled
+    output logic              ev_sel_replay_o, // the replay that starts is a Selective Replay
     output logic              ev_rx_invalid_o,
     output logic              ev_protocol_err_o,
     output logic              rollover_o,      // REPLAY_NUM rollover: the Port must enter Recovery
-    output logic              seq_tmo_o        // 256 flits in the Sequence Number Handshake: Recovery
+    output logic              seq_tmo_o        // 256 / 512 flits in the Sequence Number Handshake: Recovery
 );
 
   localparam int unsigned AW = $clog2(DEPTH);
+  localparam int unsigned RAW = $clog2(RX_DEPTH);
+  logic r64;
+  logic [8:0] t_window;                 // 300 ns in PCLKs
+  assign r64 = rate_i == 4'd5;
+  assign t_window = r64 ? 9'd300 : (rate_i == 4'd4) ? 9'd150 : 9'd19;
   localparam logic [1:0] PH_IDLE = 2'd0, PH_SEQ = 2'd1, PH_NORMAL = 2'd2;
   localparam logic [1:0] CMD_EXPL = 2'd0, CMD_ACK = 2'd1, CMD_NAK = 2'd2, CMD_SNAK = 2'd3;
 
@@ -102,16 +118,18 @@ module p6_flit_link
   logic [1:0] tx_phase_q;
   logic [9:0] NEXT_TX_q, TX_ACKNAK_q, ACKD_q, TX_REPLAY_q, NAK_IGNORE_q;
   logic [2:0] CE_q, CN_q, REPLAY_NUM_q;  // CONSECUTIVE_TX_EXPLICIT / _NAK, FLIT_REPLAY_NUM
-  logic RS_q, RIP_q;                    // REPLAY_SCHEDULED, REPLAY_IN_PROGRESS (Standard Replay only)
+  logic RS_q, RIP_q;                    // REPLAY_SCHEDULED, REPLAY_IN_PROGRESS
+  logic rs_sel_q, rip_sel_q;            // Selective Replay: the one scheduled, the one in progress / last sent
   logic [10:0] RTO_q;                   // REPLAY_TIMEOUT_FLIT_COUNT
   logic nig_on_q;
-  logic [3:0] nig_cnt_q;                // Nak Ignore Window
+  logic [3:0] nig_cnt_q;                // Nak Ignore Window: flits, PCLKs
+  logic [8:0] nig_t_q;
   logic prior_q;
   logic [9:0] last_wire_q;              // number the receiver gives the last Payload Flit sent
   logic [3:0] expl_nz_q;                // Explicit flits sent with a non-zero number (to 9)
   logic [1:0] acks_nz_q;                // Ack flits sent with a non-zero number, after one was received
   logic rx_expl_nz_q;
-  logic [8:0] seq_cnt_q;                // flits sent in the Sequence Number Handshake Phase
+  logic [9:0] seq_cnt_q;                // flits sent in the Sequence Number Handshake Phase
   // the flit decided at the last take and now waiting in tx_flit_o (see idle_hs_i)
   logic bld_q, bld_idle_q, bld_payload_q, bld_prior_q, bld_new_q;
   logic [9:0] lw_prev_q;                // last_wire_q before that flit was decided
@@ -125,6 +143,10 @@ module p6_flit_link
   logic [1:0] rx_idle_run_q;
   logic [9:0] NEXT_EXP_q, IMPLICIT_q;
   logic NAK_SCHED_q, NWA_q, NIE_q;      // NAK_SCHEDULED, NAK_WITHDRAWAL_ALLOWED, NON_IDLE_EXPLICIT..._RCVD
+  logic NAK_SEL_q;                      // NAK_SCHEDULED_TYPE = SELECTIVE_NAK
+  logic [1:0] rx_run_q;                 // flits in a row that were, or (invalid) may have been, Explicit; up to 2
+  logic third_q;                        // the invalid flit may have been the third Explicit flit of a group
+  logic [9:0] STORE_q;                  // NEXT_RX_FLIT_SEQ_NUM_TO_STORE; the last flit stored is STORE_q - 1
 
   // =================================================================== receive: check (1 clock)
   logic [8*250-1:0] corr;
@@ -172,9 +194,9 @@ module p6_flit_link
   logic [1:0] tx_phase_d;
   logic [9:0] NEXT_TX_d, TX_ACKNAK_d, ACKD_d, TX_REPLAY_d, NAK_IGNORE_d;
   logic [2:0] CE_d, CN_d, REPLAY_NUM_d;
-  logic RS_d, RIP_d;
+  logic RS_d, RIP_d, rs_sel_d, rip_sel_d;
   logic [10:0] RTO_d;
-  logic nig_on_d;
+  logic nig_on_d, nig_start;
   logic [3:0] nig_cnt_d;
   logic prior_d;
   logic [9:0] last_wire_d;
@@ -187,9 +209,15 @@ module p6_flit_link
   logic rx_phase_d;
   logic [1:0] rx_idle_run_d;
   logic [9:0] NEXT_EXP_d, IMPLICIT_d;
-  logic NAK_SCHED_d, NWA_d, NIE_d;
+  logic NAK_SCHED_d, NWA_d, NIE_d, NAK_SEL_d, third_d;
+  logic [1:0] rx_run_d;
+  logic [9:0] STORE_d;
   // outputs of this clock
-  logic deliver, dllp_v, ofc_v, fi2, push, build, b_payload, ev_replay, ev_timeout, ev_perr, ev_roll;
+  buf_op_e bop;
+  logic bop_wr, buf_full;
+  logic [RAW:0] buf_free;
+  logic ev_snak, ev_srep;
+  logic dllp_v, ofc_v, fi2, push, build, b_payload, ev_replay, ev_timeout, ev_perr, ev_roll;
   logic [1:0] b_cmd;
   logic [9:0] b_seq, b_own;
   logic [AW-1:0] b_idx;
@@ -200,8 +228,9 @@ module p6_flit_link
     logic [1:0] cmd;
     logic [9:0] n, last;
     logic dup, bad, bad_nop, win_open;
-    logic want, hold;
+    logic want, hold, start_ok, inbuf, one, sel_out, std_nak;
     logic [AW:0] k;
+    logic [9:0] off;
 
     tx_phase_d = tx_phase_q;
     NEXT_TX_d = NEXT_TX_q;
@@ -214,6 +243,9 @@ module p6_flit_link
     REPLAY_NUM_d = REPLAY_NUM_q;
     RS_d = RS_q;
     RIP_d = RIP_q;
+    rs_sel_d = rs_sel_q;
+    rip_sel_d = rip_sel_q;
+    nig_start = 1'b0;
     RTO_d = RTO_q;
     nig_on_d = nig_on_q;
     nig_cnt_d = nig_cnt_q;
@@ -231,9 +263,21 @@ module p6_flit_link
     NEXT_EXP_d = NEXT_EXP_q;
     IMPLICIT_d = IMPLICIT_q;
     NAK_SCHED_d = NAK_SCHED_q;
+    NAK_SEL_d = NAK_SEL_q;
+    rx_run_d = rx_run_q;
+    third_d = third_q;
+    STORE_d = STORE_q;
     NWA_d = NWA_q;
     NIE_d = NIE_q;
-    deliver = 1'b0;
+    bop = BUF_NONE;
+    bop_wr = 1'b0;
+    ev_snak = 1'b0;
+    ev_srep = 1'b0;
+    start_ok = 1'b0;
+    inbuf = 1'b0;
+    one = 1'b0;
+    std_nak = 1'b0;
+    off = '0;
     dllp_v = 1'b0;
     ofc_v = 1'b0;
     fi2 = 1'b0;
@@ -259,7 +303,9 @@ module p6_flit_link
     want = 1'b0;
 
     // ------------------------------------------------------------- receive
-    valid = r_ok_q && r_dlp_q.flit_usage inside {FLIT_USAGE_IDLE_OR_NOP, FLIT_USAGE_PAYLOAD};
+    sel_out = NAK_SCHED_q && NAK_SEL_q;      // a Selective Nak is outstanding
+    valid = r_ok_q && r_dlp_q.flit_usage inside {FLIT_USAGE_IDLE_OR_NOP, FLIT_USAGE_PAYLOAD} &&
+            !(buf_full && !sel_out && r_dlp_q.flit_usage == FLIT_USAGE_PAYLOAD);
     idle = valid && r_tlp_q == '0 && r_dlp_q == '0;
     cmd = r_dlp_q.replay_cmd;
     expl = cmd == CMD_EXPL;
@@ -272,6 +318,11 @@ module p6_flit_link
       if (idle && rx_idle_run_q != 2'd0) rx_phase_d = 1'b1;
     end else if (r_v_q) begin
       if (valid && expl && n != 0 && !idle) rx_expl_nz_d = 1'b1;
+      // A replay may start on the third Explicit flit of a group (§4.2.3.4.2.1.7). If that flit is lost, the next
+      // ones carry no number and look like new flits: no Selective Nak then, it would store them as such
+      if (!valid) third_d = rx_run_q == 2'd2;
+      if (valid && (idle || !expl)) rx_run_d = '0;
+      else if (rx_run_q != 2'd2) rx_run_d = rx_run_q + 2'd1;
       // --- IMPLICIT_RX_FLIT_SEQ_NUM Rules
       if (!valid) begin
         if (NIE_q) IMPLICIT_d = sadd(IMPLICIT_q, 10'd1);
@@ -284,9 +335,8 @@ module p6_flit_link
         if (payload && (!NWA_q || prior)) IMPLICIT_d = sadd(IMPLICIT_q, 10'd1);
         else if (!payload && NWA_q && !prior) IMPLICIT_d = sdec(IMPLICIT_q);
       end
-      // --- Received Ack and Nak Processing (§4.2.3.4.2.1.4) and Replay Schedule Rule 1
-      if (valid && !idle && cmd == CMD_SNAK) ev_perr = 1'b1;  // Selective Nak: not supported yet
-      if (valid && !idle && (cmd == CMD_ACK || cmd == CMD_NAK) && n != 0) begin
+      // --- Received Ack and Nak Processing (§4.2.3.4.2.1.4) and Replay Schedule Rules 1 and 2
+      if (valid && !idle && cmd != CMD_EXPL && n != 0) begin
         last = sdec(NEXT_TX_q);
         if (ssub(last, n) > 10'(DEPTH) || ssub(n, ACKD_q) > 10'(DEPTH)) begin
           ev_perr = 1'b1;  // invalid sequence number: ignored, Data Link Protocol Error
@@ -297,7 +347,7 @@ module p6_flit_link
             cnt_d = cnt_q - k;
             head_seq_d = sadd(n, 10'd1);
             rp_d = (rp_q > k) ? rp_q - k : '0;
-            if (RIP_q && rp_d >= cnt_d) RIP_d = 1'b0;
+            if (RIP_q && (rp_d >= cnt_d || (rip_sel_q && rp_q < k))) RIP_d = 1'b0;
             RTO_d = '0;
           end
           if (ssub(n, ACKD_q) != 0) REPLAY_NUM_d = '0;
@@ -312,10 +362,13 @@ module p6_flit_link
               NAK_IGNORE_d = '0;
               nig_on_d = 1'b0;
             end
-            win_open = nig_on_d && 32'(nig_cnt_q) < NAK_IGNORE;
+            // Rule 2: Standard Nak for the flit whose Selective Replay has not started yet
+            if (cmd == CMD_NAK && RS_q && !RIP_d && sadd(n, 10'd1) == TX_REPLAY_q) rs_sel_d = 1'b0;
+            win_open = nig_on_d && (32'(nig_cnt_q) < NAK_IGNORE || nig_t_q < t_window);
             if (cnt_d != 0 && sadd(n, 10'd1) == head_seq_d && !RS_q && !RIP_d &&
                 (NAK_IGNORE_d != n || !win_open)) begin
               RS_d = 1'b1;
+              rs_sel_d = cmd == CMD_SNAK;
               TX_REPLAY_d = sadd(n, 10'd1);
               NAK_IGNORE_d = n;
               nig_on_d = 1'b0;
@@ -332,65 +385,80 @@ module p6_flit_link
         end
         if (payload) fi2 = 1'b1;
       end
-      // --- Ack, Nak, and Discard Rules (§4.2.3.4.2.1.5), Standard Nak only
+      // --- Ack, Nak, and Discard Rules (§4.2.3.4.2.1.5)
       dup = ssub(TX_ACKNAK_q, IMPLICIT_d) < 10'd511;
       bad = ssub(NEXT_EXP_q, IMPLICIT_d) > 10'd511;
       bad_nop = bad || IMPLICIT_d == NEXT_EXP_q;
+      // exactly one Payload Flit is missing: this one follows it (a NOP Flit has the number of the missing one)
+      one = IMPLICIT_d == (payload ? sadd(NEXT_EXP_q, 10'd1) : NEXT_EXP_q);
       if (!valid) begin
-        if (NAK_SCHED_q) NWA_d = 1'b0;                          // Flit Discard 1
-        else if (NWA_q) begin                                    // Nak Schedule 1
-          NAK_SCHED_d = 1'b1;
-          TX_ACKNAK_d = sdec(NEXT_EXP_q);
-          NWA_d = 1'b0;
-        end else NWA_d = 1'b1;                                   // Nak Schedule 0
+        if (sel_out) std_nak = 1'b1;                             // Nak Schedule 6
+        else if (NAK_SCHED_q) NWA_d = 1'b0;                      // Flit Discard 1
+        else if (NWA_q) std_nak = 1'b1;                          // Nak Schedule 1
+        else NWA_d = 1'b1;                                       // Nak Schedule 0
       end else if (tx_phase_q == PH_NORMAL && expl && n == 0) begin
         NWA_d = 1'b0;                                            // Flit Discard 2
         if (!idle) ev_perr = 1'b1;
-      end else if (NWA_q) begin
+      end else if (NWA_q) begin                                  // (no Nak is outstanding here)
         NWA_d = 1'b0;
         if (prior) begin
-          if (!payload || dup || !(expl && IMPLICIT_d == NEXT_EXP_q)) begin
-            if (!NAK_SCHED_q || !payload) begin
-              NAK_SCHED_d = 1'b1;
-              TX_ACKNAK_d = sdec(NEXT_EXP_q);
-            end
-          end else begin                                         // Ack Schedule 1
-            NAK_SCHED_d = 1'b0;
+          if (payload && !dup && expl && IMPLICIT_d == NEXT_EXP_q) begin  // Ack Schedule 1
             TX_ACKNAK_d = IMPLICIT_d;
             NEXT_EXP_d = sadd(IMPLICIT_d, 10'd1);
-            deliver = 1'b1;
-          end
-        end else if (bad || (!payload && bad_nop)) begin         // Nak Schedule 2
-          NAK_SCHED_d = 1'b1;
-          TX_ACKNAK_d = sdec(NEXT_EXP_q);
-        end else if ((payload && dup) || !payload) begin          // withdraw the Nak
-          TX_ACKNAK_d = sdec(NEXT_EXP_q);
-        end else if (NEXT_EXP_q == IMPLICIT_d) begin             // Ack Schedule 3
+            bop = BUF_PUSH;
+          end else if (SEL_NAK && one && !third_q && 32'(buf_free) >= RX_DEPTH / 2) begin
+            NAK_SCHED_d = 1'b1;                                  // Selective Nak; the flit: Nak Schedule 3
+            NAK_SEL_d = 1'b1;
+            TX_ACKNAK_d = sdec(NEXT_EXP_q);
+            STORE_d = sadd(IMPLICIT_d, 10'd1);
+            bop = BUF_HOLE;
+            bop_wr = payload;
+            ev_snak = 1'b1;
+          end else std_nak = 1'b1;
+        end else if (bad || (!payload && bad_nop)) std_nak = 1'b1;  // Nak Schedule 2
+        else if (dup || !payload) TX_ACKNAK_d = sdec(NEXT_EXP_q);   // withdraw the Nak
+        else if (NEXT_EXP_q == IMPLICIT_d) begin                 // Ack Schedule 3
           TX_ACKNAK_d = NEXT_EXP_q;
           NEXT_EXP_d = sadd(NEXT_EXP_q, 10'd1);
-          deliver = 1'b1;
+          bop = BUF_PUSH;
         end
       end else if (!payload) begin
-        if (!idle && bad_nop) begin                              // Nak Schedule 2
-          NAK_SCHED_d = 1'b1;
-          TX_ACKNAK_d = sdec(NEXT_EXP_q);
-        end
+        // a NOP Flit in sequence with the stored flits does not end a Selective Nak (example in §4.2.3.4.2.1,
+        // step 8); by the pseudo-code every NOP Flit would
+        if (!idle && bad_nop && !(sel_out && sadd(IMPLICIT_d, 10'd1) == STORE_q)) std_nak = 1'b1;  // Nak Schedule 2
+      end else if (sel_out) begin                                // selective_nak_procedure()
+        if (dup) begin
+          // Flit Discard 0
+        end else if (expl && IMPLICIT_d == NEXT_EXP_q) begin     // Ack Schedule 2
+          NAK_SCHED_d = 1'b0;
+          TX_ACKNAK_d = sdec(STORE_q);
+          NEXT_EXP_d = STORE_q;
+          bop = BUF_FILL;
+        end else if (IMPLICIT_d == STORE_q && !buf_full) begin   // Nak Schedule 3
+          STORE_d = sadd(STORE_q, 10'd1);
+          bop = BUF_STORE;
+        end else std_nak = 1'b1;                                 // Nak Schedule 2; 4 with a change to Standard Nak
       end else if (NAK_SCHED_q) begin                            // standard_nak_procedure()
         if (!dup && expl && IMPLICIT_d == NEXT_EXP_q) begin      // Ack Schedule 1
           NAK_SCHED_d = 1'b0;
           TX_ACKNAK_d = IMPLICIT_d;
           NEXT_EXP_d = sadd(IMPLICIT_d, 10'd1);
-          deliver = 1'b1;
+          bop = BUF_PUSH;
         end
       end else if (dup) begin
         // Flit Discard 0
-      end else if (bad) begin                                    // Nak Schedule 2
-        NAK_SCHED_d = 1'b1;
-        TX_ACKNAK_d = sdec(NEXT_EXP_q);
-      end else begin                                             // Ack Schedule 0
+      end else if (bad) std_nak = 1'b1;                          // Nak Schedule 2
+      else begin                                                 // Ack Schedule 0
         TX_ACKNAK_d = NEXT_EXP_q;
         NEXT_EXP_d = sadd(NEXT_EXP_q, 10'd1);
-        deliver = 1'b1;
+        bop = BUF_PUSH;
+      end
+      if (std_nak) begin
+        NAK_SCHED_d = 1'b1;
+        NAK_SEL_d = 1'b0;
+        TX_ACKNAK_d = sdec(NEXT_EXP_q);
+        NWA_d = 1'b0;
+        if (sel_out) bop = BUF_PURGE;
       end
     end
 
@@ -403,18 +471,27 @@ module p6_flit_link
         if (tx_phase_d == PH_SEQ) want = CE_d < 3'd3;
         else want = (RS_d || RIP_d || CE_d != 0 || gap(RIP_d, rp_d, cnt_d, head_seq_d, NEXT_TX_d, last_wire_q) ||
                      NAK_IGNORE_d != 0) && CE_d < 3'd3 && (CN_d == 0 || CN_d > 3'd2);
-        b_cmd = want ? CMD_EXPL : (NAK_SCHED_d ? CMD_NAK : CMD_ACK);
-        // Flit Replay Transmit Rules 0 / 2: a scheduled replay starts on an Explicit flit when
-        // CONSECUTIVE_TX_NAK_FLITS is 0 or > 2 (no other condition, also in the Sequence Number Handshake)
-        if (want && RS_d && !RIP_d && (CN_d == 0 || CN_d > 3'd2)) begin
+        b_cmd = want ? CMD_EXPL : !NAK_SCHED_d ? CMD_ACK : NAK_SEL_d ? CMD_SNAK : CMD_NAK;
+        // Flit Replay Transmit Rules 0 / 1 / 2: a scheduled replay starts on an Explicit flit when
+        // CONSECUTIVE_TX_NAK_FLITS is 0 or > 2; in the Sequence Number Handshake on the first Explicit flit of a
+        // group (§4.2.3.4.2.1.2), where the Nak run is always 1 if a Nak is scheduled. Never on the third one: if it
+        // is lost, the receiver cannot see that the numbers jumped back
+        start_ok = (tx_phase_d == PH_SEQ) ? CE_d == 0 : ((CN_d == 0 || CN_d > 3'd2) && CE_d != 3'd2);
+        if (want && RS_d && !RIP_d && start_ok) begin
           RS_d = 1'b0;
-          if (32'(REPLAY_NUM_d) < MAX_REPLAY_NUM) begin
-            REPLAY_NUM_d = REPLAY_NUM_d + 3'd2;  // incremented by 2 at 2.5 GT/s
+          off = ssub(TX_REPLAY_d, head_seq_d);
+          inbuf = TX_REPLAY_d != 0 && 32'(off) < 32'(cnt_d);
+          if (rs_sel_d && !inbuf) begin
+            // the flit was acknowledged in the meantime: nothing to replay
+          end else if (REPLAY_NUM_d < (r64 ? 3'd7 : 3'd6)) begin
+            REPLAY_NUM_d = REPLAY_NUM_d + ((r64 || rs_sel_d) ? 3'd1 : 3'd2);
             RIP_d = 1'b1;
-            rp_d = (32'(ssub(TX_REPLAY_d, head_seq_d)) < 32'(cnt_d)) ? (AW + 1)'(ssub(TX_REPLAY_d, head_seq_d)) : '0;
+            rip_sel_d = rs_sel_d;
+            rp_d = inbuf ? (AW + 1)'(off) : '0;
             ev_replay = 1'b1;
+            ev_srep = rs_sel_d;
           end else begin
-            REPLAY_NUM_d = REPLAY_NUM_d + 3'd2;
+            REPLAY_NUM_d = REPLAY_NUM_d + (r64 ? 3'd1 : 3'd2);
             ev_roll = 1'b1;
           end
         end
@@ -428,7 +505,7 @@ module p6_flit_link
           b_idx = head_d + AW'(rp_d);
           b_seq = sadd(head_seq_d, 10'(rp_d));
           rp_d = rp_d + 1'b1;
-          if (rp_d >= cnt_d) RIP_d = 1'b0;
+          if (rp_d >= cnt_d || rip_sel_d) RIP_d = 1'b0;
         end else if (tx_tlp_valid_i && dl_active_i && 32'(cnt_d) < DEPTH) begin
           RIP_d = 1'b0;
           b_payload = 1'b1;
@@ -448,13 +525,14 @@ module p6_flit_link
         if (b_cmd == CMD_EXPL && b_payload && NAK_IGNORE_d != 0 && b_seq == sadd(NAK_IGNORE_d, 10'd1)) begin
           nig_on_d = 1'b1;
           nig_cnt_d = '0;
+          nig_start = 1'b1;
         end
         // counters
         if (b_cmd == CMD_EXPL) begin
           CE_d = (CE_d == 3'd7) ? CE_d : CE_d + 3'd1;
           if (b_seq != 0 && expl_nz_d != 4'hF) expl_nz_d = expl_nz_d + 4'd1;
         end else CE_d = '0;
-        if (b_cmd == CMD_NAK) CN_d = (CN_d == 3'd7) ? CN_d : CN_d + 3'd1;
+        if (b_cmd == CMD_NAK || b_cmd == CMD_SNAK) CN_d = (CN_d == 3'd7) ? CN_d : CN_d + 3'd1;
         else CN_d = '0;
         if (b_cmd == CMD_ACK && rx_expl_nz_d && acks_nz_d != 2'd3) acks_nz_d = acks_nz_d + 2'd1;
         b_own = b_seq;  // the flit's own number (before Ack / Nak flits put TX_ACKNAK there)
@@ -465,6 +543,7 @@ module p6_flit_link
         // Replay Schedule Rule 0: replay timeout
         if (32'(RTO_d) >= REPLAY_TIMEOUT && !RS_d && !RIP_d) begin
           RS_d = 1'b1;
+          rs_sel_d = 1'b0;
           TX_REPLAY_d = sadd(ACKD_d, 10'd1);
           CE_d = '0;
           CN_d = '0;
@@ -488,6 +567,7 @@ module p6_flit_link
           if (cnt_d != 0) begin
             rp_d = cnt_d - 1'b1;
             RIP_d = 1'b1;
+            rip_sel_d = 1'b0;
           end
         end else if (rp_d != 0) begin
           rp_d = rp_d - 1'b1;
@@ -519,6 +599,8 @@ module p6_flit_link
       REPLAY_NUM_d = '0;
       RS_d = 1'b0;
       RIP_d = 1'b0;
+      rs_sel_d = 1'b0;
+      rip_sel_d = 1'b0;
       RTO_d = '0;
       nig_on_d = 1'b0;
       nig_cnt_d = '0;
@@ -538,7 +620,11 @@ module p6_flit_link
       NAK_SCHED_d = 1'b0;
       NWA_d = 1'b0;
       NIE_d = 1'b0;
-      deliver = 1'b0;
+      NAK_SEL_d = 1'b0;
+      rx_run_d = '0;
+      third_d = 1'b0;
+      STORE_d = 10'd1;
+      bop = BUF_NONE;
       dllp_v = 1'b0;
       ofc_v = 1'b0;
       fi2 = 1'b0;
@@ -546,6 +632,23 @@ module p6_flit_link
       build = 1'b0;
     end
   end
+
+  // =================================================================== RX Retry Buffer, to the Transaction Layer
+  p6_flit_rx_buf #(
+      .DEPTH(RX_DEPTH)
+  ) u_rx_buf (
+      .clk    (clk),
+      .rst_n  (rst_n),
+      .clr_i  (!link_up_i),
+      .op_i   (bop),
+      .wr_i   (bop_wr),
+      .data_i (r_tlp_q),
+      .full_o (buf_full),
+      .free_o (buf_free),
+      .valid_o(rx_tlp_valid_o),
+      .ready_i(rx_tlp_ready_i),
+      .data_o (rx_tlp_o)
+  );
 
   // =================================================================== build the next flit
   logic [1:0] bld_cmd_q;
@@ -596,9 +699,12 @@ module p6_flit_link
       REPLAY_NUM_q  <= '0;
       RS_q          <= 1'b0;
       RIP_q         <= 1'b0;
+      rs_sel_q      <= 1'b0;
+      rip_sel_q     <= 1'b0;
       RTO_q         <= '0;
       nig_on_q      <= 1'b0;
       nig_cnt_q     <= '0;
+      nig_t_q       <= '0;
       prior_q       <= 1'b0;
       last_wire_q   <= 10'd1023;
       expl_nz_q     <= '0;
@@ -616,6 +722,10 @@ module p6_flit_link
       NAK_SCHED_q   <= 1'b0;
       NWA_q         <= 1'b0;
       NIE_q         <= 1'b0;
+      NAK_SEL_q     <= 1'b0;
+      rx_run_q      <= '0;
+      third_q       <= 1'b0;
+      STORE_q       <= 10'd1;
       bld_q         <= 1'b0;
       bld_idle_q    <= 1'b1;
       bld_payload_q <= 1'b0;
@@ -627,8 +737,6 @@ module p6_flit_link
       bld_dllp_q    <= '0;
       bld_tlp_q     <= '0;
       tx_flit_o     <= '0;  // an IDLE Flit is loaded while Physical LinkUp = 0
-      rx_tlp_valid_o  <= 1'b0;
-      rx_tlp_o        <= '0;
       rx_dllp_valid_o <= 1'b0;
       rx_ofc_valid_o  <= 1'b0;
       rx_dllp_o       <= '0;
@@ -645,17 +753,20 @@ module p6_flit_link
       REPLAY_NUM_q  <= REPLAY_NUM_d;
       RS_q          <= RS_d;
       RIP_q         <= RIP_d;
+      rs_sel_q      <= rs_sel_d;
+      rip_sel_q     <= rip_sel_d;
       RTO_q         <= RTO_d;
       nig_on_q      <= nig_on_d;
       nig_cnt_q     <= nig_cnt_d;
+      nig_t_q       <= nig_start ? '0 : (nig_t_q == '1) ? nig_t_q : nig_t_q + 9'd1;
       prior_q       <= prior_d;
       last_wire_q   <= last_wire_d;
       expl_nz_q     <= expl_nz_d;
       acks_nz_q     <= acks_nz_d;
       rx_expl_nz_q  <= rx_expl_nz_d;
-      // flits sent in the Sequence Number Handshake Phase (§4.2.3.4.2.1.2: Recovery after 256)
+      // flits sent in the Sequence Number Handshake Phase (§4.2.3.4.2.1.2: Recovery after 256 / 512)
       if (tx_phase_d != PH_SEQ) seq_cnt_q <= '0;
-      else if (build && seq_cnt_q != 9'h1FF) seq_cnt_q <= seq_cnt_q + 9'd1;
+      else if (build && seq_cnt_q != '1) seq_cnt_q <= seq_cnt_q + 10'd1;
       head_q        <= head_d;
       cnt_q         <= cnt_d;
       rp_q          <= rp_d;
@@ -667,6 +778,10 @@ module p6_flit_link
       NAK_SCHED_q   <= NAK_SCHED_d;
       NWA_q         <= NWA_d;
       NIE_q         <= NIE_d;
+      NAK_SEL_q     <= NAK_SEL_d;
+      rx_run_q      <= rx_run_d;
+      third_q       <= third_d;
+      STORE_q       <= STORE_d;
       // the flit decided this clock is built next clock
       bld_q <= build;
       if (build) begin
@@ -687,11 +802,9 @@ module p6_flit_link
       // (a Payload Flit decided before Recovery is sent again from the TX Retry Buffer, see above)
       if (!link_up_i || idle_hs_i) tx_flit_o <= {idle_tail_i, 1936'b0};
       else if (bld_q) tx_flit_o <= bld_idle_q ? {idle_tail_i, 1936'b0} : {ecc_tx, crc_tx, body};
-      rx_tlp_valid_o  <= deliver;
       rx_dllp_valid_o <= dllp_v;
       rx_ofc_valid_o  <= ofc_v;
       rx_fi2_o        <= fi2;
-      if (deliver) rx_tlp_o <= r_tlp_q;
       if (dllp_v || ofc_v) rx_dllp_o <= r_dlp_q.dllp_payload;
     end
   end
@@ -701,13 +814,15 @@ module p6_flit_link
   assign phase_o = tx_phase_q;
   assign ev_replay_o = ev_replay;
   assign ev_timeout_o = ev_timeout;
-  assign ev_nak_tx_o = build && b_cmd == CMD_NAK && tx_phase_d != PH_IDLE;
+  assign ev_nak_tx_o = build && (b_cmd == CMD_NAK || b_cmd == CMD_SNAK) && tx_phase_d != PH_IDLE;
+  assign ev_sel_nak_o = ev_snak;
+  assign ev_sel_replay_o = ev_srep;
   assign ev_rx_invalid_o = r_v_q && rx_phase_q && !(r_ok_q && r_dlp_q.flit_usage inside {2'd0, 2'd1});
   assign ev_protocol_err_o = ev_perr;
   assign rollover_o = ev_roll;
-  // §4.2.3.4.2.1.2: still in this phase after sending 256 flits (8b/10b): seq_cnt_q counts decided
-  // flits, so the 257th decision means 256 were taken by the MAC
-  assign seq_tmo_o = build && tx_phase_d == PH_SEQ && seq_cnt_q == 9'd256;
+  // §4.2.3.4.2.1.2: still in this phase after sending 256 flits (1b/1b: 512): seq_cnt_q counts decided
+  // flits, so the 257th (513th) decision means 256 (512) were taken by the MAC
+  assign seq_tmo_o = build && tx_phase_d == PH_SEQ && seq_cnt_q == (r64 ? 10'd512 : 10'd256);
 
 `ifdef FORMAL
   // --- Formal properties (dv/formal/p6_flit_link.sby). CRC / FEC are black boxes there, so the
@@ -775,10 +890,39 @@ module p6_flit_link
   // ---- receive: accepted flits are consecutive and valid Payload Flits
   always_comb begin
     if (rst_n && link_up_i) begin
-      if (deliver) begin
-        assert (NEXT_EXP_d == sadd(NEXT_EXP_q, 10'd1));
+      if (bop == BUF_PUSH) assert (NEXT_EXP_d == sadd(NEXT_EXP_q, 10'd1));
+      else if (bop == BUF_FILL) assert (NEXT_EXP_d == STORE_q && !NAK_SCHED_d);
+      else assert (NEXT_EXP_d == NEXT_EXP_q);
+      if (bop inside {BUF_PUSH, BUF_FILL, BUF_STORE} || bop_wr)
         assert (r_v_q && r_ok_q && r_dlp_q.flit_usage == FLIT_USAGE_PAYLOAD);
-      end else assert (NEXT_EXP_d == NEXT_EXP_q);
+      // each flit written has the number of its slot
+      if (bop inside {BUF_PUSH, BUF_FILL}) assert (IMPLICIT_d == NEXT_EXP_q);
+      if (bop == BUF_STORE) assert (IMPLICIT_d == STORE_q);
+      if (bop == BUF_HOLE && bop_wr) assert (IMPLICIT_d == sadd(NEXT_EXP_q, 10'd1));
+      // operations the buffer allows (assumed in p6_flit_rx_buf.sby)
+      if (bop == BUF_PUSH) assert (!u_rx_buf.hole_q && !buf_full);
+      if (bop == BUF_HOLE) assert (!u_rx_buf.hole_q && buf_free >= (RAW + 1)'(2));
+      if (bop == BUF_STORE) assert (u_rx_buf.hole_q && !buf_full);
+      if (bop == BUF_FILL) assert (u_rx_buf.hole_q);
+    end
+    // Nak Schedule 6: an invalid flit while a Selective Nak is outstanding changes it to a Standard Nak at once
+    if (rst_n && link_up_i && !idle_hs_i && r_v_q && rx_phase_q && NAK_SCHED_q && NAK_SEL_q && !r_ok_q)
+      assert (NAK_SCHED_d && !NAK_SEL_d && bop == BUF_PURGE && NEXT_EXP_d == NEXT_EXP_q);
+    if (rst_n) begin
+      assert (seq_ok(STORE_q));
+      // the hole is there exactly while a Selective Nak is outstanding, and the stored flits are those numbered
+      // NEXT_EXP + 1 .. STORE - 1
+      assert (u_rx_buf.hole_q == (NAK_SCHED_q && NAK_SEL_q));
+      assert (u_rx_buf.used <= (RAW + 1)'(RX_DEPTH));
+      assert ((RAW + 1)'(u_rx_buf.wp_q - u_rx_buf.rd_q) <= u_rx_buf.used);
+      assert (u_rx_buf.hole_q == (u_rx_buf.sp_q != u_rx_buf.wp_q));
+      if (u_rx_buf.hole_q) assert (ssub(STORE_q, NEXT_EXP_q) == 10'((RAW + 1)'(u_rx_buf.sp_q - u_rx_buf.wp_q)));
+      // number 0 (no Explicit flit seen yet) exists only while the first flit is still expected
+      if (IMPLICIT_q == 0) assert (!NIE_q && NEXT_EXP_q == 10'd1);
+      assert (TX_ACKNAK_q == sdec(NEXT_EXP_q));  // so "not duplicate and not bad" means the next flit in order
+      if (NAK_SCHED_q) assert (!NWA_q);
+      if (RIP_q && rip_sel_q) assert (rp_q < cnt_q);
+      if (b_cmd == CMD_SNAK && build) assert (NAK_SCHED_d && NAK_SEL_d);
     end
   end
 

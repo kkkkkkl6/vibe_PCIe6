@@ -4,12 +4,15 @@ must be true of each transmitted flit.
 
 Rules checked (section of the PCIe 6.0 spec):
   FC-CRC   the flit passes FEC + CRC (valid flit)                                  §4.2.3.4.2.1, §4.2.3.4.3-4
-  FC-RSV   Flit Usage 00b/01b, DLLP Payload Type 0 (this port sends no Optimized_Update_FC), no
-           Selective Nak (not supported yet)                                       Table 4-17
+  FC-RSV   Flit Usage 00b/01b, DLLP Payload Type 0 (this port sends no Optimized_Update_FC)  Table 4-17
   FC-IDLE  outside L0 (Configuration.Idle, Recovery.Idle) only IDLE Flits (all zero); in L0 no
            IDLE Flit                                                               §4.2.3.4.2.1.1, Table 4-16
   FC-SEQ   Sequence Number Handshake: 3 Explicit flits then 1 Ack/Nak, repeated     §4.2.3.4.2.1.2
   FC-EXPL  at most 6 Explicit flits in a row                                        §4.2.3.4.2.1.3
+  FC-NAK   Normal Flit Exchange: no Explicit flit after only one or two Nak Flits, unless a replay
+           timeout occurred (short_nak_ok)                                         §4.2.3.4.2.1.3
+  FC-START (dut_rules) a replay does not start on the third Explicit flit of a group: if that flit is lost,
+           the receiver cannot see the jump back. Our design rule (docs/design/link_arch.md §3)
   FC-PRIOR "Prior Flit was Payload" matches the previous flit                       Table 4-17
   FC-NUM   Payload Flit numbers: new flits 1, 2, 3 ... 1023, 1, ... in order; a replayed flit
            repeats an earlier number; NOP Flits with an explicit number carry NEXT_TX - 1  §4.2.3.4.2.1
@@ -30,10 +33,12 @@ DL_STATES = ("DL_Inactive", "DL_Feature", "FC_INIT1", "FC_INIT2", "DL_Active")
 
 
 class FlitChecker:
-    def __init__(self, name: str = "dut") -> None:
-        self.name = name
+    def __init__(self, name: str = "dut", dut_rules: bool = True) -> None:
+        self.name, self.dut_rules = name, dut_rules
         self.errors: list[str] = []
-        self.counts = dict(flits=0, idle=0, payload_new=0, payload_replayed=0, nop=0, acks=0, naks=0)
+        self.short_nak_ok = False          # set by the test after a replay timeout (Replay Schedule Rule 0)
+        self.counts = dict(flits=0, idle=0, payload_new=0, payload_replayed=0, nop=0, acks=0, naks=0,
+                           sel_naks=0)
         self.reset()
 
     def reset(self) -> None:
@@ -44,6 +49,7 @@ class FlitChecker:
         self.last_seq = 1023               # number of the last Payload Flit on the wire
         self.prior_payload = False
         self.consec_expl = 0
+        self.nak_run = 0
         self.seq_phase_pos = 0
         self.last_acknak: int | None = None
         self.prev_dllp_kind: int | None = None
@@ -76,14 +82,14 @@ class FlitChecker:
             # flit; the Sequence Number Handshake starts over after it (§4.2.3.4.2.1.1-2)
             self.prior_payload = False
             self.consec_expl = 0
+            self.nak_run = 0
             self.seq_phase_pos = 0
             return
         if idle:
             self._err("FC-IDLE", "IDLE Flit in L0")
             return
         usage, cmd, n = d["flit_usage"], d["replay_cmd"], d["seq_num"]
-        if usage not in (FlitUsage.IDLE_OR_NOP, FlitUsage.PAYLOAD) or d["dllp_payload_type"] != 0 or \
-                cmd == ReplayCmd.SEL_NAK:
+        if usage not in (FlitUsage.IDLE_OR_NOP, FlitUsage.PAYLOAD) or d["dllp_payload_type"] != 0:
             self._err("FC-RSV", f"usage {usage}, DLLP payload type {d['dllp_payload_type']}, cmd {cmd}")
         if bool(d["prior_flit_payload"]) != self.prior_payload:
             self._err("FC-PRIOR", f"Prior Flit was Payload = {d['prior_flit_payload']}, previous flit "
@@ -101,9 +107,15 @@ class FlitChecker:
         self.consec_expl = self.consec_expl + 1 if explicit else 0
         if self.consec_expl > 6:
             self._err("FC-EXPL", f"{self.consec_expl} Explicit flits in a row")
+        if explicit and normal_phase and self.nak_run in (1, 2) and not self.short_nak_ok:
+            self._err("FC-NAK", f"Explicit flit after {self.nak_run} Nak Flits")
+        self.nak_run = self.nak_run + 1 if normal_phase and cmd in (ReplayCmd.STD_NAK, ReplayCmd.SEL_NAK) else 0
         # --- numbers and data
         if payload:
             own = n if explicit else seq_add(self.last_seq, 1)
+            if self.dut_rules and explicit and self.consec_expl == 3 and not self.short_nak_ok and \
+                    seq_sub(self.last_seq, own) < 511:
+                self._err("FC-START", f"replay from {own} starts on the third Explicit flit")
             if own == self.next_new:
                 k = self.new_count
                 if k >= len(self.tlps):
@@ -130,6 +142,7 @@ class FlitChecker:
                 self.last_seq = n
         if not explicit:
             self.counts["acks" if cmd == ReplayCmd.ACK else "naks"] += 1
+            self.counts["sel_naks"] += int(cmd == ReplayCmd.SEL_NAK)
             if n == 0:
                 self._err("FC-ACK", "Ack/Nak with number 0")
             elif self.last_acknak is not None and seq_sub(n, self.last_acknak) > 511:

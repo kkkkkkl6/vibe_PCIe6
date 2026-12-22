@@ -15,6 +15,7 @@ module p6_core
     parameter logic [1:0]  EQ_CTRL        = 2'b01,  // 01b equalize at 32 and 64 GT/s, 10b No Equalization Needed
     parameter logic [1:0]  PRECODE        = 2'b00,  // ask the partner for precoding at {64, 32} GT/s
     parameter int unsigned RETRY_DEPTH    = 16,
+    parameter int unsigned RX_RETRY_DEPTH = 16,
     parameter int unsigned REPLAY_TIMEOUT = 1500,
     // shared credits advertised; the receive buffers are sized from them
     parameter logic [7:0]  P_HDR          = 8'd32,
@@ -102,7 +103,7 @@ module p6_core
 );
 
   // ------------------------------------------------------------------ link core
-  logic tx_tlp_valid, tx_tlp_ready, rx_tlp_valid;
+  logic tx_tlp_valid, tx_tlp_ready, rx_tlp_valid, rx_tlp_ready;
   logic [8*236-1:0] tx_tlp, rx_tlp;
   logic [2:0][7:0] alloc_h;
   logic [2:0][11:0] alloc_d;
@@ -120,6 +121,7 @@ module p6_core
       .EQ_CTRL        (EQ_CTRL),
       .PRECODE        (PRECODE),
       .RETRY_DEPTH    (RETRY_DEPTH),
+      .RX_RETRY_DEPTH (RX_RETRY_DEPTH),
       .REPLAY_TIMEOUT (REPLAY_TIMEOUT),
       .SHARED_P_HDR   (P_HDR),
       .SHARED_P_DATA  (P_DATA),
@@ -156,6 +158,7 @@ module p6_core
       .tx_tlp              (tx_tlp),
       .tx_tlp_ready        (tx_tlp_ready),
       .rx_tlp_valid        (rx_tlp_valid),
+      .rx_tlp_ready        (rx_tlp_ready),
       .rx_tlp              (rx_tlp),
       .fc_alloc_h          (alloc_h),
       .fc_alloc_d          (alloc_d),
@@ -183,6 +186,8 @@ module p6_core
       .ev_replay           (ev_replay),
       .ev_timeout          (),
       .ev_nak_tx           (),
+      .ev_sel_nak          (),
+      .ev_sel_replay       (),
       .ev_rx_invalid       (ev_rx_invalid),
       .ev_protocol_err     (ev_protocol_err),
       .ev_rollover         (ev_rollover),
@@ -236,7 +241,7 @@ module p6_core
       .req_dest_i   (cfg_dest),
       .ack_o        (cfg_ack),
       .rdata_o      (cfg_rdata),
-      .link_speed_i (4'd1),
+      .link_speed_i (4'(rate + 4'd1)),  // PIPE Rate code 0, 4, 5 -> 1, 5, 6 (2.5, 32, 64 GT/s)
       .link_width_i (6'(link_width)),
       .flit_mode_i  (flit_mode),
       .tx_pending_i (tl_pending),
@@ -307,6 +312,7 @@ module p6_core
       .clk           (pclk),
       .rst_n         (tl_rst_n),
       .rx_tlp_valid_i(rx_tlp_valid),
+      .rx_tlp_ready_o(rx_tlp_ready),
       .rx_tlp_i      (rx_tlp),
       .own_id_i      (own_id),
       .mse_i         (mse),

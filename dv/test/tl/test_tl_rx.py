@@ -1,6 +1,6 @@
 """p6_tl_rx on its own: random TLP streams, packed into flit TLP areas by the Python model
 (refmodel.flit.FlitPacker: NOP rules, 8 TLPs per half, TLPs across flits), are fed at up to the
-x16 line rate (one flit every 4 clocks), within the credits the DUT advertises and releases.
+x16 line rate at 64 GT/s (one flit every 2 clocks), within the credits the DUT advertises and releases.
 
 Checked against what each TLP must do (§2.3, docs/design/tl_arch.md §5.1):
   to the application   memory requests that hit a BAR, completions: header fields and payload
@@ -194,9 +194,9 @@ async def run_stream(dut, rng: random.Random, n_tlps: int, tasks: list) -> None:
         prefix_tids: set[int] = set()
 
         def take_ready():
-            # finished flits; ev_prefix pulses once per 16-DW chunk (0-15, 16-31, 32-47, 48-58) holding a prefix
+            # finished flits; ev_prefix pulses once per chunk (DW 0-31, 32-58) holding a prefix
             for a, slots in packer.flits_ready():
-                chunks = {min(k // 16, 3) for k, sl in enumerate(slots)
+                chunks = {k // 32 for k, sl in enumerate(slots)
                           if sl.kind == "tlp" and sl.ref in prefix_tids and sl.dw == 0}
                 exp_ev["prefix"] += len(chunks)
                 areas.append(a)
@@ -243,9 +243,12 @@ async def run_stream(dut, rng: random.Random, n_tlps: int, tasks: list) -> None:
             if areas:
                 d.rx_tlp.value = int.from_bytes(areas.popleft(), "little")
                 d.rx_tlp_valid.value = 1
+                await ReadOnly()
+                # the split keeps up with the line: a flit is never refused
+                assert int(d.rx_tlp_ready.value), "flit refused at the x16 64 GT/s line rate"
                 await RisingEdge(dut.clk)
                 d.rx_tlp_valid.value = 0
-                await ClockCycles(dut.clk, 3 if rng.random() < 0.7 else rng.randint(3, 30))
+                await ClockCycles(dut.clk, 1 if rng.random() < 0.8 else rng.randint(1, 30))
             else:
                 await RisingEdge(dut.clk)
 
@@ -344,7 +347,7 @@ def _seed(dut) -> random.Random:
     return random.Random(seed)
 
 
-@cocotb.test()
+@cocotb.test(timeout_time=2, timeout_unit="ms")       # a lost credit or TLP must not hang the test
 async def tl_rx_random(dut):
     rng = _seed(dut)
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
@@ -352,7 +355,7 @@ async def tl_rx_random(dut):
     await run_stream(dut, rng, int(os.environ.get("N_TLPS", "1500")), [])
 
 
-@cocotb.test()
+@cocotb.test(timeout_time=2, timeout_unit="ms")       # a lost credit or TLP must not hang the test
 async def tl_rx_reset_mid_traffic(dut):
     """Reset while flits are arriving and TLPs wait in the rings: afterwards nothing old comes out,
     all credits are back at the advertised values, and a new stream is handled correctly."""

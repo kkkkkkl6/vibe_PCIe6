@@ -39,6 +39,7 @@ from dv.vip.tl.completer import Memory
 from dv.vip.tl.rc import Request, RcConfig, RootComplex
 from dv.vip.tl.tl import TlConfig, TransactionLayer
 from refmodel import tlp as tlpmod
+from refmodel.fields_gen import LinkSpeeds
 
 VENDOR_ID, DEVICE_ID = 0x1234, 0x0006
 BAR_BITS = {0: 20, 2: 12}
@@ -49,11 +50,13 @@ class CoreEnv(uvm_env):
         c = ConfigDB().get(self, "", "test_cfg")
         rng = random.Random(c["seed"])
         self.channel = LinkChannel(ChannelConfig.random(c["lanes"], c["lanes"], rng, reversal=True,
-                                                        polarity=True, max_skew_ui=50))
+                                                        polarity=True, max_skew_ui=12 if c.get("gt") else 50))
         self.pif = PipeIf(cocotb.top, c["lanes"])
         ConfigDB().set(self, "*", "pipe_if", self.pif)
         ConfigDB().set(self, "*", "channel", self.channel)
-        ConfigDB().set(self, "vip", "link_cfg", LinkConfig(Role.DOWNSTREAM, c["lanes"], name="vip"))
+        ConfigDB().set(self, "vip", "link_cfg", LinkConfig(
+            Role.DOWNSTREAM, c["lanes"], name="vip", enh_link=1 if c.get("gt") else 2, eq_seed=rng.getrandbits(32),
+            link_speeds=LinkSpeeds.UPTO_32G if c.get("gt") == 32 else LinkSpeeds.UPTO_64G))
         self.phy_agent = PipePhyAgent("phy_agent", self)
         self.vip = LinkPartnerComp("vip", self)
 
@@ -70,7 +73,7 @@ class CoreTest(uvm_test):
         c = self.cfg
         adv = c.get("rc_adv") or {"P": [32, 256], "NP": [32, 4], "CPL": [0, 0]}   # Root Port: infinite Cpl
         adv = {k: tuple(v) for k, v in adv.items()}
-        self.fl = FlitLink(FlitLinkConfig(shared_fc=adv), name="vip")
+        self.fl = FlitLink(FlitLinkConfig(shared_fc=adv, sel_nak=0.6, seed=self.cfg["seed"]), name="vip")
         self.env.vip.partner.flit_link = self.fl
         self.tl = TransactionLayer(self.fl, TlConfig(adv=adv, idle_prob=c.get("idle_prob", 0.2),
                                                      seed=c["seed"]), "rc")
@@ -153,7 +156,7 @@ class CoreTest(uvm_test):
 
     async def _wait_dl_active(self):
         dut = cocotb.top
-        for _ in range(2000):
+        for _ in range(12_000 if self.cfg.get("gt") else 2000):
             await ClockCycles(dut.pclk, 100)
             if self.fl.dl == DL_ACTIVE and int(dut.dl_state.value) == 4:
                 return
@@ -173,11 +176,14 @@ class CoreTest(uvm_test):
         cocotb.start_soon(self._ticker())
         cocotb.start_soon(self.app.rx())
         cocotb.start_soon(self.app.tx())
-        for _ in range(2000):
+        for _ in range(12_000 if self.cfg.get("gt") else 2000):
             await ClockCycles(dut.pclk, 100)
             if self.fl.dl == DL_ACTIVE and int(dut.dl_state.value) == 4:
                 break
         assert self.fl.dl == DL_ACTIVE and int(dut.dl_state.value) == 4, "no DL_Active"
+        wires = self.env.channel.wire_ab + self.env.channel.wire_ba
+        for w in wires:                          # errors on the wires, as a receiver with a DFE makes them
+            w.set_fber(c.get("fber", 0.0), c.get("burst", 0.0))
         await self._run_seq(self.rc.enumerate_ep(), 400_000)
         self.res = {}
         if c["case"] == "errors":
@@ -210,6 +216,8 @@ class CoreTest(uvm_test):
             self.res = {}
             await self._run_seq(self.rc.random_rw(c["n"], self.rng, max_reads=c.get("max_reads", 16),
                                                   results=self.res), c.get("cycles", 3_000_000))
+        for w in wires:
+            w.set_fber(0.0)
         await ClockCycles(dut.pclk, 500)
         self.logger.info("enum %s", {k: v for k, v in self.rc.enum.items() if k != "bars"})
         self.logger.info("bars %s", self.rc.enum.get("bars"))
@@ -254,7 +262,8 @@ class CoreTest(uvm_test):
         assert e["ext_caps"] == {}
         assert e["pcie_ver"] == 2 and e["port_type"] == 0 and e["flit_mode_supported"]
         assert e["devcap"] & 0x7 == 2 and e["devcap"] >> 15 & 1, hex(e["devcap"])      # MPS 512, RBER
-        assert (e["linksts"] >> 4) & 0x3F == c["lanes"] and e["linksts"] & 0xF == 1, hex(e["linksts"])
+        assert (e["linksts"] >> 4) & 0x3F == c["lanes"] and e["linksts"] & 0xF == {0: 1, 32: 5, 64: 6}[c.get("gt", 0)], \
+            hex(e["linksts"])
         assert e["linksts2"] >> 10 & 1, "Flit Mode Status"
         assert [(b["index"], b["size"], b["is64"], b["pref"]) for b in e["bars"]] == \
             [(0, 1 << 20, True, True), (2, 1 << 12, False, False)], e["bars"]
@@ -265,14 +274,18 @@ class CoreTest(uvm_test):
         assert self.app.stats["mrd"] >= r["reads"] and self.app.stats["mwr"] >= r["writes"], self.app.stats
         ev = self.ev
         assert ev["rx_overflow"] == 0 and ev["fc_err"] == 0 and ev["protocol_err"] == 0 and ev["rollover"] == 0, ev
-        assert ev["seq_tmo"] == 0, ev
+        # at x16 between the two equalizations: see test_link_dll.py
+        assert ev["seq_tmo"] <= int(c.get("gt") == 64 and c["lanes"] == 16), ev
         vip = self.env.vip.partner
         if c["case"] == "recovery":
             assert self.rcv_busy == [True] * 3, f"Recovery not during traffic: {self.rcv_busy}"
             assert self.dut_recoveries == 3 == vip.stats["recoveries"], (self.dut_recoveries, vip.stats)
             assert self.fl.stats["idle_handshakes"] == 4, self.fl.stats
         else:
-            assert self.dut_recoveries == (1 if c["case"] == "hot_reset" else 0), self.dut_recoveries
+            # speed changes go through Recovery; errors on the wires may start it too (Framing Errors)
+            n = {0: 0, 32: 1, 64: 2}[c.get("gt", 0)] + (c["case"] == "hot_reset")
+            assert n <= self.dut_recoveries <= n + (3 if c.get("fber") else 0), self.dut_recoveries
+            assert vip.stats["eq_runs"] == {0: 0, 32: 1, 64: 2}[c.get("gt", 0)], vip.stats
         if c["case"] == "hot_reset":
             assert self.hot_reset_seen and vip.stats["hot_resets"] == 1, vip.stats
             assert self.cfg_in_reset == (0, 0, 0, 0, 0), \
@@ -287,7 +300,7 @@ class CoreTest(uvm_test):
             assert ev["ur"] == 0 and ev["malformed"] == 0, ev
         if c["case"] == "backpressure":
             assert self.tl.stats["credit_stalls"] > 0, self.tl.stats
-        if c.get("crc"):
+        if c.get("crc") or c.get("fber"):
             s = self.fl.stats
             assert ev["rx_invalid"] > 0 and ev["replay"] > 0 and s["rx_invalid"] > 0 and s["replays"] > 0, (ev, s)
 
@@ -304,15 +317,20 @@ CASES = {
     "x4_backpressure": dict(lanes=4, case="backpressure", n=400, ready_prob=0.4, np_ok_prob=0.5,
                             idle_prob=0.5, rc_adv={"P": [8, 40], "NP": [4, 4], "CPL": [8, 40]},
                             dut_fc=dict(P_HDR=8, P_DATA=40, NP_HDR=4, NP_DATA=4, CPL_HDR=8, CPL_DATA=40)),
+    # M8: the same after training to 32 / 64 GT/s with equalization
+    "x4_32g_crc": dict(lanes=4, case="enum_rw", n=400, gt=32, crc=0.04),
+    "x4_64g_crc": dict(lanes=4, case="enum_rw", n=1000, gt=64, crc=0.04),
+    "x4_64g_fber": dict(lanes=4, case="enum_rw", n=1500, gt=64, fber=1e-4, burst=0.4),
+    "x16_64g_fber": dict(lanes=16, case="enum_rw", n=2000, gt=64, fber=1e-4, burst=0.4),
 }
 
 
 @pytest.mark.parametrize("name", list(CASES))
 def test_core(name):
     c = dict(CASES[name], seed=int(os.environ.get("SEED", "7")) * 1000 + len(name))
-    # EQ_CTRL = 2, No Equalization Needed: the Link stays at 2.5 GT/s
-    params = {"NUM_LANES": c["lanes"], "FAST_SIM": 1, "EQ_CTRL": 2, **c.get("dut_fc", {})}
-    build = f"p6_core_x{c['lanes']}" + ("_smallfc" if "dut_fc" in c else "")
+    # EQ_CTRL = 2, No Equalization Needed: the Link stays at 2.5 GT/s (gt: 1, equalized at 32 and 64 GT/s)
+    params = {"NUM_LANES": c["lanes"], "FAST_SIM": 1, "EQ_CTRL": 1 if c.get("gt") else 2, **c.get("dut_fc", {})}
+    build = f"p6_core_x{c['lanes']}" + ("_smallfc" if "dut_fc" in c else "") + ("_eq" if c.get("gt") else "")
     run_cocotb(filelist="rtl/ctrl/top/p6_core.f", toplevel="p6_core", test_module="dv.test.core.test_core",
                parameters=params, build_name=build, testcase="CoreTest", expect_tests=1,
                defines={"P6_CHECKS": 1}, build_args=["--assert"], extra_env={"CORE_TEST_CFG": json.dumps(c)})

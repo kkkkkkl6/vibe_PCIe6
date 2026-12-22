@@ -1,6 +1,6 @@
 // Transaction Layer receive path (Flit Mode, VC0, Endpoint).
-//   1. Split: each 236-byte TLP area is taken as 16-DW chunks (16, 16, 16, 11), one per clock. Each
-//      DW is a NOP, a local TLP prefix (dropped, counted), the first DW of a TLP (size from that DW,
+//   1. Split: each 236-byte TLP area is taken as two chunks (32 and 27 DW), one per clock: x16 at
+//      64 GT/s brings a flit every 2 clocks. Each DW is a NOP, a local TLP prefix (dropped, counted), the first DW of a TLP (size from that DW,
 //      §2.2.1.2) or part of the TLP in progress, which may have started in an earlier flit.
 //   2. Store: the DW of each class (P, NP, Cpl) are packed into that class's ring buffer. Rings are
 //      sized from the advertised credits (+ RX_SLACK, see refmodel/fc.py), so a sender that obeys
@@ -28,6 +28,7 @@ module p6_tl_rx
     input  logic                   rst_n,
     // TLP areas of received Payload Flits
     input  logic                   rx_tlp_valid_i,
+    output logic                   rx_tlp_ready_o,
     input  logic [8*236-1:0]       rx_tlp_i,
     // configuration state
     input  logic [15:0]            own_id_i,
@@ -74,7 +75,7 @@ module p6_tl_rx
   function automatic int unsigned ring_depth(input int unsigned h, input int unsigned d);
     int unsigned need, r;
     need = (h + SLACK) * HDR_DW_PER_CREDIT + (d + SLACK) * 4;
-    r = 32;
+    r = 64;
     while (r < need) r = r * 2;
     ring_depth = r;
   endfunction
@@ -89,48 +90,51 @@ module p6_tl_rx
   // =================================================================== input buffer (2 flits)
   logic [1:0][8*236-1:0] ib_q;
   logic [1:0] ib_n_q;          // flits held (0..2)
-  logic [1:0] chunk_q;         // chunk of the head flit being split
+  logic       chunk_q;         // chunk of the head flit being split
   logic       ib_rd_q;         // which slot is the head
   logic       split, flit_done;
   assign split = ib_n_q != 0;
-  assign flit_done = split && chunk_q == 2'd3;
+  assign flit_done = split && chunk_q;
+  assign rx_tlp_ready_o = !ib_n_q[1] || flit_done;
+  logic ib_in;
+  assign ib_in = rx_tlp_valid_i && rx_tlp_ready_o;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       ib_q    <= '0;
       ib_n_q  <= '0;
-      chunk_q <= '0;
+      chunk_q <= 1'b0;
       ib_rd_q <= 1'b0;
     end else begin
-      if (rx_tlp_valid_i) ib_q[ib_rd_q ^ ib_n_q[0]] <= rx_tlp_i;  // tail slot = head + count
-      if (split) chunk_q <= chunk_q + 2'd1;
+      if (ib_in) ib_q[ib_rd_q ^ ib_n_q[0]] <= rx_tlp_i;  // tail slot = head + count
+      if (split) chunk_q <= !chunk_q;
       if (flit_done) ib_rd_q <= !ib_rd_q;
-      ib_n_q <= ib_n_q + 2'(rx_tlp_valid_i) - 2'(flit_done);
+      ib_n_q <= ib_n_q + 2'(ib_in) - 2'(flit_done);
     end
   end
 
-  // the chunk: 16 DW (11 in the last chunk)
-  logic [15:0][31:0] w;
-  logic [4:0] m;
+  // the chunk: 32 DW (27 in the second chunk)
+  logic [31:0][31:0] w;
+  logic [5:0] m;
   always_comb begin
     w = '0;
-    m = (chunk_q == 2'd3) ? 5'd11 : 5'd16;
-    for (int j = 0; j < 16; j++)
-      if (j < int'(m)) w[j] = ib_q[ib_rd_q][32*(16*int'(chunk_q)+j)+:32];
+    m = chunk_q ? 6'd27 : 6'd32;
+    for (int j = 0; j < 32; j++)
+      if (j < int'(m)) w[j] = ib_q[ib_rd_q][32*(32*int'(chunk_q)+j)+:32];
   end
 
   // =================================================================== split
   logic [10:0] rem_q;         // DW still to come of the TLP in progress
   tl_class_e   cls_q;
   logic [7:0]  p_in_q;        // Posted TLPs that have arrived
-  logic [15:0] v, st;
-  tl_class_e [15:0] cl;
-  logic [15:0][7:0] stamp;
+  logic [31:0] v, st;
+  tl_class_e [31:0] cl;
+  logic [31:0][7:0] stamp;
   logic [10:0] rem_d;
   tl_class_e   cls_d;
   logic [7:0]  p_in_d;
   logic        any_prefix;
-  logic [2:0][4:0] rx_h;      // header credits arriving this chunk, per class
+  logic [2:0][5:0] rx_h;      // header credits arriving this chunk, per class
   logic [2:0][9:0] rx_d;      // data credits
 
   always_comb begin
@@ -144,12 +148,12 @@ module p6_tl_rx
     pc = p_in_q;
     v = '0;
     st = '0;
-    for (int j = 0; j < 16; j++) cl[j] = C_NONE;
+    for (int j = 0; j < 32; j++) cl[j] = C_NONE;
     stamp = '0;
     any_prefix = 1'b0;
     rx_h = '0;
     rx_d = '0;
-    for (int j = 0; j < 16; j++) begin
+    for (int j = 0; j < 32; j++) begin
       if (split && j < int'(m)) begin
         d0 = bswap(w[j]);
         if (r == 0) begin
@@ -165,7 +169,7 @@ module p6_tl_rx
             cl[j] = c;
             stamp[j] = pc;
             r = tlp_size_dw(d0) - 11'd1;
-            rx_h[c] = rx_h[c] + 5'd1;
+            rx_h[c] = rx_h[c] + 6'd1;
             rx_d[c] = rx_d[c] + 10'(data_credits(payload_dw(d0.tlp_type, d0.length)));
             if (c == C_P) pc = pc + 8'd1;
           end
@@ -194,19 +198,19 @@ module p6_tl_rx
   end
 
   // pack the DW of each class into its ring
-  logic [2:0][4:0] wr_n;
-  logic [2:0][15:0][31:0] wr_dw;
-  logic [2:0][15:0][SB-1:0] wr_sb;
+  logic [2:0][5:0] wr_n;
+  logic [2:0][31:0][31:0] wr_dw;
+  logic [2:0][31:0][SB-1:0] wr_sb;
   always_comb begin
     for (int c = 0; c < 3; c++) begin
-      automatic logic [4:0] k = '0;
+      automatic logic [5:0] k = '0;
       wr_dw[c] = '0;
       wr_sb[c] = '0;
-      for (int j = 0; j < 16; j++) begin
+      for (int j = 0; j < 32; j++) begin
         if (v[j] && cl[j] == tl_class_e'(c)) begin
-          wr_dw[c][k[3:0]] = w[j];
-          wr_sb[c][k[3:0]] = {st[j], stamp[j]};
-          k = k + 5'd1;
+          wr_dw[c][k[4:0]] = w[j];
+          wr_sb[c][k[4:0]] = {st[j], stamp[j]};
+          k = k + 6'd1;
         end
       end
       wr_n[c] = k;
@@ -613,8 +617,6 @@ module p6_tl_rx
       if (f_iv && !f_ir) assert (ic_valid_o && ic_hdr_o == f_ich && ic_data_o == f_icd);
     end
     if (rst_n) begin
-      // input buffer: a new flit never arrives with both slots full and none leaving
-      if (rx_tlp_valid_i) assert (ib_n_q < 2'd2 || flit_done);
       assert (ib_n_q <= 2'd2);
       for (int c = 0; c < 3; c++) begin
         // rings never overflow (sized from the credits; a sender within its credits cannot fill them)

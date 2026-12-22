@@ -79,6 +79,7 @@ FORMAL_JOBS := \
   dv/formal/p6_tx32.sby \
   dv/formal/p6_dll.sby \
   dv/formal/p6_flit_link.sby \
+  dv/formal/p6_flit_rx_buf.sby \
   dv/formal/p6_tl_arb.sby \
   dv/formal/p6_tl_fc_tx.sby \
   dv/formal/p6_tl_fc_rx.sby \

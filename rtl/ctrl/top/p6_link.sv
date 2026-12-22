@@ -12,7 +12,9 @@ module p6_link
     parameter bit          FAST_SIM       = 1'b0,
     parameter logic [1:0]  EQ_CTRL        = 2'b01,  // 01b equalize at 32 and 64 GT/s, 10b No Equalization Needed
     parameter logic [1:0]  PRECODE        = 2'b00,  // ask the partner for precoding at {64, 32} GT/s
-    parameter int unsigned RETRY_DEPTH    = 16,
+    parameter int unsigned RETRY_DEPTH    = 16,     // TX Retry Buffer, in flits
+    parameter int unsigned RX_RETRY_DEPTH = 16,     // RX Retry Buffer, in flits
+    parameter bit          SEL_NAK        = 1'b1,   // send Selective Naks
     parameter int unsigned REPLAY_TIMEOUT = 1500,
     // shared credits advertised in InitFC (the receive buffers behind them are the TL's)
     parameter logic [7:0]  SHARED_P_HDR    = 8'd32,
@@ -52,7 +54,8 @@ module p6_link
     input  logic                     tx_tlp_valid,
     input  logic [8*236-1:0]         tx_tlp,
     output logic                     tx_tlp_ready,
-    output logic                     rx_tlp_valid,
+    output logic                     rx_tlp_valid,   // rx_tlp is taken with rx_tlp_ready
+    input  logic                     rx_tlp_ready,
     output logic [8*236-1:0]         rx_tlp,
     // flow control: CREDITS_ALLOCATED for UpdateFC (P, NP, Cpl), received FC updates
     input  logic [2:0][7:0]          fc_alloc_h,
@@ -83,10 +86,12 @@ module p6_link
     output logic                     ev_replay,
     output logic                     ev_timeout,
     output logic                     ev_nak_tx,
+    output logic                     ev_sel_nak,
+    output logic                     ev_sel_replay,
     output logic                     ev_rx_invalid,
     output logic                     ev_protocol_err,
     output logic                     ev_rollover,
-    output logic                     ev_seq_tmo,     // 256 flits in the Sequence Number Handshake
+    output logic                     ev_seq_tmo,     // 256 / 512 flits in the Sequence Number Handshake
     output logic                     ev_flit_cut
 );
 
@@ -178,10 +183,13 @@ module p6_link
 
   p6_flit_link #(
       .DEPTH         (RETRY_DEPTH),
+      .RX_DEPTH      (RX_RETRY_DEPTH),
+      .SEL_NAK       (SEL_NAK),
       .REPLAY_TIMEOUT(REPLAY_TIMEOUT)
   ) u_flit (
       .clk              (pclk),
       .rst_n            (srst_n),
+      .rate_i           (rate),
       .link_up_i        (link_up),
       .in_l0_i          (ltssm_state == ST_L0),
       .idle_hs_i        (idle_hs),
@@ -194,6 +202,7 @@ module p6_link
       .tx_tlp_i         (tx_tlp),
       .tx_tlp_ready_o   (tx_tlp_ready),
       .rx_tlp_valid_o   (rx_tlp_valid),
+      .rx_tlp_ready_i   (rx_tlp_ready),
       .rx_tlp_o         (rx_tlp),
       .dllp_i           (dllp),
       .dllp_take_o      (dllp_take),
@@ -206,6 +215,8 @@ module p6_link
       .ev_replay_o      (ev_replay),
       .ev_timeout_o     (ev_timeout),
       .ev_nak_tx_o      (ev_nak_tx),
+      .ev_sel_nak_o     (ev_sel_nak),
+      .ev_sel_replay_o  (ev_sel_replay),
       .ev_rx_invalid_o  (ev_rx_invalid),
       .ev_protocol_err_o(ev_protocol_err),
       .rollover_o       (ev_rollover),

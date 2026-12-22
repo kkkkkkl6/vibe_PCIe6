@@ -1,12 +1,14 @@
 """Flit Mode retry and Data Link Layer of the VIP link partner.
 
   Flit retry (§4.2.3.4.2.1): IDLE Flit, Sequence Number and Normal Flit Exchange handshake
-  phases, Flit Sequence Numbers, Ack / Standard Nak scheduling, the Ack/Nak/Discard rules, the TX
-  Retry Buffer, replay on Nak and on replay timeout. The variable names are the spec's.
-  Selective Nak is not modeled yet (M8): this side never sends one and treats one as an error.
+  phases, Flit Sequence Numbers, Ack / Standard Nak / Selective Nak scheduling, the Ack/Nak/Discard
+  rules, the TX and RX Retry Buffers, Standard and Selective Replay. The variable names are the spec's.
+  Where the spec lets the receiver choose the Nak type or what to do on a full RX Retry Buffer, FlitLinkConfig
+  gives the odds. Two readings of the spec text (docs/design/link_arch.md §3): a NOP Flit in sequence does not
+  end a Selective Nak (the spec's example, step 8), and Replay Schedule Rule 2 compares N + 1.
   Recovery: the partner calls enter_idle_handshake() when its LTSSM enters Configuration.Idle or
   Recovery.Idle; recovery_req is raised on a REPLAY_NUM rollover (§4.2.3.4.2.1.7) and after 256
-  flits in the Sequence Number Handshake Phase (§4.2.3.4.2.1.2) and taken by the partner in L0.
+  flits (1b/1b: 512) in the Sequence Number Handshake Phase (§4.2.3.4.2.1.2) and taken by the partner in L0.
 
   Data Link Layer (§3.2-3.4): DL_Inactive -> DL_Feature -> DL_Init (FC_INIT1, FC_INIT2) ->
   DL_Active, the Data Link Feature DLLP, and the six InitFC1 / InitFC2 DLLPs of Flit Mode.
@@ -25,6 +27,7 @@ Transaction Layer hooks (set by dv/vip/tl/tl.py): tlp_pull, on_deliver, dllp_act
 from __future__ import annotations
 
 import logging
+import random
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
@@ -38,6 +41,7 @@ NOP_TLP_AREA = bytes(flitmodel.TLP_BYTES)   # 59 NOP TLPs (NOP TLP = 00000000h)
 
 # handshake phases
 PH_IDLE, PH_SEQ, PH_NORMAL = "IDLE", "SEQ", "NORMAL"
+STANDARD, SELECTIVE = 0, 1                  # NAK_SCHEDULED_TYPE, REPLAY_SCHEDULED_TYPE
 # Data Link states
 DL_INACTIVE, DL_FEATURE, DL_INIT1, DL_INIT2, DL_ACTIVE = "DL_Inactive", "DL_Feature", "FC_INIT1", "FC_INIT2", \
     "DL_Active"
@@ -72,7 +76,10 @@ class FlitLinkConfig:
     max_unack: int = 64                 # MAX_UNACKNOWLEDGED_FLITS (= TX Retry Buffer size, <= 511)
     replay_timeout: int = 1500          # REPLAY_TIMEOUT_FLIT_COUNT limit (Replay Schedule Rule 0)
     nak_ignore_flits: int = 4           # Nak Ignore Window, in flits sent
-    max_replay_num: int = 6             # FLIT_REPLAY_NUM rollover at <= 32 GT/s (110b)
+    sel_nak: float = 0.0                # how often a Selective Nak is chosen where both types are allowed
+    rx_retry_depth: int = 64            # RX Retry Buffer, in flits
+    overflow_keep: float = 0.5          # RX Retry Buffer full: how often the Selective Nak is kept (Nak Schedule 4)
+    seed: int = 1                       # for these choices
     feature_support: int = 0x000001     # Table 3-1: bit 0 Scaled Flow Control (required in Flit Mode)
     # Shared credits advertised (Table 3-2 row 3: scale 01b, non-zero); dedicated credits are Zero (row 4)
     shared_fc: dict[str, tuple[int, int]] = field(default_factory=lambda: {"P": (32, 256), "NP": (32, 4),
@@ -97,6 +104,9 @@ class FlitLink:
     def __init__(self, cfg: FlitLinkConfig | None = None, name: str = "") -> None:
         self.cfg = cfg or FlitLinkConfig()
         self.log = logging.getLogger(f"vip.{name}.flit")
+        self.rng = random.Random(self.cfg.seed)
+        self.rate64 = False                       # 1b/1b encoding (64 GT/s), set by the partner
+        self.flit_ns = 0.0                        # time of one flit, set by the partner (Nak Ignore Window)
         self.tlp_source: deque[bytes] = deque()
         self.delivered: list[bytes] = []
         self.sent_tlp_areas: list[bytes] = []     # new Payload Flits, in Flit Sequence Number order
@@ -109,10 +119,12 @@ class FlitLink:
         self.on_fc: Callable[[str, int], None] | None = None       # ("dllp" | "opt", value) FC update received
         self.dl_history: list[str] = []
         self.errors: list[str] = []
-        self.stats = dict(tx_flits=0, tx_payload=0, tx_nop=0, tx_replayed=0, tx_acks=0, tx_naks=0,
-                          rx_flits=0, rx_invalid=0, rx_payload_ok=0, rx_naks=0, rx_acks=0, replays=0,
+        self.stats = dict(tx_flits=0, tx_payload=0, tx_nop=0, tx_replayed=0, tx_acks=0, tx_naks=0, tx_sel_naks=0,
+                          rx_flits=0, rx_invalid=0, rx_payload_ok=0, rx_naks=0, rx_sel_naks=0, rx_acks=0, replays=0,
+                          sel_replays=0, sel_to_std=0, stored=0, overflows=0, sel_done=0, sel_lost=0, duplicates=0,
                           replay_timeouts=0, discarded=0, protocol_errors=0, rollovers=0, seq_timeouts=0,
-                          idle_handshakes=0)
+                          idle_handshakes=0, blind=0)
+        self.late_nak = False
         self.link_up = False
         self.in_l0 = False
         self._reset()
@@ -134,6 +146,7 @@ class FlitLink:
         self.CONSECUTIVE_TX_NAK_FLITS = 0
         self.ACKD_FLIT_SEQ_NUM = 1023
         self.REPLAY_SCHEDULED = False
+        self.REPLAY_SCHEDULED_TYPE = STANDARD
         self.REPLAY_IN_PROGRESS = False
         self.TX_REPLAY_FLIT_SEQ_NUM = 0
         self.FLIT_REPLAY_NUM = 0
@@ -152,7 +165,14 @@ class FlitLink:
         self.NEXT_EXPECTED_RX_FLIT_SEQ_NUM = 1
         self.IMPLICIT_RX_FLIT_SEQ_NUM = 0
         self.NAK_SCHEDULED = False
+        self.NAK_SCHEDULED_TYPE = STANDARD
         self.NAK_WITHDRAWAL_ALLOWED = False
+        self.rx_history = ""                # last two flits: E Explicit, x invalid, - other
+        self.lost_after = ""                # the two flits before the invalid one
+        self.NEXT_RX_FLIT_SEQ_NUM_TO_STORE = 0
+        self.RX_RETRY_BUFFER_OVERFLOW = False
+        self.RX_RETRY_BUFFER_LAST_FLIT_SEQ_NUM = 0
+        self.rx_retry_buf: list[bytes] = []
         self.NON_IDLE_EXPLICIT_SEQ_NUM_FLIT_RCVD = False
         # Data Link Layer
         self.remote_feature: int | None = None
@@ -265,33 +285,51 @@ class FlitLink:
         if self.tx_phase == PH_IDLE:
             return IDLE_FLIT
         self.tx_count += 1
+        self._late_nak()
+        third = False
         if self.tx_phase == PH_SEQ:
             self.seq_phase_flits += 1
-            if self.seq_phase_flits == 256:     # §4.2.3.4.2.1.2 (8b/10b): still in this phase -> Recovery
+            if self.seq_phase_flits == (512 if self.rate64 else 256):     # §4.2.3.4.2.1.2: still here -> Recovery
                 self.stats["seq_timeouts"] += 1
                 self.recovery_req = True
         cmd = self._choose_cmd()
         explicit = cmd == ReplayCmd.EXPLICIT_SEQ
-        # Flit Replay Transmit Rules 0 / 2 (§4.2.3.4.2.1.7): a scheduled replay starts on an Explicit flit
-        # when CONSECUTIVE_TX_NAK_FLITS is 0 or > 2; no other condition, also in the handshake phase
-        if explicit and self.REPLAY_SCHEDULED and not self.REPLAY_IN_PROGRESS and \
-                (self.CONSECUTIVE_TX_NAK_FLITS == 0 or self.CONSECUTIVE_TX_NAK_FLITS > 2):
-            if self.FLIT_REPLAY_NUM < self.cfg.max_replay_num:
-                self.FLIT_REPLAY_NUM += 2      # 2.5 GT/s: incremented by 2
-                self.REPLAY_IN_PROGRESS = True
+        only = None                             # the flit of a Selective Replay
+        replayed = False
+        # Flit Replay Transmit Rules 0 / 1 / 2 (§4.2.3.4.2.1.7): a scheduled replay starts on an Explicit flit
+        # when CONSECUTIVE_TX_NAK_FLITS is 0 or > 2; in the Sequence Number Handshake only on the first Explicit flit
+        # of a group (§4.2.3.4.2.1.2), whatever the Nak count (it is always 1 there if a Nak is scheduled)
+        start = self.CONSECUTIVE_TX_EXPLICIT_SEQ_NUM_FLITS == 0 if self.tx_phase == PH_SEQ else \
+            self.CONSECUTIVE_TX_NAK_FLITS == 0 or self.CONSECUTIVE_TX_NAK_FLITS > 2
+        if explicit and self.REPLAY_SCHEDULED and not self.REPLAY_IN_PROGRESS and start:
+            selective = self.REPLAY_SCHEDULED_TYPE == SELECTIVE
+            if selective:
+                only = next((e for e in self.retry_buf if e.seq == self.TX_REPLAY_FLIT_SEQ_NUM), None)
+            if selective and only is None:
+                self.REPLAY_SCHEDULED = False      # acknowledged in the meantime: nothing to replay
+            elif self.FLIT_REPLAY_NUM < (7 if self.rate64 else 6):
+                # +1 at 64 GT/s and for a Selective Replay, else +2
+                self.FLIT_REPLAY_NUM += 1 if self.rate64 or selective else 2
                 self.REPLAY_SCHEDULED = False
                 self.stats["replays"] += 1
+                third = self.CONSECUTIVE_TX_EXPLICIT_SEQ_NUM_FLITS == 2
+                self.REPLAY_IN_PROGRESS = not selective    # a Selective Replay is over with this flit
+                self.stats["sel_replays"] += int(selective)
                 self.replay_idx = next((k for k, e in enumerate(self.retry_buf)
                                         if e.seq == self.TX_REPLAY_FLIT_SEQ_NUM), 0)
             else:
-                self.FLIT_REPLAY_NUM = (self.FLIT_REPLAY_NUM + 2) % 8
+                only = None
+                self.FLIT_REPLAY_NUM = (self.FLIT_REPLAY_NUM + (1 if self.rate64 else 2)) % 8
                 self.REPLAY_SCHEDULED = False
                 self.stats["rollovers"] += 1          # REPLAY_NUM Rollover: the Port must enter Recovery
                 self.recovery_req = True
                 self.log.info("REPLAY_NUM rollover: Recovery requested")
         # flit contents
         hold = not explicit and self._gap()   # see _gap(): no Payload Flit with an implicit number now
-        if hold:
+        if only is not None:
+            payload, seq_own, tlp, replayed = True, only.seq, only.tlp, True
+            self.stats["tx_replayed"] += 1
+        elif hold:
             payload, seq_own, tlp = False, seq_add(self.NEXT_TX_FLIT_SEQ_NUM, -1), NOP_TLP_AREA
             self.stats["tx_nop"] += 1
         elif self.REPLAY_IN_PROGRESS and self.replay_idx < len(self.retry_buf):
@@ -299,7 +337,7 @@ class FlitLink:
             self.replay_idx += 1
             if self.replay_idx >= len(self.retry_buf):
                 self.REPLAY_IN_PROGRESS = False
-            payload, seq_own, tlp = True, e.seq, e.tlp
+            payload, seq_own, tlp, replayed = True, e.seq, e.tlp, True
             self.stats["tx_replayed"] += 1
         else:
             self.REPLAY_IN_PROGRESS = False
@@ -342,9 +380,10 @@ class FlitLink:
                 self.tx_explicit_nz += 1
         else:
             self.CONSECUTIVE_TX_EXPLICIT_SEQ_NUM_FLITS = 0
-        if cmd == ReplayCmd.STD_NAK:
+        if cmd in (ReplayCmd.STD_NAK, ReplayCmd.SEL_NAK):
             self.CONSECUTIVE_TX_NAK_FLITS = min(self.CONSECUTIVE_TX_NAK_FLITS + 1, 7)
             self.stats["tx_naks"] += 1
+            self.stats["tx_sel_naks"] += int(cmd == ReplayCmd.SEL_NAK)
         else:
             self.CONSECUTIVE_TX_NAK_FLITS = 0
         if cmd == ReplayCmd.ACK:
@@ -358,10 +397,23 @@ class FlitLink:
             self.tx_phase = PH_NORMAL
             self.log.debug("Normal Flit Exchange Phase")
         if self.tx_corrupt:
-            g = self.tx_corrupt(f, dict(payload=payload, seq=seq_own, cmd=cmd, replay=self.REPLAY_IN_PROGRESS))
+            g = self.tx_corrupt(f, dict(payload=payload, seq=seq_own, cmd=cmd, replay=replayed, third=third))
             if g is not None:
                 f = g
         return f
+
+    def _late_nak(self) -> None:
+        """late_nak (set by a test): act as if a Nak that is long out of date had arrived, at the moment that makes
+        the replay start on the third Explicit flit of a group."""
+        if not self.late_nak or self.tx_phase != PH_NORMAL or self.REPLAY_SCHEDULED or self.REPLAY_IN_PROGRESS or \
+                len(self.retry_buf) < 8:
+            return
+        if self.CONSECUTIVE_TX_EXPLICIT_SEQ_NUM_FLITS == 2:
+            self.REPLAY_SCHEDULED, self.REPLAY_SCHEDULED_TYPE = True, STANDARD
+            self.TX_REPLAY_FLIT_SEQ_NUM = self.retry_buf[0].seq
+            self.late_nak = False
+        elif not self.NAK_IGNORE_FLIT_SEQ_NUM:
+            self.NAK_IGNORE_FLIT_SEQ_NUM = self.ACKD_FLIT_SEQ_NUM     # Explicit flits are sent now
 
     def _gap(self) -> bool:
         """Implementation choice (not a spec rule): True when the next Payload Flit's number does not
@@ -388,7 +440,7 @@ class FlitLink:
             if want and ce < 3 and (cn == 0 or cn > 2):
                 return ReplayCmd.EXPLICIT_SEQ
         if self.NAK_SCHEDULED:
-            return ReplayCmd.STD_NAK
+            return ReplayCmd.SEL_NAK if self.NAK_SCHEDULED_TYPE == SELECTIVE else ReplayCmd.STD_NAK
         return ReplayCmd.ACK
 
     def _replay_rule0(self) -> None:
@@ -396,6 +448,7 @@ class FlitLink:
         if self.REPLAY_TIMEOUT_FLIT_COUNT >= self.cfg.replay_timeout and not self.REPLAY_SCHEDULED and \
                 not self.REPLAY_IN_PROGRESS:
             self.REPLAY_SCHEDULED = True
+            self.REPLAY_SCHEDULED_TYPE = STANDARD
             self.TX_REPLAY_FLIT_SEQ_NUM = seq_add(self.ACKD_FLIT_SEQ_NUM, 1)
             self.CONSECUTIVE_TX_EXPLICIT_SEQ_NUM_FLITS = 0
             self.CONSECUTIVE_TX_NAK_FLITS = 0
@@ -429,11 +482,12 @@ class FlitLink:
         if valid and explicit and n and not idle:
             self.rx_explicit_nz_seen = True
         self._update_implicit(valid, idle, explicit, payload, prior, n)
+        if not valid:
+            self.lost_after = self.rx_history
+        self.rx_history = (self.rx_history + ("x" if not valid else "E" if explicit and not idle else "-"))[-2:]
         if valid and not idle:
-            if cmd in (ReplayCmd.ACK, ReplayCmd.STD_NAK):
+            if not explicit:
                 self._rx_acknak(cmd, n)
-            elif cmd == ReplayCmd.SEL_NAK:
-                self._err("Selective Nak received (not supported yet)")
             if d["dllp_payload_type"] == 0:
                 self._rx_dllp(d["dllp_payload"])
             elif not d["dllp_payload"] >> 31:           # Optimized_Update_FC
@@ -474,10 +528,63 @@ class FlitLink:
     def _duplicate(self) -> bool:
         return seq_sub(self.TX_ACKNAK_FLIT_SEQ_NUM, self.IMPLICIT_RX_FLIT_SEQ_NUM) < 511
 
-    def _nak_schedule(self) -> None:          # Nak Schedule 1 / 2 (Standard Nak)
+    def _nak_schedule(self) -> None:          # Nak Schedule 1 / 2 / 6 with a Standard Nak
+        if self.NAK_SCHEDULED and self.NAK_SCHEDULED_TYPE == SELECTIVE:
+            self.stats["sel_lost"] += 1
         self.TX_ACKNAK_FLIT_SEQ_NUM = seq_add(self.NEXT_EXPECTED_RX_FLIT_SEQ_NUM, -1)
         self.NAK_SCHEDULED = True
+        self.NAK_SCHEDULED_TYPE = STANDARD
+        self._purge_rx_retry_buf()
         self.NAK_WITHDRAWAL_ALLOWED = False
+
+    def _purge_rx_retry_buf(self) -> None:
+        self.rx_retry_buf.clear()
+        self.RX_RETRY_BUFFER_OVERFLOW = False
+        self.RX_RETRY_BUFFER_LAST_FLIT_SEQ_NUM = 0
+
+    def _selective_nak(self) -> None:
+        """Exactly the flit NEXT_EXPECTED was lost: ask for it alone."""
+        self._purge_rx_retry_buf()
+        self.TX_ACKNAK_FLIT_SEQ_NUM = seq_add(self.NEXT_EXPECTED_RX_FLIT_SEQ_NUM, -1)
+        self.NAK_SCHEDULED = True
+        self.NAK_SCHEDULED_TYPE = SELECTIVE
+        self.NEXT_RX_FLIT_SEQ_NUM_TO_STORE = seq_add(self.NEXT_EXPECTED_RX_FLIT_SEQ_NUM, 1)
+
+    def _selective_nak_procedure(self, explicit, tlp) -> None:
+        """selective_nak_procedure(): a Payload Flit while a Selective Nak is scheduled."""
+        n = self.IMPLICIT_RX_FLIT_SEQ_NUM
+        if self._duplicate():
+            self._discard()
+            self.stats["duplicates"] += 1
+        elif explicit and n == self.NEXT_EXPECTED_RX_FLIT_SEQ_NUM:
+            last = self.RX_RETRY_BUFFER_LAST_FLIT_SEQ_NUM if self.rx_retry_buf else n
+            self.TX_ACKNAK_FLIT_SEQ_NUM = last
+            self.NEXT_EXPECTED_RX_FLIT_SEQ_NUM = seq_add(last, 1)
+            flits = [tlp, *self.rx_retry_buf]
+            if self.RX_RETRY_BUFFER_OVERFLOW:                    # Nak Schedule 5
+                self.NAK_SCHEDULED_TYPE = STANDARD
+            else:                                                # Ack Schedule 2
+                self.NAK_SCHEDULED = False
+                self.stats["sel_done"] += 1
+            self._purge_rx_retry_buf()
+            self.NAK_WITHDRAWAL_ALLOWED = False
+            for t in flits:
+                self._deliver(t)
+        elif n == self.NEXT_RX_FLIT_SEQ_NUM_TO_STORE:
+            if len(self.rx_retry_buf) >= self.cfg.rx_retry_depth:    # Nak Schedule 4
+                self.stats["overflows"] += 1
+                if self.rx_retry_buf and self.rng.random() < self.cfg.overflow_keep:
+                    self.RX_RETRY_BUFFER_OVERFLOW = True
+                else:
+                    self._nak_schedule()
+            else:                                                # Nak Schedule 3
+                self.rx_retry_buf.append(bytes(tlp))
+                self.RX_RETRY_BUFFER_LAST_FLIT_SEQ_NUM = n
+                self.NEXT_RX_FLIT_SEQ_NUM_TO_STORE = seq_add(n, 1)
+                self.stats["stored"] += 1
+            self.NAK_WITHDRAWAL_ALLOWED = False
+        else:
+            self._nak_schedule()                                 # Nak Schedule 2
 
     def _deliver(self, tlp: bytes) -> None:
         self.delivered.append(bytes(tlp))
@@ -508,9 +615,12 @@ class FlitLink:
             self._nak_schedule()
 
     def _ack_nak_discard(self, valid, idle, explicit, payload, prior, n, tlp) -> None:
-        """Ack, Nak, and Discard Rules (§4.2.3.4.2.1.5), Standard Nak only."""
+        """Ack, Nak, and Discard Rules (§4.2.3.4.2.1.5)."""
+        selective = self.NAK_SCHEDULED and self.NAK_SCHEDULED_TYPE == SELECTIVE
         if not valid:
-            if self.NAK_SCHEDULED:
+            if selective:
+                self._nak_schedule()                             # Nak Schedule 6
+            elif self.NAK_SCHEDULED:
                 self._discard()                                  # Flit Discard 1
             elif self.NAK_WITHDRAWAL_ALLOWED:
                 self._nak_schedule()                             # Nak Schedule 1
@@ -526,7 +636,18 @@ class FlitLink:
         if self.NAK_WITHDRAWAL_ALLOWED:
             self.NAK_WITHDRAWAL_ALLOWED = False
             if prior:
-                if not payload:
+                # one Payload Flit was lost: its number is the one expected next, and this flit follows it. With more
+                # lost, or a duplicate, a Standard Nak is chosen
+                one = self.IMPLICIT_RX_FLIT_SEQ_NUM == seq_add(self.NEXT_EXPECTED_RX_FLIT_SEQ_NUM, int(payload))
+                # after two Explicit flits the lost one may have been the third, and a replay may start there
+                # (§4.2.3.4.2.1.7 names no position in the group): the flits that follow would get wrong numbers
+                blind = len(self.lost_after) == 2 and "-" not in self.lost_after
+                self.stats["blind"] += int(one and blind)
+                if one and not blind and self.rng.random() < self.cfg.sel_nak:
+                    self._selective_nak()
+                    if payload:
+                        self._selective_nak_procedure(explicit, tlp)
+                elif not payload:
                     self._nak_schedule()
                 else:
                     self._standard_nak_procedure(explicit, tlp)
@@ -543,14 +664,22 @@ class FlitLink:
                         self._deliver(tlp)
             return
         if not payload:
-            if not idle and self._bad_nop_seq():
+            # the number of a NOP Flit is that of the last Payload Flit: in sequence with the flits stored, it is only
+            # discarded (example in §4.2.3.4.2.1, step 8); by the pseudo-code it would end every Selective Nak
+            stored = seq_add(self.NEXT_RX_FLIT_SEQ_NUM_TO_STORE, -1 if not self.RX_RETRY_BUFFER_OVERFLOW else 0)
+            if selective and self.IMPLICIT_RX_FLIT_SEQ_NUM == stored:
+                self._discard()
+            elif not idle and self._bad_nop_seq():
                 self._nak_schedule()                             # Nak Schedule 2
             else:
                 self._discard()                                  # Flit Discard 0
+        elif selective:
+            self._selective_nak_procedure(explicit, tlp)
         elif self.NAK_SCHEDULED:
             self._standard_nak_procedure(explicit, tlp)
         elif self._duplicate():
             self._discard()
+            self.stats["duplicates"] += 1
         elif self._bad_seq():
             self._nak_schedule()
         else:                                                    # Ack Schedule 0: forward progress
@@ -559,7 +688,7 @@ class FlitLink:
             self._deliver(tlp)
 
     def _rx_acknak(self, cmd: int, n: int) -> None:
-        """Received Ack and Nak Processing (§4.2.3.4.2.1.4) and Replay Schedule Rule 1."""
+        """Received Ack and Nak Processing (§4.2.3.4.2.1.4) and Replay Schedule Rules 1 and 2."""
         if n == 0:
             return
         mx = self.cfg.max_unack
@@ -567,6 +696,7 @@ class FlitLink:
             self.stats["protocol_errors"] += 1
             return
         self.stats["rx_acks" if cmd == ReplayCmd.ACK else "rx_naks"] += 1
+        self.stats["rx_sel_naks"] += int(cmd == ReplayCmd.SEL_NAK)
         purged = False
         while self.retry_buf and seq_sub(n, self.retry_buf[0].seq) <= mx:
             self.retry_buf.popleft()
@@ -592,12 +722,18 @@ class FlitLink:
         elif n != self.NAK_IGNORE_FLIT_SEQ_NUM:
             self.NAK_IGNORE_FLIT_SEQ_NUM = 0
             self.nak_ignore_started = None
-        # Replay Schedule Rule 1
-        window_open = self.nak_ignore_started is not None and \
-            self.tx_count - self.nak_ignore_started < self.cfg.nak_ignore_flits
+        # Replay Schedule Rule 2: a Standard Nak for the flit whose Selective Replay has not started yet
+        if cmd == ReplayCmd.STD_NAK and self.REPLAY_SCHEDULED and not self.REPLAY_IN_PROGRESS and \
+                self.REPLAY_SCHEDULED_TYPE == SELECTIVE and seq_add(n, 1) == self.TX_REPLAY_FLIT_SEQ_NUM:
+            self.REPLAY_SCHEDULED_TYPE = STANDARD
+            self.stats["sel_to_std"] += 1
+        # Replay Schedule Rule 1. Nak Ignore Window: 300 ns, but at least nak_ignore_flits
+        window = max(self.cfg.nak_ignore_flits, 300 / self.flit_ns if self.flit_ns else 0)
+        window_open = self.nak_ignore_started is not None and self.tx_count - self.nak_ignore_started < window
         if any(e.seq == seq_add(n, 1) for e in self.retry_buf) and not self.REPLAY_SCHEDULED and \
                 not self.REPLAY_IN_PROGRESS and (self.NAK_IGNORE_FLIT_SEQ_NUM != n or not window_open):
             self.REPLAY_SCHEDULED = True
+            self.REPLAY_SCHEDULED_TYPE = SELECTIVE if cmd == ReplayCmd.SEL_NAK else STANDARD
             self.TX_REPLAY_FLIT_SEQ_NUM = seq_add(n, 1)
             self.NAK_IGNORE_FLIT_SEQ_NUM = n
             self.nak_ignore_started = None

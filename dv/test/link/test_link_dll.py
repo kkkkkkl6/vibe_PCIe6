@@ -14,6 +14,14 @@ M8 adds Recovery while Payload Flits flow:
   * directed on either end (VIP retrain(), DUT retrain_req), with or without flit errors
   * nothing valid in one direction: the sender replays until FLIT_REPLAY_NUM rolls over, which must
     put that Port into Recovery (§4.2.3.4.2.1.7); the far end follows on the TS1 it receives
+M8 also runs the Link at 32 and 64 GT/s (gt):
+  * without equalization (No Equalization Needed): DL_Active and traffic at 2.5 GT/s, then the speed change with
+    traffic flowing, then the rest of the traffic at the new rate
+  * with equalization at 32 and 64 GT/s, then DL_Active and all traffic at the final rate
+  * errors as above, or on the wires (fber: first bit error rate, burst: DFE error propagation), so that Ordered
+    Sets and the Data Stream framing are hit too
+  * Selective Naks and Selective Replays in both directions
+  * line rate (slot): with retry buffers longer than the round trip, a Payload Flit in nearly every flit slot
 After Recovery both ends pass the IDLE Flit and Sequence Number Handshake phases again
 (§4.2.3.4.2.1.1) and every Payload Flit still arrives exactly once and in order.
 """
@@ -34,12 +42,15 @@ from dv.common.runner import run_cocotb
 from dv.vip.link.channel import ChannelConfig, LinkChannel
 from dv.vip.link.config import LinkConfig, Role
 from dv.vip.link.flitlink import DL_ACTIVE, FC_TYPES, FlitLink, FlitLinkConfig
+from dv.vip.link.rates import R2G5, R32G, R64G
 from dv.vip.pipe.agents import LinkPartnerComp, PipePhyAgent
 from dv.vip.pipe.pclk import start_pclk
 from dv.vip.pipe.pipe_if import PipeIf
 from refmodel import fields
+from refmodel.fields_gen import LinkSpeeds
 
 MAX_CYCLES = 120_000
+RATE = {0: R2G5, 32: R32G, 64: R64G}
 DUT_SHARED_FC = {"P": (32, 256), "NP": (32, 4), "CPL": (32, 256)}   # p6_dll defaults
 DUT_FEATURES = 0x000001
 
@@ -49,12 +60,14 @@ class LinkEnv(uvm_env):
         c = ConfigDB().get(self, "", "test_cfg")
         rng = random.Random(c["seed"])
         self.channel = LinkChannel(ChannelConfig.random(c["lanes"], c["lanes"], rng, reversal=c["reversal"],
-                                                        polarity=True, max_skew_ui=50))
+                                                        polarity=True, max_skew_ui=12 if c["gt"] else 50))
         self.pif = PipeIf(cocotb.top, c["lanes"])
         ConfigDB().set(self, "*", "pipe_if", self.pif)
         ConfigDB().set(self, "*", "channel", self.channel)
         role = Role.UPSTREAM if c["dut_dsp"] else Role.DOWNSTREAM
-        ConfigDB().set(self, "vip", "link_cfg", LinkConfig(role, c["lanes"], name="vip"))
+        ConfigDB().set(self, "vip", "link_cfg", LinkConfig(
+            role, c["lanes"], name="vip", enh_link=1 if c["eq"] else 2, eq_seed=rng.getrandbits(32),
+            link_speeds=LinkSpeeds.UPTO_32G if c["gt"] == 32 else LinkSpeeds.UPTO_64G))
         self.phy_agent = PipePhyAgent("phy_agent", self)
         self.vip = LinkPartnerComp("vip", self)
 
@@ -70,19 +83,24 @@ class LinkDll(uvm_test):
 
     def connect_phase(self):
         c = self.cfg
-        self.fl = FlitLink(FlitLinkConfig(), name="vip")
+        self.fl = FlitLink(FlitLinkConfig(sel_nak=0.6, seed=c["seed"]), name="vip")
         self.env.vip.partner.flit_link = self.fl
         n = c["flits"]
         self.dut_tx = [self.rng.randbytes(236) for _ in range(n)]
-        for _ in range(n):
-            self.fl.tlp_source.append(self.rng.randbytes(236))
+        self.vip_tx = [self.rng.randbytes(236) for _ in range(n)]
+        # without equalization a quarter of the flits may go before the speed change, the rest after it
+        self.first = 0 if c["eq"] else n // 4 if c["gt"] else n
+        self.fl.tlp_source.extend(self.vip_tx[:self.first])
+        self.at_rate = not c["gt"]
         self.dut_rx: list[bytes] = []
         self.ev = dict(replay=0, timeout=0, nak_tx=0, rx_invalid=0, protocol_err=0, rollover=0, seq_tmo=0,
-                       flit_cut=0)
+                       flit_cut=0, sel_nak=0, sel_replay=0)
         self.blackout = False
         self.oneway = None          # "to_dut" / "from_dut": every flit that way is corrupted
         self.dut_recoveries = 0
         self.early_rollover: list[int] = []
+        self.speed_recoveries = self.early_tmo = 0
+        self.min_replays = {0: 3, 32: 3, 64: 7}[c["gt"]]
         mode = c["errors"]
         p = c.get("rate", 0.05)
 
@@ -118,11 +136,16 @@ class LinkDll(uvm_test):
         i = 0
         dut.tx_tlp_valid.value = 0
         while i < len(self.dut_tx):
+            if i >= self.first and not self.at_rate:
+                await RisingEdge(dut.pclk)
+                continue
             dut.tx_tlp.value = int.from_bytes(self.dut_tx[i], "little")
             dut.tx_tlp_valid.value = 1
             await RisingEdge(dut.pclk)
             if int(dut.tx_tlp_ready.value):
                 i += 1
+            if i >= self.first and not self.at_rate:
+                dut.tx_tlp_valid.value = 0
         dut.tx_tlp_valid.value = 0
 
     async def _watch(self):
@@ -135,12 +158,16 @@ class LinkDll(uvm_test):
             if prev == 10 and st == 11:          # L0 -> Recovery.RcvrLock
                 self.dut_recoveries += 1
                 self.oneway = None               # the one-way error burst ends when Recovery starts
+            if st != prev or int(dut.ev_seq_tmo.value):
+                self.logger.info("DUT LTSSM %d -> %d, rate %d, flit phase %d, handshake timeout %d; VIP %s, tx %s rx %s",
+                                 prev, st, int(dut.rate.value), int(dut.flit_phase.value), int(dut.ev_seq_tmo.value),
+                                 self.env.vip.partner.state, self.fl.tx_phase, self.fl.rx_phase)
             prev = st
             if self.fl.TX_ACKNAK_FLIT_SEQ_NUM != acked:
                 acked, replays = self.fl.TX_ACKNAK_FLIT_SEQ_NUM, 0
             replays += int(dut.ev_replay.value)
             if int(dut.ev_rollover.value):       # FLIT_REPLAY_NUM +2 per replay, rollover at 110b (§4.2.3.4.2.1.7)
-                if replays < 3:
+                if replays < self.min_replays:
                     self.early_rollover.append(replays)
                 replays = 0
             if int(dut.rx_tlp_valid.value):
@@ -155,6 +182,7 @@ class LinkDll(uvm_test):
         dut.speed_req.value = 0
         dut.rst_n.value = 0
         dut.tx_tlp_valid.value = 0
+        dut.rx_tlp_ready.value = 1
         dut.tx_tlp.value = 0
         dut.retrain_req.value = 0
         dut.hot_reset_req.value = 0
@@ -165,8 +193,31 @@ class LinkDll(uvm_test):
         n = self.cfg["flits"]
         blackout_done = not self.cfg.get("blackout")
         actions_left = list(self.cfg["actions"])
-        for _ in range(MAX_CYCLES // 100):
+        vip = self.env.vip.partner
+        # the DUT as Downstream Port asks for the speed; as Upstream Port only without equalization
+        want_speed = bool(self.cfg["gt"]) and (self.cfg["dut_dsp"] or not self.cfg["eq"])
+        if self.cfg["eq"]:
+            dut.speed_req.value = int(want_speed)
+        marks = {"to DUT": [], "from DUT": []}    # clock at 3/8 and 7/8 of the flits
+        for step in range((8 if self.cfg["gt"] else 1) * MAX_CYCLES // 100):
             await ClockCycles(dut.pclk, 100)
+            for k, got in (("to DUT", self.dut_rx), ("from DUT", self.fl.delivered)):
+                if len(marks[k]) < 2 and len(got) >= n * (3 + 4 * len(marks[k])) // 8:
+                    marks[k].append((step * 100, len(got)))
+            if not self.at_rate:
+                if want_speed and int(dut.dl_state.value) == 4 and len(self.fl.delivered) >= self.first // 2:
+                    dut.speed_req.value = 1
+                if int(dut.rate.value) == RATE[self.cfg["gt"]] == vip.rate and int(dut.ltssm_state.value) == 10 and \
+                        vip.state == "L0":
+                    dut.speed_req.value = 0
+                    self.speed_recoveries = self.dut_recoveries
+                    self.at_rate = True
+                    self.early_tmo = self.ev["seq_tmo"]
+                    self.fl.tlp_source.extend(self.vip_tx[self.first:])
+                    for w in self.env.channel.wire_ab + self.env.channel.wire_ba:
+                        w.set_fber(self.cfg["fber"], self.cfg["burst"])
+                else:
+                    continue
             if not blackout_done and int(dut.dl_state.value) == 4 and len(self.fl.delivered) > n // 4:
                 self.blackout = True              # nothing valid gets through, either way
                 await ClockCycles(dut.pclk, self.cfg["blackout"])
@@ -188,7 +239,12 @@ class LinkDll(uvm_test):
                     self.oneway = act
             if len(self.dut_rx) >= n and len(self.fl.delivered) >= n:
                 break
-        await ClockCycles(dut.pclk, 200)
+        self.clk_per_flit = {k: (b[0] - a[0]) / max(1, b[1] - a[1]) for k, (a, b) in marks.items()
+                             if len(marks[k]) == 2}
+        self.logger.info("PCLKs per Payload Flit: %s", self.clk_per_flit)
+        for w in self.env.channel.wire_ab + self.env.channel.wire_ba:
+            w.set_fber(0.0)
+        await ClockCycles(dut.pclk, 1500 if self.cfg["fber"] else 200)
         self.logger.info("DUT DL %d phase %d, VIP %s; DUT events %s; VIP stats %s", int(dut.dl_state.value),
                          int(dut.flit_phase.value), self.fl.dl, self.ev, self.fl.stats)
         self.drop_objection()
@@ -227,22 +283,32 @@ class LinkDll(uvm_test):
         # Recovery: each one cuts at most one flit on each side (TS1 arrive in the middle of a flit)
         acts = c["actions"]
         vip = self.env.vip.partner
+        noisy = c["errors"] in ("crc", "both") or c["fber"]
+        assert self.at_rate and int(dut.rate.value) == RATE[c["gt"]] == vip.rate, (int(dut.rate.value), vip.rate)
+        if c["gt"]:
+            assert vip.stats["eq_runs"] == (0 if not c["eq"] else {32: 1, 64: 2}[c["gt"]]), vip.stats
         # Random CRC errors can also hit three replays in a row: a REPLAY_NUM rollover, and the Port must enter
         # Recovery (§4.2.3.4.2.1.7). Never without that, and never without random errors.
         more = [self.ev["rollover"] - acts.count("from_dut"), fl.stats["rollovers"] - acts.count("to_dut")]
         assert not self.early_rollover, f"DUT rollover after {self.early_rollover} replays without progress"
-        assert min(more) >= 0 and (more == [0, 0] or c["errors"] in ("crc", "both")), (self.ev, fl.stats)
+        assert min(more) >= 0 and (more == [0, 0] or noisy), (self.ev, fl.stats)
         n_rec = self.dut_recoveries
-        assert len(acts) + max(more) <= n_rec <= len(acts) + sum(more), (n_rec, more, acts)
+        assert self.speed_recoveries == (0 if not c["gt"] else 2 if c["eq"] and c["gt"] == 64 else 1)
+        n_after = n_rec - self.speed_recoveries
+        # errors on the wires may also start Recovery by themselves (Framing Errors)
+        assert len(acts) + max(more) <= n_after <= len(acts) + sum(more) + (3 if c["fber"] else 0), (n_rec, more, acts)
         assert vip.stats["recoveries"] == n_rec, (n_rec, vip.stats)
         assert self.ev["flit_cut"] <= n_rec and vip.stats["flit_cut"] <= n_rec, (self.ev, vip.stats)
         assert fl.stats["idle_handshakes"] == 1 + n_rec, fl.stats
-        assert self.ev["protocol_err"] == 0 and self.ev["seq_tmo"] == 0, self.ev
+        assert self.ev["protocol_err"] == 0 and self.ev["seq_tmo"] == self.early_tmo, self.ev
+        # Between equalization at 32 and at 64 GT/s the VIP leaves L0 at once, but its Data Stream runs on until the
+        # next Ordered Set slot, at x16 up to 748 flits (Table 4-21): the DUT may reach the limit of 256 flits first
+        assert self.early_tmo <= int(c["eq"] and c["gt"] == 64 and c["lanes"] == 16), self.early_tmo
         # the error paths were really used
         e = c["errors"]
         # no injected errors and no Recovery: nothing may be replayed (a Recovery cuts a flit in flight,
         # which the receiver Naks, so replays are expected there)
-        if e == "none" and not c.get("blackout") and not acts:
+        if e == "none" and not c.get("blackout") and not acts and not c["gt"]:
             assert self.ev["replay"] == 0 and fl.stats["replays"] == 0 and self.ev["rx_invalid"] == 0
         if e == "fec":
             assert self.ev["rx_invalid"] == 0 and fl.stats["rx_invalid"] == 0 and self.ev["replay"] == 0
@@ -250,6 +316,18 @@ class LinkDll(uvm_test):
             assert self.ev["rx_invalid"] > 0 and self.ev["nak_tx"] > 0 and fl.stats["replays"] > 0
         if e == "both":
             assert fl.stats["rx_invalid"] > 0 and fl.stats["tx_naks"] > 0 and self.ev["replay"] > 0
+            # Selective Naks and Selective Replays in both directions
+            assert self.ev["sel_nak"] > 0 and self.ev["sel_replay"] > 0, self.ev
+            assert fl.stats["sel_done"] > 0 and fl.stats["sel_replays"] > 0, fl.stats
+        if c["fber"]:
+            ch = self.env.channel
+            n_err = sum(w.bursts for w in ch.wire_ab + ch.wire_ba)
+            self.logger.info("%d error bursts, %d bit errors on the wires", n_err, ch.bit_errors)
+            assert n_err > n // 20, "hardly any errors on the wires"
+            # most are corrected by the FEC; some flits must be lost, in both directions
+            assert self.ev["rx_invalid"] > 0 and fl.stats["rx_invalid"] > 0 and self.ev["replay"] > 0, (self.ev, fl.stats)
+        if c.get("slot"):
+            assert len(self.clk_per_flit) == 2 and max(self.clk_per_flit.values()) <= 1.1 * c["slot"], self.clk_per_flit
         if c.get("blackout"):
             assert self.ev["timeout"] > 0, "DUT replay timeout did not fire"
 
@@ -263,9 +341,10 @@ def _one_byte(f: bytes, rng: random.Random) -> bytes:
 
 
 # ---------------------------------------------------------------------------- pytest
-def _case(lanes, dut_dsp=False, reversal=True, errors="none", flits=150, actions=(), **kw):
+def _case(lanes, dut_dsp=False, reversal=True, errors="none", flits=150, actions=(), gt=0, eq=False, fber=0.0,
+          burst=0.0, **kw):
     return dict(lanes=lanes, dut_dsp=dut_dsp, reversal=reversal, errors=errors, flits=flits, actions=list(actions),
-                **kw)
+                gt=gt, eq=eq, fber=fber, burst=burst, **kw)
 
 
 CASES = {
@@ -284,6 +363,20 @@ CASES = {
     "x16_rcv_errors": _case(16, errors="both", rate=0.08, flits=300, actions=["vip_retrain", "dut_retrain"]),
     "x4_rollover_dut": _case(4, actions=["from_dut"]),
     "x4_rollover_vip": _case(4, actions=["to_dut"]),
+    # M8: traffic at 32 and 64 GT/s
+    "x4_64g": _case(4, gt=64, flits=400),
+    "x4_dsp_64g": _case(4, dut_dsp=True, gt=64, flits=400),
+    "x16_64g": _case(16, gt=64, flits=1200),
+    "x16_64g_line_rate": _case(16, gt=64, flits=4000, depth=256, slot=2),
+    "x4_32g_both": _case(4, gt=32, flits=400, errors="both", rate=0.05),
+    "x4_64g_both": _case(4, gt=64, flits=400, errors="both", rate=0.05),
+    "x16_64g_both": _case(16, gt=64, flits=1200, errors="both", rate=0.02),
+    "x4_64g_rcv": _case(4, gt=64, flits=1000, errors="both", rate=0.03, actions=["vip_retrain", "dut_retrain"]),
+    "x4_eq_64g": _case(4, gt=64, eq=True, flits=400, errors="both", rate=0.03),
+    "x4_dsp_eq_64g": _case(4, dut_dsp=True, gt=64, eq=True, flits=400, errors="both", rate=0.03),
+    "x1_eq_32g": _case(1, gt=32, eq=True, flits=200, errors="both", rate=0.05),
+    "x4_64g_fber": _case(4, gt=64, flits=1500, fber=1e-4, burst=0.4),
+    "x16_eq_64g_fber": _case(16, gt=64, eq=True, flits=2000, fber=1e-4, burst=0.4),
 }
 
 
@@ -292,8 +385,10 @@ def test_link_dll(name):
     c = dict(CASES[name], seed=int(os.environ.get("SEED", "5")) * 1000 + len(name))
     rto = c.get("timeout", 1500)
     params = {"NUM_LANES": c["lanes"], "IS_DSP": int(c["dut_dsp"]), "FAST_SIM": 1, "REPLAY_TIMEOUT": rto,
-              "EQ_CTRL": 2}                  # No Equalization Needed: the Link stays at 2.5 GT/s
-    build = "p6_link_x{}_{}_rto{}".format(c["lanes"], "dsp" if c["dut_dsp"] else "usp", rto)
+              "EQ_CTRL": 1 if c["eq"] else 2}
+    if "depth" in c:                         # retry buffers for the round trip
+        params |= {"RETRY_DEPTH": c["depth"], "RX_RETRY_DEPTH": 64}
+    build = "p6_link_x{}_{}_rto{}{}".format(c["lanes"], "dsp" if c["dut_dsp"] else "usp", rto, "_eq" if c["eq"] else "") + ("_deep" if "depth" in c else "")
     run_cocotb(filelist="rtl/ctrl/top/p6_link.f", toplevel="p6_link", test_module="dv.test.link.test_link_dll",
                parameters=params, build_name=build, testcase="LinkDll", extra_env={"LINK_TEST_CFG": json.dumps(c)},
                expect_tests=1, defines={"P6_CHECKS": 1}, build_args=["--assert"])

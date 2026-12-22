@@ -1,6 +1,7 @@
-# TL receive ring buffer (p6_tl_ring), 32 entries of 2 data bits + 1 sideband bit (the logic treats
-# every data bit alike, so the width does not change the proof): level never above the depth, and a DW written at any
-# position comes back unchanged (memory and read window) until it is popped. Full proof by k-induction.
+# TL receive ring buffer (p6_tl_ring), 32 entries of 2 data bits + 1 sideband bit, 16 written and 8 read per
+# clock: half the size in p6_tl_rx (the logic treats every data bit and every bank alike). Level never above the
+# depth, and a DW written at any position comes back unchanged (memory and read window) until it is popped.
+# Full proof by k-induction.
 [tasks]
 prove
 
@@ -13,7 +14,7 @@ smtbmc bitwuzla
 
 [script]
 plugin -i slang
-read_slang -D FORMAL -D P6_CHECKS -G DEPTH=32 -G SB=1 -G W=2 p6_tl_ring.sv --top p6_tl_ring
+read_slang -D FORMAL -D P6_CHECKS -G DEPTH=32 -G NB=16 -G NR=8 -G SB=1 -G W=2 p6_tl_ring.sv --top p6_tl_ring
 prep -top p6_tl_ring
 
 [files]

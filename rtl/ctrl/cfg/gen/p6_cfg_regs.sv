@@ -1319,7 +1319,7 @@ module p6_cfg_regs (
     end
     always_ff @(posedge clk or negedge arst_n) begin
         if(~arst_n) begin
-            field_storage.linkctl2.target_link_speed.value <= 4'h1;
+            field_storage.linkctl2.target_link_speed.value <= 4'h6;
         end else begin
             if(field_combo.linkctl2.target_link_speed.load_next) begin
                 field_storage.linkctl2.target_link_speed.value <= field_combo.linkctl2.target_link_speed.next;

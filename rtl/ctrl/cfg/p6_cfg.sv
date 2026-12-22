@@ -28,7 +28,7 @@ module p6_cfg #(
     output logic        ack_o,
     output logic [31:0] rdata_o,
     // link state for the status fields
-    input  logic [3:0]  link_speed_i,    // Current Link Speed encoding (1 = 2.5 GT/s)
+    input  logic [3:0]  link_speed_i,    // Current Link Speed: 1, 5, 6 = 2.5, 32, 64 GT/s
     input  logic [5:0]  link_width_i,
     input  logic        flit_mode_i,
     input  logic        tx_pending_i,    // Transactions Pending
@@ -129,11 +129,11 @@ module p6_cfg #(
     hwif_in.devcap.mps_supported.next = MPS_SUPPORTED;
     hwif_in.devctl.ur_det.hwset = ur_det_i;
     hwif_in.devctl.transactions_pending.next = tx_pending_i;
-    hwif_in.linkcap.max_link_speed.next = 4'd1;          // 2.5 GT/s until 64 GT/s works (M8)
+    hwif_in.linkcap.max_link_speed.next = 4'd6;          // 64.0 GT/s
     hwif_in.linkcap.max_link_width.next = 6'(MAX_WIDTH);
     hwif_in.linkctl.current_link_speed.next = link_speed_i;
     hwif_in.linkctl.negotiated_link_width.next = link_width_i;
-    hwif_in.linkcap2.supported_speeds.next = 7'b0000001;  // 2.5 GT/s
+    hwif_in.linkcap2.supported_speeds.next = 7'b0110001;  // 2.5, 32.0, 64.0 GT/s
     hwif_in.linkctl2.flit_mode_status.next = flit_mode_i;
   end
 

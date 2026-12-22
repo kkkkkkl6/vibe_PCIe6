@@ -17,7 +17,7 @@ module p6_tl_fc_rx #(
     input  logic             clk,
     input  logic             rst_n,
     input  logic             rx_valid_i,      // TLPs arrived this clock (sums per class)
-    input  logic [2:0][4:0]  rx_h_i,
+    input  logic [2:0][5:0]  rx_h_i,
     input  logic [2:0][9:0]  rx_d_i,
     input  logic             free_i,          // one TLP processed: 1 header credit + free_d_i
     input  logic [1:0]       free_class_i,

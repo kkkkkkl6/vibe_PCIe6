@@ -1,0 +1,20 @@
+# RX Retry Buffer (p6_flit_rx_buf), 4 flits of 4 bits: flits leave complete, in order, each once, for any legal
+# order of operations. One flit (any number) is followed with its data. Full proof by k-induction.
+[tasks]
+prove
+
+[options]
+prove: mode prove
+prove: depth 4
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL -D P6_RX_BUF_ALONE -G DEPTH=4 -G W=4 p6_flit_pkg.sv p6_flit_rx_buf.sv --top p6_flit_rx_buf
+prep -top p6_flit_rx_buf
+
+[files]
+../../rtl/ctrl/flit/p6_flit_pkg.sv
+../../rtl/ctrl/flit/p6_flit_rx_buf.sv

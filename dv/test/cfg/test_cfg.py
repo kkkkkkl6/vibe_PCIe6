@@ -59,9 +59,9 @@ GOLDEN = {
     # RW; Phantom [9], Aux Power [10], Initiate FLR [15] 0 (not supported).
     # §7.5.3.5 Device Status: error detected bits [19:16] RW1C, Transactions Pending [21] RO
     0x58: (1 << 4 | 1 << 8 | 1 << 11 | 0x2 << 12, 0x79FF, 0xF << 16),
-    # §7.5.3.6 Link Capabilities: Max Link Speed 0001b (2.5 GT/s), Max Link Width, ASPM Optionality
+    # §7.5.3.6 Link Capabilities: Max Link Speed 0110b (64.0 GT/s), Max Link Width, ASPM Optionality
     # Compliance [22] = 1, no ASPM, Port Number 0
-    0x5C: (0x1 | MAX_WIDTH << 4 | 1 << 22, 0, 0),
+    0x5C: (0x6 | MAX_WIDTH << 4 | 1 << 22, 0, 0),
     # §7.5.3.7 Link Control: ASPM Control [1:0], RCB [3], Common Clock [6], Extended Synch [7] RW.
     # §7.5.3.8 Link Status: Current Link Speed, Negotiated Link Width from the link (set in the test)
     0x60: (None, 0xCB, 0),
@@ -70,22 +70,22 @@ GOLDEN = {
     0x74: (1 << 16 | 1 << 17 | 1 << 20, 0, 0),
     # §7.5.3.16 Device Control 2: 10-Bit Tag Requester Enable [12] RW
     0x78: (0, 1 << 12, 0),
-    # §7.5.3.18 Link Capabilities 2: Supported Link Speeds Vector [7:1] = 2.5 GT/s only
-    0x7C: (0x2, 0, 0),
-    # §7.5.3.19 Link Control 2: Target Link Speed [3:0] (default: highest supported = 0001b), Enter
+    # §7.5.3.18 Link Capabilities 2: Supported Link Speeds Vector [7:1]: bits 0, 4, 5 = 2.5, 32.0, 64.0 GT/s
+    0x7C: (1 << 1 | 1 << 5 | 1 << 6, 0, 0),
+    # §7.5.3.19 Link Control 2: Target Link Speed [3:0] (default: highest supported = 0110b), Enter
     # Compliance [4], HW Autonomous Speed Disable [5], Transmit Margin [9:7], Enter Modified
     # Compliance [10], Compliance SOS [11], Compliance Preset [15:12] RW; Selectable De-emphasis [6]
     # is for Downstream Ports only. §7.5.3.20 Link Status 2: Flit Mode Status [10] from the link
     0x80: (None, 0xFFBF, 0),
 }
-LINK_WIDTH, LINK_SPEED = 4, 1
+LINK_WIDTH, LINK_SPEED = 4, 6
 
 
 def _expected_reset(off: int, flit: int) -> int:
     if off == 0x60:
         return LINK_SPEED << 16 | LINK_WIDTH << 20
     if off == 0x80:
-        return 0x1 | flit << 26
+        return 0x6 | flit << 26
     return GOLDEN[off][0] if off in GOLDEN else 0
 
 

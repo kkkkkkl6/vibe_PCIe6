@@ -4,8 +4,8 @@ on:
   push:
   pull_request:
 
-# Jobs in parallel: simulation tests and synthesis take longest, so each is split in three parts.
-# The three test parts together are exactly `make test`: two folders, and everything but these two.
+# Jobs in parallel: simulation tests and synthesis take longest, so each is split in parts.
+# The four test parts together are exactly `make test`: mac, vip, link + core, and everything but these.
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -48,8 +48,10 @@ jobs:
             select: dv/test/mac
           - part: vip
             select: dv/test/vip
+          - part: link_core
+            select: dv/test/link dv/test/core
           - part: rest
-            select: --ignore=dv/test/mac --ignore=dv/test/vip
+            select: --ignore=dv/test/mac --ignore=dv/test/vip --ignore=dv/test/link --ignore=dv/test/core
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

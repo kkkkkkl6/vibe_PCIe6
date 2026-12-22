@@ -231,7 +231,7 @@ addrmap p6_cfg_regs {
 
     reg {
         name = "Link Control 2 / Link Status 2";
-        field { sw = rw; hw = r; reset = 1; } target_link_speed[3:0];
+        field { sw = rw; hw = r; reset = 6; } target_link_speed[3:0];
         rw_f  enter_compliance[4:4];
         rw_f  hw_autonomous_speed_dis[5:5];
         rw_f  transmit_margin[9:7];

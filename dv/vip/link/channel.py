@@ -7,6 +7,9 @@ Per wire and direction:
   skew     extra delay in UI (bit times), so lanes arrive at different times (§4.2.5.12)
   invert   D+ and D- swapped: every bit flipped (§4.2.5.5)
   ber      random bit errors at this bit error rate
+  fber     first bit error rate: errors that start a burst, as a receiver with a DFE makes them (§4.2.3.1.4 note).
+           At 64 GT/s the error moves the PAM4 level by one, and in each following UI it goes on with probability
+           `burst`, with the opposite sign; it ends where the level cannot move. Below 64 GT/s: flipped bits
 Lanes with no wire report "no receiver" to receiver detection and see Electrical Idle.
 
 Bits are moved as (bits, valid, n) with bit 0 first; valid = 0 means Electrical Idle. At 64 GT/s two bits are one
@@ -17,6 +20,7 @@ wire sees activity with random contents.
 
 from __future__ import annotations
 
+import math
 import random
 from collections import deque
 from dataclasses import dataclass, field
@@ -27,7 +31,8 @@ from .rates import BIT_UNITS, R2G5, R64G, TICK_UNITS
 
 
 class _Wire:
-    __slots__ = ("segs", "credit", "spare", "invert", "ber", "underflows", "bit_errors")
+    __slots__ = ("segs", "credit", "spare", "invert", "ber", "underflows", "bit_errors", "fber", "burst",
+                 "gap", "err", "bursts")
 
     def __init__(self, delay_ui: int, invert: bool, ber: float) -> None:
         # pieces sent at one rate: [rate, bits, valid, number of bits]; the delay is a run of idle bits at the front
@@ -38,6 +43,49 @@ class _Wire:
         self.ber = ber
         self.underflows = 0
         self.bit_errors = 0
+        self.fber = 0.0
+        self.burst = 0.0
+        self.gap = -1          # valid bits until the next first error; -1: not drawn yet
+        self.err = 0           # error of the last UI if the burst goes on (level change; NRZ: 1), else 0
+        self.bursts = 0
+
+    def set_fber(self, fber: float, burst: float = 0.0) -> None:
+        self.fber, self.burst, self.gap, self.err = fber, burst, -1, 0
+
+    def _first_errors(self, bits: int, valid: int, n: int, rng: random.Random, rate: int) -> int:
+        g = 2 if rate == R64G else 1
+        if self.gap < 0:
+            self.gap = int(math.log(1.0 - rng.random()) / math.log(1.0 - self.fber))
+        if self.gap >= n and not self.err:      # nothing here (idle bits count too: they carry no data)
+            self.gap -= n
+            return bits
+        for k in range(0, n, g):
+            e, first = 0, False
+            if self.gap < g:                    # a new error starts in this UI
+                self.gap = int(math.log(1.0 - rng.random()) / math.log(1.0 - self.fber))
+                e, first = rng.choice((-1, 1)), True
+            else:
+                self.gap -= g
+            if self.err and not first:          # the burst of the UI before goes on
+                e = -self.err
+            self.err = 0
+            if not e or not valid >> k & 1:
+                continue
+            if g == 2:
+                lv = bits >> k & 3
+                if first and not 0 <= lv + e <= 3:
+                    e = -e                      # the outer levels have one neighbour
+                if not 0 <= lv + e <= 3:
+                    continue
+                self.bit_errors += (lv ^ (lv + e)).bit_count()
+                bits ^= (lv ^ (lv + e)) << k
+            else:
+                bits ^= 1 << k
+                self.bit_errors += 1
+            self.bursts += first
+            if rng.random() < self.burst:
+                self.err = e
+        return bits
 
     def push(self, bits: int, valid: int, n: int, rng: random.Random, rate: int = R2G5) -> None:
         if self.invert:
@@ -47,6 +95,8 @@ class _Wire:
                 if rng.random() < self.ber and valid >> k & 1:
                     bits ^= 1 << k
                     self.bit_errors += 1
+        if self.fber:
+            bits = self._first_errors(bits, valid, n, rng, rate)
         if not self.segs or self.segs[-1][0] != rate:
             self.segs.append([rate, 0, 0, 0])
         s = self.segs[-1]
