@@ -22,7 +22,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
 
-from .rates import BIT_UNITS, R2G5, R64G
+from .eqtab import PRESET_24
+from .rates import BIT_UNITS, R2G5, R64G, TICK_UNITS
 
 
 class _Wire:
@@ -154,6 +155,15 @@ class LinkChannel:
         self.wire_ba = [_Wire(cfg.base_delay_ui + get(cfg.skew_ba, i, 0), get(cfg.invert_ba, i, False), cfg.ber)
                         for i in range(n)]
         self._listeners: list[Callable[[int], None]] = []
+        # transmitter equalization, per side and lane: (time of the last change, coefficients); FS / LF per rate
+        self.now = 0.0         # line time in ticks
+        self.tx_eq: dict[str, dict[int, tuple]] = {"a": {}, "b": {}}
+        self.fs_lf: dict[str, dict[int, tuple[int, int]]] = {"a": {}, "b": {}}
+        self.sends_ts0: dict[str, float | None] = {"a": None, "b": None}    # since when a side sends TS0
+        self.ts0_end: dict[str, float] = {"a": 0.0, "b": 0.0}               # ... and when it stopped
+        r = random.Random(cfg.seed ^ 0x5EED)
+        self.best_eq = {(s, i, rate): PRESET_24[rate][r.randrange(11)]
+                        for s in "ab" for i in range(max(cfg.lanes_a, cfg.lanes_b)) for rate in PRESET_24}
 
     # -------- topology
     def b_lane(self, a_lane: int) -> int | None:
@@ -175,6 +185,40 @@ class LinkChannel:
     def receiver_present(self, side: str, lane: int) -> bool:
         return self._wire(side, lane) is not None
 
+    # -------- transmitter equalization
+    def _far(self, side: str, lane: int) -> tuple[str, int]:
+        w = self._wire(side, lane)
+        assert w is not None
+        return ("b", self.b_lane(w)) if side == "a" else ("a", w)
+
+    def set_tx_eq(self, side: str, lane: int, coef: tuple, delay: float = 0.0) -> None:
+        old = self.tx_eq[side].get(lane)
+        if old is None or old[1] != coef:
+            self.tx_eq[side][lane] = (self.now + delay, coef)
+
+    def peer_eq(self, side: str, lane: int) -> tuple | None:
+        s, l = self._far(side, lane)
+        return self.tx_eq[s].get(l)
+
+    def peer_fs_lf(self, side: str, rate: int) -> tuple[int, int] | None:
+        return self.fs_lf["b" if side == "a" else "a"].get(rate)
+
+    def fom(self, side: str, lane: int, rate: int) -> int:
+        """Figure of merit (0-255) of the signal `side` receives: each Lane and direction has a best setting of the
+        far transmitter, and the value drops with the distance from it."""
+        eq, fslf = self.peer_eq(side, lane), self.peer_fs_lf(side, rate)
+        if eq is None or fslf is None:
+            return 0
+        best = self.best_eq[(*self._far(side, lane), rate)]
+        d = sum(abs(c * 24 / fslf[0] - b) for c, b in zip(eq[1], best))
+        return max(1, round(250 - 12 * d))
+
+    def delay(self, side: str, lane: int) -> float:
+        """Flight time in ticks from `side` to the far end."""
+        w = self._wire(side, lane)
+        skew = self.cfg.skew_ab if side == "a" else self.cfg.skew_ba
+        return (self.cfg.base_delay_ui + (skew[w] if w < len(skew) else 0)) * BIT_UNITS[R2G5] / TICK_UNITS
+
     # -------- data
     def push(self, side: str, lane: int, bits: int, valid: int, n: int, rate: int = R2G5) -> None:
         w = self._wire(side, lane)
@@ -193,6 +237,7 @@ class LinkChannel:
 
     def advance(self, ticks: float) -> None:
         """`ticks` (4 ns each) of line time have passed."""
+        self.now += ticks
         for fn in self._listeners:
             fn(ticks)
 
@@ -233,6 +278,33 @@ class DirectPort:
 
     def set_power(self, p: str) -> None:
         pass
+
+    # equalization
+    def now(self) -> float:
+        return self.ch.now
+
+    def set_fs_lf(self, rate: int, fs: int, lf: int) -> None:
+        self.ch.fs_lf[self.side][rate] = (fs, lf)
+
+    def set_tx_eq(self, lane: int, coef: tuple, delay: float = 0.0) -> None:
+        self.ch.set_tx_eq(self.side, lane, coef, delay)
+
+    def peer_eq(self, lane: int) -> tuple | None:
+        return self.ch.peer_eq(self.side, lane)
+
+    def peer_fs_lf(self, rate: int) -> tuple[int, int] | None:
+        return self.ch.peer_fs_lf(self.side, rate)
+
+    def fom(self, lane: int) -> int:
+        return self.ch.fom(self.side, lane, self.rate)
+
+    def delay(self, lane: int) -> float:
+        return self.ch.delay(self.side, lane)
+
+    def sending_ts0(self, on: bool) -> None:
+        if on != (self.ch.sends_ts0[self.side] is not None):
+            self.ch.sends_ts0[self.side] = self.ch.now if on else None
+            self.ch.ts0_end[self.side] = self.ch.now
 
     def power_ready(self) -> bool:
         return True

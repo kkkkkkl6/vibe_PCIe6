@@ -10,6 +10,7 @@ work in the VIP is a dict lookup.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 from refmodel import enc8b10b as ref8b10b
 from refmodel import fields
@@ -102,14 +103,115 @@ def rate_id(flit_mode: bool, link_speeds: int, autonomous: int = 0, speed_change
 
 
 @dataclass(frozen=True)
+class EqInfo:
+    """Equalization fields of a TS1 or TS0 (symbols 6-9 of Table 4-25, symbols 1-4 of Table 4-28, Table 4-29).
+    coef = magnitudes of (C-2, C-1, C0, C+1). fs / lf are sent instead of coefficients where the tables say so."""
+    ec: int = 0
+    rst: bool = False         # Reset EIEOS Interval Count
+    preset: int = 0
+    use_preset: bool = False
+    coef: tuple[int, int, int, int] = (0, 0, 0, 0)
+    fs: int = 0
+    lf: int = 0
+    reject: bool = False
+    precode: bool = False     # Transmitter Precoding On
+    extend: bool = False      # Retimer Equalization Extend
+
+
+@lru_cache(4096)
+def eq_symbols32(e: EqInfo) -> bytes:
+    """Symbols 6-9 of a TS1 at 32 GT/s, parity left 0 (Table 4-25). With EC = 01b FS and LF take the place of
+    the pre-cursor and the cursor."""
+    a, b = (e.fs, e.lf) if e.ec == 1 else (e.coef[1], e.coef[2])
+    return fields.to_bytes("ts1_eq", fields.pack(
+        "ts1_eq", ec=e.ec, reset_eieos=int(e.rst), tx_preset=e.preset, use_preset=int(e.use_preset), fs_or_pre=a,
+        tx_precoding_on=int(e.precode), retimer_eq_extend=int(e.extend), lf_or_cursor=b, post_cursor=e.coef[3],
+        reject_coeff=int(e.reject)))
+
+
+@lru_cache(4096)
+def parse_eq32(sym6_9: bytes) -> EqInfo:
+    f = fields.unpack("ts1_eq", sym6_9)
+    ab = f["fs_or_pre"], f["lf_or_cursor"]
+    fslf, pc = (ab, (0, 0)) if f["ec"] == 1 else ((0, 0), ab)
+    return EqInfo(f["ec"], bool(f["reset_eieos"]), f["tx_preset"], bool(f["use_preset"]),
+                  (0, pc[0], pc[1], f["post_cursor"]), *fslf, bool(f["reject_coeff"]), bool(f["tx_precoding_on"]),
+                  bool(f["retimer_eq_extend"]))
+
+
+@lru_cache(4096)
+def eq_symbols64(e: EqInfo) -> bytes:
+    """Symbols 1-4 of a TS1 in Recovery at 64 GT/s (Table 4-28)."""
+    return fields.to_bytes("ts1_1b_eq", fields.pack(
+        "ts1_1b_eq", ec=e.ec, reset_eieos=int(e.rst), tx_preset=e.preset, use_preset=int(e.use_preset),
+        cursor=e.coef[2], tx_precoding_on=int(e.precode), retimer_eq_extend=int(e.extend), pre1=e.coef[1],
+        pre2=e.coef[0], reject_coeff=int(e.reject), post=e.coef[3]))
+
+
+@lru_cache(4096)
+def parse_eq64(sym1_4: bytes) -> EqInfo:
+    f = fields.unpack("ts1_1b_eq", sym1_4)
+    return EqInfo(f["ec"], bool(f["reset_eieos"]), f["tx_preset"], bool(f["use_preset"]),
+                  (f["pre2"], f["pre1"], f["cursor"], f["post"]), 0, 0, bool(f["reject_coeff"]),
+                  bool(f["tx_precoding_on"]), bool(f["retimer_eq_extend"]))
+
+
+@lru_cache(4096)
+def ts0_symbols(e: EqInfo) -> bytes:
+    """Symbols 0-6 of a TS0 (Table 4-29). Phases 0 and 1: FS, LF, preset. Phase 2: a preset or coefficients.
+    EC = 11b: the fields are Reserved."""
+    f = dict(ec=e.ec, retimer_eq_extend=int(e.extend))
+    if e.ec < 2:
+        f.update(eq1=e.fs & 15, eq2_lo=e.fs >> 4, eq2_hi=e.lf & 3, eq3_lo=e.lf >> 2 & 1, eq3_hi=e.lf >> 3, eq4=e.preset)
+    elif e.ec == 2:
+        f.update(reset_eieos=int(e.rst), use_preset=int(e.use_preset))
+        if e.use_preset:
+            f.update(eq4=e.preset)
+        else:
+            cm2, cm1, c0, cp1 = e.coef
+            f.update(eq1=cm1, eq2_lo=cp1 & 3, eq2_hi=cp1 >> 2 & 3, eq3_lo=cp1 >> 4, eq3_hi=cm2, eq4=c0 & 15, eq5=c0 >> 4)
+    v = bytearray(fields.to_bytes("ts0", fields.pack("ts0", **f))[:7])
+    for k in range(1, 7):                    # the even bits copy the odd ones
+        v[k] |= v[k] >> 1
+    return bytes(v)
+
+
+@lru_cache(4096)
+def parse_ts0(sym0_7: bytes) -> EqInfo:
+    f = fields.unpack("ts0", sym0_7)
+    ext = bool(f["retimer_eq_extend"])
+    if f["ec"] < 2:
+        return EqInfo(f["ec"], preset=f["eq4"], fs=f["eq1"] | f["eq2_lo"] << 4,
+                      lf=f["eq2_hi"] | f["eq3_lo"] << 2 | f["eq3_hi"] << 3, extend=ext)
+    if f["ec"] == 3:
+        return EqInfo(3, extend=ext)
+    if f["use_preset"]:
+        return EqInfo(2, bool(f["reset_eieos"]), f["eq4"], True, extend=ext)
+    return EqInfo(2, bool(f["reset_eieos"]), 0, False,
+                  (f["eq3_hi"], f["eq1"], f["eq4"] | f["eq5"] << 4, f["eq2_lo"] | f["eq2_hi"] << 2 | f["eq3_lo"] << 4),
+                  extend=ext)
+
+
+def eq_ts_symbol(eq_ts: tuple[int, bool]) -> int:
+    """(Transmitter Preset, Transmitter Precode Request) in an EQ TS2 (Table 4-26)."""
+    return fields.pack("ts_eq_preset", tx_preset=eq_ts[0], low3=int(eq_ts[1]))
+
+
+def parse_eq_ts_symbol(s: int) -> tuple[int, bool]:
+    return s >> 3 & 15, bool(s & 1)
+
+
+@dataclass(frozen=True)
 class TrainingSet:
-    """A TS1 or TS2 Ordered Set at 2.5 / 5 GT/s. link / lane = None means PAD."""
-    kind: int                 # 1 or 2
+    """A TS1, TS2 or TS0 Ordered Set. link / lane = None means PAD."""
+    kind: int                 # 1, 2 or 0 (TS0, 64 GT/s)
     link: int | None
     lane: int | None
     rate_id: int = 0          # symbol 4
     ctrl: int = 0             # symbol 5 (Training Control)
     n_fts: int = 0            # symbol 3
+    eq: EqInfo | None = None                  # TS1 / TS0 at 32 and 64 GT/s
+    eq_ts: tuple[int, bool] | None = None     # EQ TS2: (preset, precode request)
 
     @property
     def flit_mode_supported(self) -> bool:
@@ -136,12 +238,13 @@ class TrainingSet:
         return (COM,
                 PAD if self.link is None else self.link,
                 PAD if self.lane is None else self.lane,
-                self.n_fts, self.rate_id, self.ctrl) + (ident,) * 10
+                self.n_fts, self.rate_id, self.ctrl,
+                ident if self.eq_ts is None else eq_ts_symbol(self.eq_ts)) + (ident,) * 9
 
 
 def parse_ts(syms: list[int]) -> TrainingSet | None:
     """Decode 16 received symbols. None if it is not a well-formed TS1/TS2.
-    Symbol 6 is not checked against the identifier (it carries EQ information in EQ TS)."""
+    Symbol 6 is not checked against the identifier; bit 7 = 1 in a TS2 marks an EQ TS2."""
     if len(syms) != TS_LEN or syms[0] != COM:
         return None
     ident = syms[7]
@@ -156,4 +259,5 @@ def parse_ts(syms: list[int]) -> TrainingSet | None:
     link, lane = num(syms[1]), num(syms[2])
     if link is False or lane is False or any(s & K or s < 0 for s in syms[3:6]):
         return None
-    return TrainingSet(1 if ident == TS1_ID else 2, link, lane, syms[4], syms[5], syms[3])
+    eq_ts = parse_eq_ts_symbol(syms[6]) if ident == TS2_ID and syms[6] >> 7 else None
+    return TrainingSet(1 if ident == TS1_ID else 2, link, lane, syms[4], syms[5], syms[3], eq_ts=eq_ts)

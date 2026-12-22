@@ -10,6 +10,8 @@ module p6_link
     parameter logic [7:0]  LINK_NUM       = 8'd0,
     parameter bit          LANE_REVERSAL  = 1'b1,
     parameter bit          FAST_SIM       = 1'b0,
+    parameter logic [1:0]  EQ_CTRL        = 2'b01,  // 01b equalize at 32 and 64 GT/s, 10b No Equalization Needed
+    parameter logic [1:0]  PRECODE        = 2'b00,  // ask the partner for precoding at {64, 32} GT/s
     parameter int unsigned RETRY_DEPTH    = 16,
     parameter int unsigned REPLAY_TIMEOUT = 1500,
     // shared credits advertised in InitFC (the receive buffers behind them are the TL's)
@@ -42,6 +44,8 @@ module p6_link
     input  logic [3*NUM_LANES-1:0]   rx_status,
     input  logic                     pclk_change_ok,
     output logic                     pclk_change_ack,
+    output logic [8*NUM_LANES-1:0]   m2p_message_bus,
+    input  logic [8*NUM_LANES-1:0]   p2m_message_bus,
     output logic [4:0]               pclk_sel,       // PCLK generator: rate asked for (PCLK Rate codes)
     input  logic [4:0]               pclk_cur,       // ... and the rate PCLK runs at
     // TLP bytes of Payload Flits
@@ -87,7 +91,7 @@ module p6_link
 );
 
   logic [8*256-1:0] tx_flit, rx_flit;
-  logic tx_take, rx_flit_valid, idle_hs, retrain;
+  logic tx_take, rx_flit_valid, idle_hs, retrain, eq_block, eq_used;
 
   /* verilator lint_off PINCONNECTEMPTY */
   p6_mac #(
@@ -96,7 +100,9 @@ module p6_link
       .LINK_NUM     (LINK_NUM),
       .LANE_REVERSAL(LANE_REVERSAL),
       .FLIT_MODE    (1'b1),
-      .FAST_SIM     (FAST_SIM)
+      .FAST_SIM     (FAST_SIM),
+      .EQ_CTRL      (EQ_CTRL),
+      .PRECODE      (PRECODE)
   ) u_mac (
       .pclk            (pclk),
       .rst_n           (rst_n),
@@ -118,6 +124,8 @@ module p6_link
       .rx_status       (rx_status),
       .pclk_change_ok  (pclk_change_ok),
       .pclk_change_ack (pclk_change_ack),
+      .m2p_message_bus (m2p_message_bus),
+      .p2m_message_bus (p2m_message_bus),
       .pclk_sel        (pclk_sel),
       .pclk_cur        (pclk_cur),
       .tx_flit         (tx_flit),
@@ -129,6 +137,8 @@ module p6_link
       .hot_reset_req   (hot_reset_req),
       .idle_hs         (idle_hs),
       .hot_reset       (hot_reset),
+      .eq_block        (eq_block),
+      .eq_used         (eq_used),
       .ltssm_state     (ltssm_state),
       .link_up         (link_up),
       .link_width      (link_width),
@@ -202,6 +212,15 @@ module p6_link
       .seq_tmo_o        (ev_seq_tmo)
   );
 
+  // No DLLP before autonomous equalization is complete (§4.2.4): a Downstream Port waits for its own LTSSM, an
+  // Upstream Port for the first DLLP of the Downstream Port. Until then p6_dll stays in DL_Inactive (NOP2).
+  logic dll_go_q;
+  always_ff @(posedge pclk or negedge srst_n) begin
+    if (!srst_n) dll_go_q <= 1'b0;
+    else if (!link_up) dll_go_q <= 1'b0;
+    else if (IS_DSP ? !eq_block : (!eq_used || (rx_dllp_valid && rx_dllp != '0))) dll_go_q <= 1'b1;
+  end
+
   dllp_fc_t [5:0] rfc;
   p6_dll #(
       .SHARED_P_HDR   (SHARED_P_HDR),
@@ -213,7 +232,7 @@ module p6_link
   ) u_dll (
       .clk                   (pclk),
       .rst_n                 (srst_n),
-      .link_up_i             (link_up),
+      .link_up_i             (link_up && dll_go_q),
       .dllp_o                (dllp),
       .dllp_take_i           (dllp_take),
       .rx_dllp_valid_i       (rx_dllp_valid),

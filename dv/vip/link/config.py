@@ -22,6 +22,12 @@ SPEC_TIMEOUTS_US = {
     "rcv_cfg": 48_000,         # Recovery.RcvrCfg
     "rcv_speed": 48_000,       # Recovery.Speed
     "ei_infer": 128,           # L0: Electrical Idle inferred (§4.2.5.4)
+    "rcv_eq_ts2": 1_000,       # Recovery.RcvrCfg: EQ TS2 on some Lanes only (§4.2.7.4.4 iii)
+    "eq_12": 12_000,           # Recovery.Equalization, phase limits (§4.2.7.4.2)
+    "eq_24": 24_000,
+    "eq_32": 32_000,
+    "eq_48": 48_000,
+    "eq_64": 64_000,
 }
 FAST_TIMEOUTS_US = {
     "detect_quiet": 2,
@@ -34,6 +40,12 @@ FAST_TIMEOUTS_US = {
     "rcv_cfg": 400,
     "rcv_speed": 400,
     "ei_infer": 16,
+    "rcv_eq_ts2": 20,
+    "eq_12": 100,
+    "eq_24": 200,
+    "eq_32": 268,
+    "eq_48": 400,
+    "eq_64": 536,
 }
 
 
@@ -50,7 +62,18 @@ class LinkConfig:
     flit_mode: bool = True                   # advertise Flit Mode Supported (TS symbol 4 bit 0)
     link_speeds: int = LinkSpeeds.UPTO_64G   # advertised Supported Link Speeds
     enh_link: int = 0b10                     # Enhanced Link Behavior Control sent when 32 GT/s or more is
-                                             # advertised (Table 4-25): 10b No Equalization Needed, 00b full EQ
+                                             # advertised (Table 4-25): 10b No Equalization Needed, 01b Equalization
+                                             # Bypass to Highest NRZ Rate, 00b full EQ
+    eq_auto: bool = True                     # Downstream Port: start the speed changes for equalization (§4.2.4)
+    eq_fs: int = 48                          # FS of the transmitters, a multiple of 24; LF = FS / 3
+    eq_precode: tuple[bool, bool] = (False, False)       # ask the partner for precoding at (32, 64) GT/s
+    eq_usp_ts2: bool = True                  # Upstream Port: EQ TS2 with a preset for the Downstream Port
+    eq_partner_preset: int | None = None     # preset given in EQ TS2; None: random on each Lane
+    eq_requests: int = 4                     # presets tried on each Lane
+    eq_special: bool = True                  # ... and coefficients, and requests that must be rejected
+    eq_reject: tuple[int, ...] = ()          # presets this transmitter does not support
+    eq_answer_ticks: int = 2_000             # longest wait for the answer to a request
+    eq_seed: int = 1
     link_number: int = 0                     # Downstream Port only
     lane_reversal: bool = True               # optional lane reversal supported (§4.2.5.11)
     fast_sim: bool = True

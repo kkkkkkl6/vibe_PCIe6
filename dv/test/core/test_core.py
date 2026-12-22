@@ -310,7 +310,8 @@ CASES = {
 @pytest.mark.parametrize("name", list(CASES))
 def test_core(name):
     c = dict(CASES[name], seed=int(os.environ.get("SEED", "7")) * 1000 + len(name))
-    params = {"NUM_LANES": c["lanes"], "FAST_SIM": 1, **c.get("dut_fc", {})}
+    # EQ_CTRL = 2, No Equalization Needed: the Link stays at 2.5 GT/s
+    params = {"NUM_LANES": c["lanes"], "FAST_SIM": 1, "EQ_CTRL": 2, **c.get("dut_fc", {})}
     build = f"p6_core_x{c['lanes']}" + ("_smallfc" if "dut_fc" in c else "")
     run_cocotb(filelist="rtl/ctrl/top/p6_core.f", toplevel="p6_core", test_module="dv.test.core.test_core",
                parameters=params, build_name=build, testcase="CoreTest", expect_tests=1,

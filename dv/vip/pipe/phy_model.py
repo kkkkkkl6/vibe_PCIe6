@@ -15,16 +15,20 @@ every PCLK, and RxCLK runs at the rate of PCLK.
 
 Rate change (PIPE §8.4.1): Rate and PCLK Rate change in Electrical Idle, with RxStandby in P0; PclkChangeOk after
 OK_CYCLES; the clock generator moves PCLK; PclkChangeAck; RATE_CYCLES later PhyStatus for one PCLK, and PclkChangeOk
-drops. The lines are idle and RxValid is 0 during the change.
+drops. The lines are idle and RxValid is 0 during the change. FS and LF of the new rate go over the message bus
+(msgbus.py) before PhyStatus.
 """
 
 from __future__ import annotations
+
+import random
 
 from cocotb.triggers import FallingEdge, RisingEdge
 from cocotb.utils import get_sim_time
 
 from ..link.channel import LinkChannel
 from ..link.rates import BIT_UNITS, STEP_BITS, STEP_TICKS, TICK_UNITS
+from .msgbus import PhyEq
 from .pclk import PCLK_PS
 from .pipe_if import (DATA_BITS, M80, PCLK_RATE, PD_CODE, RATE_2G5, RXSTATUS_DETECTED, WIDTH_80, PipeIf, SliceMap,
                       all_idle, ei_to_valid)
@@ -45,6 +49,9 @@ class PipePhyModel:
         self.rate = RATE_2G5
         self.slices = SliceMap(self.n)
         self.rate_changes = 0
+        self.words = 0
+        self.eq = [PhyEq(channel, side, i, self._err, random.Random(channel.cfg.seed * 64 + i))
+                   for i in range(self.n)]
 
     def _err(self, msg: str) -> None:
         if msg not in self.errors:
@@ -59,6 +66,19 @@ class PipePhyModel:
         d.rx_elec_idle.value = (1 << self.n) - 1
         d.rx_status.value = 0
         d.pclk_change_ok.value = 0
+        d.p2m_message_bus.value = 0
+        self.p2m = 0
+
+    def _bus(self) -> None:
+        """One PCLK of the message bus of every Lane."""
+        m = int(self.pif.m2p_message_bus.value)
+        p2m = 0
+        for i, e in enumerate(self.eq):
+            b = m >> 8 * i & 0xFF
+            if b or e.bus.active or e.timers:
+                p2m |= e.step(b) << 8 * i
+        if p2m != self.p2m:
+            self.pif.p2m_message_bus.value = self.p2m = p2m
 
     async def run(self) -> None:
         d, n, ch, side = self.pif, self.n, self.ch, self.side
@@ -85,12 +105,17 @@ class PipePhyModel:
                 self.pd, pd_target, det_cnt, det_wait_release = PD_CODE["P1"], None, None, False
                 self.rate, rch = RATE_2G5, ""
                 phy_status = 1
+                for e in self.eq:
+                    e.reset()
+                if self.p2m:
+                    d.p2m_message_bus.value = self.p2m = 0
             elif in_reset:
                 rst_cnt += 1
                 in_reset = rst_cnt < RESET_CYCLES
                 phy_status = int(in_reset)
             else:
                 rate = int(d.rate.value)
+                self._bus()
                 if PCLK_RATE.get(rate) != int(d.pclk_rate.value) or int(d.width.value) != WIDTH_80:
                     self._err(f"Rate {rate}, PCLK Rate {int(d.pclk_rate.value)}, Width {int(d.width.value)}: not a "
                               "combination of phy_arch.md §4")
@@ -100,6 +125,10 @@ class PipePhyModel:
                         self._err("Rate changed while a transmitter was not in Electrical Idle")
                     if self.pd == PD_CODE["P0"] and int(d.rx_standby.value) != all_lanes:
                         self._err("Rate changed in P0 without RxStandby")
+                    if not all(e.bus.idle for e in self.eq):
+                        self._err("Rate changed while the message bus was in use")
+                    for e in self.eq:
+                        e.bus.quiet = True
                     rch, rch_cnt, new_rate, owed = "req", OK_CYCLES, rate, 0
                 elif rch and rate != new_rate:
                     self._err("Rate changed again before the last change was done")
@@ -112,7 +141,11 @@ class PipePhyModel:
                     if period != PCLK_PS[PCLK_RATE[new_rate]]:
                         self._err(f"PclkChangeAck with a PCLK period of {period} ps at Rate {new_rate}")
                     rch, rch_cnt = "ack", RATE_CYCLES
-                elif rch == "ack" and rch_cnt == 0:
+                    for e in self.eq:
+                        e.new_rate(new_rate)
+                elif rch == "ack" and rch_cnt <= 0 and all(e.bus.idle for e in self.eq):
+                    for e in self.eq:
+                        e.bus.quiet = False
                     d.pclk_change_ok.value = 0
                     phy_status = 1
                     rch, self.rate = "end", new_rate
@@ -206,8 +239,13 @@ class PipePhyModel:
         m = (1 << k) - 1
         data = self.slices.pack(int(d.tx_data.value)) if p0 else 0
         ei = int(d.tx_elec_idle.value)
+        self.words += 1
+        look = not self.words & 15 or any(e.at_open is None for e in self.eq)
+        rx_open = p0 and not int(d.rx_standby.value) if look else False
         for i in range(n):
             valid = ei_to_valid(ei >> 4 * i & 0xF, rate) if p0 and tx_valid >> i & 1 else 0
+            if look or self.eq[i].need_tx:
+                self.eq[i].check_wire(bool(valid), rx_open)
             ch.push(side, i, data >> DATA_BITS * i & m, valid, k, rate)
         ch.advance(STEP_TICKS[rate])
         rx = rx_ei = 0

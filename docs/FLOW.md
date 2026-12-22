@@ -46,10 +46,10 @@ All tests are in `dv/test/`, one folder per block or area. Every file named `tes
 | `refmodel/` | The Python reference models against spec tables and examples (App. B, C, J, K, Table 4-15; 64 GT/s coding: Tables 4-7, 4-8, 4-9) and the PCI-SIG reference RTL | `refmodel/*.py` | Model tests (some local only, §5) |
 | `fields/` | Generated SV package vs. generated Python codec, bit for bit; hand-checked vectors from spec figures | `p6_fields_pkg` | Cross-check |
 | `enc8b10b/`, `scrambler/`, `flit/`, `fifo/`, `symalign/` | Each RTL block against the reference model | One RTL block | Block test |
-| `vip/` | The VIP against itself: link training x1–x16 with impairments, over PIPE, the PIPE monitor checks, flit layer, the Transaction Layer (Root Complex vs Endpoint model), Recovery and Hot Reset | VIP | VIP self-test |
+| `vip/` | The VIP against itself: link training x1–x16 with impairments, over PIPE, the PIPE monitor checks, flit layer, the Transaction Layer (Root Complex vs Endpoint model), Recovery and Hot Reset, speed change, equalization | VIP | VIP self-test |
 | `mac_blocks/` | Each MAC block on its own: symbol lock, lane arrival stamps, TS parsing, deskew, receive data, transmitter (decoded by the VIP receiver), PIPE control, LTSSM (training, and Recovery / Hot Reset with every timeout), 64 GT/s transmitter (decoded by `refmodel.pam4`) and receive Lane (streams from `refmodel.pam4`) | One RTL block | Block test |
 | `flit_dll/` | Flit retry + DLL without the MAC, against the VIP `FlitLink` and `FlitChecker`: sequence-number wrap, errors, replay timeout, link drop, Recovery (IDLE Flit Handshake again), Sequence Number Handshake timeout | `p6_flit_link` + `p6_dll` | Block test |
-| `mac/` | The RTL MAC trains with the VIP over PIPE (x1–x16, both roles, skew, polarity, lane reversal, failure cases); Recovery and Hot Reset started by either end | `p6_mac` | Integration test |
+| `mac/` | The RTL MAC trains with the VIP over PIPE (x1–x16, both roles, skew, polarity, lane reversal, failure cases); Recovery and Hot Reset started by either end; speed change to 32 and 64 GT/s, with and without equalization | `p6_mac` | Integration test |
 | `link/` | The RTL link core (MAC + flit retry + DLL) with the VIP over PIPE: DL_Active, Feature and FC values, Payload Flits both ways with FEC-corrected bytes, CRC errors (Nak + replay), replay timeout, Recovery under traffic, REPLAY_NUM rollover → Recovery | `p6_link` | Integration test |
 | `tl/` | The Transaction Layer blocks against the Python model: credit gate (every clock vs `refmodel.fc`), TX (header bytes, packing rules, ordering, credits, reset mid-traffic) and RX (dense random TLP streams, routing, checks, ordering, credit return, reset mid-traffic). Built with `P6_CHECKS` + `--assert` so the RTL assertions run | `p6_tl_fc_tx`, `p6_tl_tx`, `p6_tl_rx` | Block test |
 | `cfg/` | The configuration space against golden values written from §7.5 (every DW of the 4 KB space, RW / RO / RW1C, BAR masks, Bus / Device Number capture) | `p6_cfg` | Block test |
@@ -103,7 +103,8 @@ Every push runs `.github/workflows/ci.yml` on GitHub Actions (Ubuntu 24.04), as 
 
 | Job | Steps |
 |---|---|
-| `check` | `make gen-check` (generated files up to date), `make lint`, `make test` (spec-vector tests skipped), `make formal` |
+| `check` | `make gen-check` (generated files up to date), `make lint`, `make formal` |
+| `tests` (three parallel jobs) | `make test` (spec-vector tests skipped) in three parts: `dv/test/mac`, `dv/test/vip`, and everything else |
 | `synthesis` (three parallel jobs) | `make syn PART=blocks`, `PART=link`, `PART=core`: together every unit of `make syn` |
 
 On failure, `build/` is uploaded as a CI artifact (logs, waveforms if enabled).

@@ -34,7 +34,7 @@ module p6_tx32
     input  logic [NL-1:0][71:0] ts_sym_i,      // symbols 1-9 of the TS (byte 0 = symbol 1)
     input  logic                eieos_req_i,   // pulse: an EIEOSQ goes before the next TS
     input  logic                ts_cnt_clr_i,  // pulse: restart the count of 32 TS (§4.2.5.3)
-    input  logic                precode_i,
+    input  logic [NL-1:0]       precode_i,     // per Lane: precoding on (§4.2.2.5)
     input  logic [NL-1:0][3:0]  logical_i,
     input  logic [2:0]          wlog2_i,
     input  logic [8*256-1:0]    flit_i,
@@ -101,7 +101,7 @@ module p6_tx32
     eieos_pend_d = eieos_pend_q || eieos_req_i;
     flits_d = flits_q;
     blocks_d = blocks_q;
-    ts_cnt_d = ts_cnt_clr_i ? '0 : ts_cnt_q;
+    ts_cnt_d = ts_cnt_clr_i && ts_cnt_q < 6'd32 ? '0 : ts_cnt_q;   // after 32 TS the EIEOS is due
     after_data_d = after_data_q;
     if (start) begin
       widx = '0;
@@ -271,7 +271,7 @@ module p6_tx32
         end
         if (!raw) b = b ^ ks[8*k+:8];
         coded[8*k+:8] = b;
-        if (!raw && precode_i) begin
+        if (!raw && precode_i[l]) begin
           for (int j = 0; j < 8; j++) begin
             b[j] = b[j] ^ p;
             p = b[j];
@@ -368,7 +368,7 @@ module p6_tx32
         for (int w = 0; w <= $clog2(NL); w++) if (wlog2_i == 3'(w)) flit_sr_q <= flit_cur >> (64 << w);
       end else begin                            // pulses that arrive while the Block logic waits
         eieos_pend_q <= eieos_pend_q || eieos_req_i;
-        if (ts_cnt_clr_i) ts_cnt_q <= '0;
+        if (ts_cnt_clr_i && ts_cnt_q < 6'd32) ts_cnt_q <= '0;
       end
     end
   end

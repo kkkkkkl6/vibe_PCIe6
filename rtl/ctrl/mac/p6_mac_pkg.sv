@@ -22,8 +22,34 @@ package p6_mac_pkg;
     logic [7:0] d;
   } sym_t;
 
-  // A received TS1/TS2 (2.5 GT/s layout). link/lane = PAD when *_pad is set.
+  // Transmitter coefficients as magnitudes (|C-2|, |C-1|, C0, |C+1|; §4.2.4.1)
   typedef struct packed {
+    logic [2:0] cm2;
+    logic [5:0] cm1;
+    logic [5:0] c0;
+    logic [5:0] cp1;
+  } coef_t;
+
+  // Equalization fields of a TS0 / TS1, one layout for all rates (Tables 4-25, 4-28, 4-29). Where a TS carries
+  // FS and LF (EC = 01b at 32 GT/s; TS0 in Phases 0 and 1), they are in cm1 and c0.
+  // EQ TS1 / EQ TS2: only preset, and precode = Transmitter Precode Request.
+  typedef struct packed {
+    logic [1:0] ec;       // Equalization Control
+    logic       rst_cnt;  // Reset EIEOS Interval Count
+    logic       use_pre;  // Use Preset
+    logic [3:0] preset;   // Transmitter Preset
+    coef_t      c;
+    logic       reject;   // Reject Coefficient Values
+    logic       precode;  // Transmitter Precoding On
+    logic       ext;      // Retimer Equalization Extend
+  } eq_ts_t;
+
+  // A received TS1/TS2 (2.5 GT/s layout), or a TS0. link/lane = PAD when *_pad is set.
+  typedef struct packed {
+    logic       ts0;      // TS0: only eq is valid
+    logic       eq_ts;    // EQ TS1 / EQ TS2, or 128b/130b EQ TS2
+    logic [3:0] req;      // TS2 at 32 and 64 GT/s: Request Equalization, Quiesce Guarantee, its data rate
+    eq_ts_t     eq;
     logic       ts2;
     logic       link_pad;
     logic [7:0] link;
@@ -34,7 +60,7 @@ package p6_mac_pkg;
   } ts_t;
 
   // LTSSM states (§4.2.6, §4.2.7). Not modeled yet: Polling.Compliance, L0s, L1, L2, Disabled,
-  // Loopback (M10 and later). Recovery.Equalization comes later in M8.
+  // Loopback (M10 and later).
   typedef enum logic [4:0] {
     ST_DETECT_QUIET   = 5'd0,
     ST_DETECT_ACTIVE  = 5'd1,
@@ -51,7 +77,8 @@ package p6_mac_pkg;
     ST_RCV_CFG        = 5'd12,  // Recovery.RcvrCfg (§4.2.7.4.4)
     ST_RCV_IDLE       = 5'd13,  // Recovery.Idle (§4.2.7.4.5)
     ST_HOT_RESET      = 5'd14,  // Hot Reset (§4.2.7.11)
-    ST_RCV_SPEED      = 5'd15   // Recovery.Speed (§4.2.7.4.3)
+    ST_RCV_SPEED      = 5'd15,  // Recovery.Speed (§4.2.7.4.3)
+    ST_RCV_EQ         = 5'd16   // Recovery.Equalization (§4.2.7.4.2)
   } ltssm_t;
 
   // 64 GT/s: how a symbol is PAM4 coded (p6_pam4_enc, §4.2.3.1)
@@ -117,6 +144,20 @@ package p6_mac_pkg;
       3'd1: os_flits64 = 10'd93;
       default: os_flits64 = 10'd46;
     endcase
+  endfunction
+
+  // Presets P0-P10 / Q0-Q10 (Table 4-23); 1011b and above are Reserved
+  localparam int unsigned NPRE = 11;
+  function automatic logic preset_ok(input logic [3:0] p);
+    preset_ok = 32'(p) < NPRE;
+  endfunction
+
+  // Rules for a coefficient request (§4.2.4.1)
+  function automatic logic coef_ok(input coef_t c, input logic [5:0] fs, input logic [5:0] lf);
+    logic [7:0] sum, lo;
+    sum = 8'(c.cm1) + 8'(c.cm2) + 8'(c.c0) + 8'(c.cp1);
+    lo = 8'(c.cm1) + 8'(c.cp1) + 8'(lf);                      // C0 + |C-2| must be at least this
+    coef_ok = c.cm1 <= (fs >> 2) && sum == 8'(fs) && 8'(c.c0) + 8'(c.cm2) >= lo && 6'(c.cm2) <= (fs >> 3);
   endfunction
 
   // PIPE PowerDown encodings (PIPE Table 6-5)

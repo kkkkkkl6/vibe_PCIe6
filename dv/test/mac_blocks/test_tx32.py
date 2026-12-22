@@ -213,7 +213,7 @@ async def tx32(dut):
             dut.mode_i.value = mode
             # the LTSSM clears the Lane mask together with the mode on the way to Detect
             dut.lane_on_i.value = 0 if mode == TX_EI else sum(1 << p for p in lanes)
-            dut.precode_i.value = int(pre)
+            dut.precode_i.value = (1 << NL) - 1 if pre else 0
             dut.eieos_req_i.value = int(r)
             dut.ts_sym_i.value = sum(int.from_bytes(ts_sym[p], "little") << (72 * p) for p in range(NL))
             dut.flit_i.value = int.from_bytes(flit, "little")
@@ -270,7 +270,8 @@ async def tx32(dut):
 
 @cocotb.test()
 async def tx32_cnt_clr(dut):
-    """ts_cnt_clr_i restarts the count of 32 TS (also in the clock where the gearbox holds a full word)."""
+    """ts_cnt_clr_i restarts the count of 32 TS (also in the clock where the gearbox holds a full word). After the 32nd
+    TS the EIEOSQ is due ("after every 32", §4.2.5.3): a restart does not take it away."""
     rng = random.Random(json.loads(os.environ["TX32_CFG"])["seed"])
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
     dut.rst_n.value = 0
@@ -281,18 +282,20 @@ async def tx32_cnt_clr(dut):
     await FallingEdge(dut.clk)
     dut.rst_n.value = 1
     dut.mode_i.value = TX_TS1
-    n = held = 0
+    n = held = late = 0
     gap = rng.randrange(3, 20)
     for cyc in range(3000):
         full = int(dut.fill_q.value) == 64
-        clr = gap <= 0 or (full and rng.random() < 0.2)
+        clr = gap <= 0 or (full and rng.random() < 0.2) or (n == 32 and rng.random() < 0.5)
         gap = rng.randrange(1, 140) if clr else gap - 1
         dut.ts_cnt_clr_i.value = int(clr)
         await Timer(100, unit="ps")
         ts, ei = int(dut.ts_sent_o.value), int(dut.eieos_sent_o.value)
-        if clr:
+        if clr and n < 32:
             n = 0
             held += full
+        else:
+            late += clr
         if ei:
             assert n == 32, f"clock {cyc}: EIEOSQ after {n} TS since the count was restarted"
             n = 0
@@ -300,6 +303,7 @@ async def tx32_cnt_clr(dut):
         assert n <= 32
         await FallingEdge(dut.clk)
     assert held > 0, "no restart in a clock where the gearbox holds a full word"
+    assert late > 0, "no restart between the 32nd TS and the EIEOSQ"
 
 
 @cocotb.test()

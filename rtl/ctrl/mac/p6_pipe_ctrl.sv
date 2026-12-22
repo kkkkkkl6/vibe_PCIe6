@@ -5,8 +5,9 @@
 //   Rate (§8.4.1, PCLK as PHY input): want_rate_i differs from Rate and every transmitter is in Electrical
 //          Idle: RxStandby (in P0), then Rate and PCLK Rate change together; PclkChangeOk; the clock
 //          generator moves PCLK (pclk_sel_o, done when pclk_cur_i is equal); PclkChangeAck; PhyStatus;
-//          PclkChangeOk low ends PclkChangeAck and RxStandby. A Rate change goes before a PowerDown change.
-//          The LTSSM asks for a new Rate only when the receive Lanes are in Electrical Idle, and keeps the
+//          PclkChangeOk low ends PclkChangeAck; then cfg_req_o: the settings of the new rate are written over
+//          the message bus (TxDeemph, PAM4RestrictedLevels, PIPE Table 7-6) before RxStandby ends.
+//          A Rate change goes before a PowerDown change. The LTSSM asks for a new Rate only when the receive Lanes are in Electrical Idle, and keeps the
 //          transmitters in Electrical Idle until rate_ok_o.
 //   Receiver detection: in P1, TxDetectRx high until PhyStatus; RxStatus = 011b means detected.
 module p6_pipe_ctrl
@@ -36,6 +37,9 @@ module p6_pipe_ctrl
     input  logic            want_p0_i,    // 1: P0, 0: P1
     input  logic            tx_idle_i,    // TxElecIdle is all 1 on every Lane
     input  logic [3:0]      want_rate_i,  // RATE_2G5, RATE_32G or RATE_64G
+    input  logic            bus_idle_i,   // no message bus activity: PCLK may change
+    output logic            cfg_req_o,    // level: PHY registers of the new rate can be written
+    input  logic            cfg_ok_i,     // they are written
     output logic            rate_ok_o,    // Rate matches want_rate_i and no change is pending
     output logic            pwr_ok_o,     // PowerDown matches want_p0_i and no change is pending
     input  logic            det_req_i,    // pulse: start receiver detection (in P1)
@@ -55,7 +59,8 @@ module p6_pipe_ctrl
     R_OK,     // waiting for PclkChangeOk
     R_SWITCH, // the clock generator moves PCLK
     R_ACK,    // PclkChangeAck; waiting for PhyStatus
-    R_END     // waiting for PclkChangeOk to go low
+    R_END,    // waiting for PclkChangeOk to go low
+    R_CFG     // PHY registers of the new rate are written
   } rch_t;
 
   st_t st_q;
@@ -113,7 +118,7 @@ module p6_pipe_ctrl
               if (want_rate_i == rate_o) begin  // the request was taken back: nothing changed yet
                 rx_standby_o <= 1'b0;
                 rch_q        <= R_NONE;
-              end else if (tx_idle_i) begin
+              end else if (tx_idle_i && bus_idle_i) begin
                 rate_o      <= want_rate_i;
                 pclk_rate_o <= pclk_rate_of(want_rate_i);
                 rch_q       <= R_OK;
@@ -129,15 +134,19 @@ module p6_pipe_ctrl
                 rch_q             <= R_ACK;
               end
               R_ACK: if (phy_status_i) rch_q <= R_END;
-              default:
+              R_END:
               if (!pclk_change_ok_i) begin
                 pclk_change_ack_o <= 1'b0;
-                rx_standby_o      <= 1'b0;
-                rch_q             <= R_NONE;
+                rch_q             <= R_CFG;
+              end
+              default:
+              if (cfg_ok_i) begin
+                rx_standby_o <= 1'b0;
+                rch_q        <= R_NONE;
               end
             endcase
           end else if (want_rate_i != rate_o) begin
-            if (tx_idle_i) begin
+            if (tx_idle_i && bus_idle_i) begin
               rx_standby_o <= is_p0_q;  // only used in P0
               rch_q        <= R_STBY;
             end
@@ -155,6 +164,7 @@ module p6_pipe_ctrl
   end
 
   assign ready_o  = st_q == S_RUN;
+  assign cfg_req_o = rch_q == R_CFG;
   assign rate_ok_o = ready_o && rch_q == R_NONE && rate_o == want_rate_i;
   assign pwr_ok_o = ready_o && rch_q == R_NONE && !pd_pend_q && is_p0_q == want_p0_i;
 
@@ -194,7 +204,7 @@ module p6_pipe_ctrl
       if (st_q != S_RUN) assert (!pd_pend_q && !det_active_q && power_down_o == PD_P1 && !is_p0_q);
       // Rate change (PIPE §8.4.1): nothing else pending; PCLK Rate always fits Rate; the clock moves
       // only after PclkChangeOk; PclkChangeAck only once PCLK runs at the new rate; RxStandby all through
-      assert (rch_q <= R_END);
+      assert (rch_q <= R_CFG);
       assert (rate_o inside {RATE_2G5, RATE_32G, RATE_64G} && pclk_rate_o == pclk_rate_of(rate_o));
       if (rch_q != R_NONE) assert (st_q == S_RUN && !pd_pend_q && !det_active_q && rx_standby_o == is_p0_q);
       if (rch_q != R_OK) assert (rch_q == R_NONE || rch_q == R_STBY || pclk_sel_o == pclk_rate_o);
@@ -202,6 +212,7 @@ module p6_pipe_ctrl
       assert (pclk_change_ack_o == (rch_q inside {R_ACK, R_END}));
       if (rch_q == R_NONE) assert (!rx_standby_o);
       if (st_q != S_RUN) assert (rch_q == R_NONE && rate_o == RATE_2G5);
+      if (cfg_req_o) assert (!pclk_change_ack_o && pclk_sel_o == pclk_rate_o && rx_standby_o == is_p0_q);
       if (rate_ok_o) assert (rate_o == want_rate_i && !pclk_change_ack_o);
       // TxDetectRx only in P1 with no PowerDown change pending (PIPE §8.7)
       if (tx_detect_rx_o) assert (!is_p0_q && !pd_pend_q && power_down_o == PD_P1 && det_active_q);

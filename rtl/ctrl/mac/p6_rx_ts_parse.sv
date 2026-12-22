@@ -1,6 +1,6 @@
 // TS1 / TS2 receiver for one lane at 2.5 GT/s (§4.2.5.1). Input words come from p6_rx_symalign, so a
 // TS is two words: word 0 = COM, Link, Lane, N_FTS, rate ID, control, symbol 6, identifier;
-// word 1 = eight identifiers. Symbol 6 is not checked (it carries EQ information in EQ TS1/TS2).
+// word 1 = eight identifiers. Symbol 6 is not checked; with bit 7 = 1 it is an EQ TS1/TS2.
 //   ts_valid_o:  a well-formed TS was received (one pulse, at its second word)
 //   pol_o:       a TS arrived with inverted identifiers (D21.5 / D26.5): flip the lane (§4.2.5.5)
 //   ts0_o:       combinational, the current input word looks like the first word of a TS
@@ -71,6 +71,10 @@ module p6_rx_ts_parse
         pend_ts_q.lane <= syms_i[2].d;
         pend_ts_q.rate_id <= syms_i[4].d;
         pend_ts_q.ctrl <= syms_i[5].d;
+        // EQ TS1 / EQ TS2 (Tables 4-25, 4-26): Transmitter Preset [6:3], Transmitter Precode Request [0]
+        pend_ts_q.eq_ts <= syms_i[6].d[7];
+        pend_ts_q.eq.preset <= syms_i[6].d[7] ? syms_i[6].d[6:3] : 4'd0;
+        pend_ts_q.eq.precode <= syms_i[6].d[7] && syms_i[6].d[0];
       end
     end
   end

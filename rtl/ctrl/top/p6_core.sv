@@ -12,6 +12,8 @@ module p6_core
     parameter int unsigned NUM_LANES      = 4,
     parameter bit          LANE_REVERSAL  = 1'b1,
     parameter bit          FAST_SIM       = 1'b0,
+    parameter logic [1:0]  EQ_CTRL        = 2'b01,  // 01b equalize at 32 and 64 GT/s, 10b No Equalization Needed
+    parameter logic [1:0]  PRECODE        = 2'b00,  // ask the partner for precoding at {64, 32} GT/s
     parameter int unsigned RETRY_DEPTH    = 16,
     parameter int unsigned REPLAY_TIMEOUT = 1500,
     // shared credits advertised; the receive buffers are sized from them
@@ -49,6 +51,8 @@ module p6_core
     input  logic [3*NUM_LANES-1:0]   rx_status,
     input  logic                     pclk_change_ok,
     output logic                     pclk_change_ack,
+    output logic [8*NUM_LANES-1:0]   m2p_message_bus,
+    input  logic [8*NUM_LANES-1:0]   p2m_message_bus,
     output logic [4:0]               pclk_sel,       // PCLK generator: rate asked for (PCLK Rate codes)
     input  logic [4:0]               pclk_cur,       // ... and the rate PCLK runs at
     // application TX
@@ -113,6 +117,8 @@ module p6_core
       .IS_DSP         (1'b0),
       .LANE_REVERSAL  (LANE_REVERSAL),
       .FAST_SIM       (FAST_SIM),
+      .EQ_CTRL        (EQ_CTRL),
+      .PRECODE        (PRECODE),
       .RETRY_DEPTH    (RETRY_DEPTH),
       .REPLAY_TIMEOUT (REPLAY_TIMEOUT),
       .SHARED_P_HDR   (P_HDR),
@@ -142,6 +148,8 @@ module p6_core
       .rx_status           (rx_status),
       .pclk_change_ok      (pclk_change_ok),
       .pclk_change_ack     (pclk_change_ack),
+      .m2p_message_bus     (m2p_message_bus),
+      .p2m_message_bus     (p2m_message_bus),
       .pclk_sel            (pclk_sel),
       .pclk_cur            (pclk_cur),
       .tx_tlp_valid        (tx_tlp_valid),

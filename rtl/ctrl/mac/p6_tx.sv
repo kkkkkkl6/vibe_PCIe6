@@ -26,6 +26,8 @@ module p6_tx
     input  logic [NL-1:0][7:0]      lane_num_i,
     input  logic [7:0]              rate_id_i,
     input  logic [7:0]              ctrl_i,
+    input  logic                    eq_i,         // EQ TS2: symbol 6 = eq_sym_i (Table 4-26)
+    input  logic [NL-1:0][7:0]      eq_sym_i,
     input  logic [NL-1:0][3:0]      logical_i,
     input  logic [2:0]              wlog2_i,
     input  logic [8*256-1:0]        flit_i,       // next flit to send (from the flit layer)
@@ -142,7 +144,8 @@ module p6_tx
         ks_init = (widx == 0) ? 8'b0000_0001 : 8'b0;
         for (int l = 0; l < int'(NL); l++) begin
           if (widx == 0) begin
-            bytes[l] = {id, id, ctrl_i, rate_id_i, 8'h00, lpad[l] ? K_PAD : lnum[l], link_pad[l] ? K_PAD : link, K_COM};
+            bytes[l] = {id, eq_i ? eq_sym_i[l] : id, ctrl_i, rate_id_i, 8'h00, lpad[l] ? K_PAD : lnum[l],
+                        link_pad[l] ? K_PAD : link, K_COM};
             kflag[l] = {5'b0, lpad[l], link_pad[l], 1'b1};
           end else begin
             bytes[l] = {8{id}};

@@ -82,6 +82,7 @@ class LinkDll(uvm_test):
         self.blackout = False
         self.oneway = None          # "to_dut" / "from_dut": every flit that way is corrupted
         self.dut_recoveries = 0
+        self.early_rollover: list[int] = []
         mode = c["errors"]
         p = c.get("rate", 0.05)
 
@@ -127,6 +128,7 @@ class LinkDll(uvm_test):
     async def _watch(self):
         dut = cocotb.top
         prev = 0
+        acked, replays = None, 0     # DUT replays since the VIP last accepted a new Payload Flit
         while True:
             await RisingEdge(dut.pclk)
             st = int(dut.ltssm_state.value)
@@ -134,6 +136,13 @@ class LinkDll(uvm_test):
                 self.dut_recoveries += 1
                 self.oneway = None               # the one-way error burst ends when Recovery starts
             prev = st
+            if self.fl.TX_ACKNAK_FLIT_SEQ_NUM != acked:
+                acked, replays = self.fl.TX_ACKNAK_FLIT_SEQ_NUM, 0
+            replays += int(dut.ev_replay.value)
+            if int(dut.ev_rollover.value):       # FLIT_REPLAY_NUM +2 per replay, rollover at 110b (§4.2.3.4.2.1.7)
+                if replays < 3:
+                    self.early_rollover.append(replays)
+                replays = 0
             if int(dut.rx_tlp_valid.value):
                 self.dut_rx.append(int(dut.rx_tlp.value).to_bytes(236, "little"))
             for k in self.ev:
@@ -218,12 +227,17 @@ class LinkDll(uvm_test):
         # Recovery: each one cuts at most one flit on each side (TS1 arrive in the middle of a flit)
         acts = c["actions"]
         vip = self.env.vip.partner
-        assert self.dut_recoveries == len(acts) == vip.stats["recoveries"], (self.dut_recoveries, vip.stats)
-        assert self.ev["flit_cut"] <= len(acts) and vip.stats["flit_cut"] <= len(acts), (self.ev, vip.stats)
-        assert fl.stats["idle_handshakes"] == 1 + len(acts), fl.stats
+        # Random CRC errors can also hit three replays in a row: a REPLAY_NUM rollover, and the Port must enter
+        # Recovery (§4.2.3.4.2.1.7). Never without that, and never without random errors.
+        more = [self.ev["rollover"] - acts.count("from_dut"), fl.stats["rollovers"] - acts.count("to_dut")]
+        assert not self.early_rollover, f"DUT rollover after {self.early_rollover} replays without progress"
+        assert min(more) >= 0 and (more == [0, 0] or c["errors"] in ("crc", "both")), (self.ev, fl.stats)
+        n_rec = self.dut_recoveries
+        assert len(acts) + max(more) <= n_rec <= len(acts) + sum(more), (n_rec, more, acts)
+        assert vip.stats["recoveries"] == n_rec, (n_rec, vip.stats)
+        assert self.ev["flit_cut"] <= n_rec and vip.stats["flit_cut"] <= n_rec, (self.ev, vip.stats)
+        assert fl.stats["idle_handshakes"] == 1 + n_rec, fl.stats
         assert self.ev["protocol_err"] == 0 and self.ev["seq_tmo"] == 0, self.ev
-        assert self.ev["rollover"] == acts.count("from_dut"), self.ev
-        assert fl.stats["rollovers"] == acts.count("to_dut"), fl.stats
         # the error paths were really used
         e = c["errors"]
         # no injected errors and no Recovery: nothing may be replayed (a Recovery cuts a flit in flight,
@@ -277,7 +291,8 @@ CASES = {
 def test_link_dll(name):
     c = dict(CASES[name], seed=int(os.environ.get("SEED", "5")) * 1000 + len(name))
     rto = c.get("timeout", 1500)
-    params = {"NUM_LANES": c["lanes"], "IS_DSP": int(c["dut_dsp"]), "FAST_SIM": 1, "REPLAY_TIMEOUT": rto}
+    params = {"NUM_LANES": c["lanes"], "IS_DSP": int(c["dut_dsp"]), "FAST_SIM": 1, "REPLAY_TIMEOUT": rto,
+              "EQ_CTRL": 2}                  # No Equalization Needed: the Link stays at 2.5 GT/s
     build = "p6_link_x{}_{}_rto{}".format(c["lanes"], "dsp" if c["dut_dsp"] else "usp", rto)
     run_cocotb(filelist="rtl/ctrl/top/p6_link.f", toplevel="p6_link", test_module="dv.test.link.test_link_dll",
                parameters=params, build_name=build, testcase="LinkDll", extra_env={"LINK_TEST_CFG": json.dumps(c)},

@@ -357,7 +357,7 @@ async def tx64(dut):
             if k == 0:
                 dut.eieos4_i.value = int(mode == TX_TS0)
                 env.precode = bool(pre) if mode == TX_EI else env.precode
-                dut.precode_i.value = int(pre)
+                dut.precode_i.value = (1 << NL) - 1 if pre else 0
                 dut.mode_i.value = mode
                 # the LTSSM clears the Lane mask together with the mode on the way to Detect
                 dut.lane_on_i.value = 0 if mode == TX_EI else sum(1 << p for p in lanes)

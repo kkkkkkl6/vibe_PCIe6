@@ -19,6 +19,7 @@ module tb_vip_pipe #(
     input logic [   NUM_LANES-1 : 0] tx_data_valid,
     input logic [   NUM_LANES-1 : 0] rx_standby,
     input logic                      pclk_change_ack,
+    input logic [ 8*NUM_LANES-1 : 0] m2p_message_bus,
     // PHY -> MAC (status)
     input logic                      phy_status,
     input logic [80*NUM_LANES-1 : 0] rx_data,
@@ -26,7 +27,8 @@ module tb_vip_pipe #(
     input logic [   NUM_LANES-1 : 0] rx_valid,
     input logic [   NUM_LANES-1 : 0] rx_elec_idle,
     input logic [ 3*NUM_LANES-1 : 0] rx_status,
-    input logic                      pclk_change_ok
+    input logic                      pclk_change_ok,
+    input logic [ 8*NUM_LANES-1 : 0] p2m_message_bus
 );
 
   // Cycle counter, handy as a time base in waveforms.
@@ -38,7 +40,7 @@ module tb_vip_pipe #(
   logic unused;
   assign unused = ^{reset_n, power_down, rate, width, pclk_rate, tx_detect_rx, tx_elec_idle, tx_data, tx_data_valid,
                     rx_standby, phy_status, rx_data, rx_clk, rx_valid, rx_elec_idle, rx_status, pclk_change_ok,
-                    pclk_change_ack, cycle_q};
+                    pclk_change_ack, m2p_message_bus, p2m_message_bus, cycle_q};
   // verilator lint_on UNUSEDSIGNAL
 
 endmodule

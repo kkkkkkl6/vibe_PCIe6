@@ -4,17 +4,17 @@ One tick = 4 ns = one Symbol time at 2.5 GT/s. Each tick at 2.5 GT/s the partner
   1. takes 10 bits per lane from its port, locks and decodes them, deskews the lanes and parses
      Ordered Sets and data (lane.py);
   2. runs the LTSSM (Detect, Polling, Configuration, L0, Recovery, Hot Reset; §4.2.7.1-4.2.7.5,
-     §4.2.7.11);
+     §4.2.7.11); Recovery.Equalization is in eq.py;
   3. sends one symbol per lane: TS1/TS2, SKP Ordered Sets, IDLE Flits or Idle data.
 At 32 and 64 GT/s it does the same for 64 bits per lane every 1/2 or 1/4 tick, with the coding of hs.py.
 
 The port is either a channel (DirectPort) or a PIPE adapter (dv/vip/pipe). Not modeled yet:
-Polling.Compliance, Loopback, Disabled, Recovery.Equalization, crosslinks, Modified TS1/TS2, upconfigure,
+Polling.Compliance, Loopback, Disabled, equalization redo, crosslinks, Modified TS1/TS2, upconfigure,
 link width changes through Recovery, 5 / 8 / 16 GT/s, speed changes in Non-Flit Mode. A path that would enter one
 of these goes to Detect and is logged as a warning.
 
-Directed actions for tests: retrain() (Recovery from L0), change_speed() (to the highest common rate; needs No
-Equalization Needed, §4.2.7.3.6), set_hot_reset(True) (Downstream Port: Hot Reset). The FlitLink asks for Recovery on a REPLAY_NUM rollover (flit_link.recovery_req).
+Directed actions for tests: retrain() (Recovery from L0), change_speed() (to the highest common rate, or the next
+one to equalize; needs No Equalization Needed or Equalization Bypass, §4.2.7.3.6), set_hot_reset(True) (Downstream Port: Hot Reset). The FlitLink asks for Recovery on a REPLAY_NUM rollover (flit_link.recovery_req).
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from refmodel.tlp import NOP_DW
 
 from .codec import EIOS, LFSR_SEED, SKP_OS, TrainingSet, lfsr_table, rate_id
 from .config import LinkConfig, Role
+from .eq import Equalizer
 from .hs import HsRx, HsTx
 from .lane import LaneParser, LaneRx, LaneTx
 from .rates import NAME, R2G5, R32G, R64G, STEP_BITS, STEP_TICKS, top_rate
@@ -50,11 +51,13 @@ RCV_LOCK = "Recovery.RcvrLock"
 RCV_CFG = "Recovery.RcvrCfg"
 RCV_IDLE = "Recovery.Idle"
 RCV_SPEED = "Recovery.Speed"
+RCV_EQ = "Recovery.Equalization"
 HOT_RESET = "Hot Reset"
 STATES = (DETECT_QUIET, DETECT_ACTIVE, POLLING_ACTIVE, POLLING_CONFIG, CFG_LW_START, CFG_LW_ACCEPT,
-          CFG_LN_WAIT, CFG_LN_ACCEPT, CFG_COMPLETE, CFG_IDLE, L0, RCV_LOCK, RCV_CFG, RCV_IDLE, HOT_RESET, RCV_SPEED)
+          CFG_LN_WAIT, CFG_LN_ACCEPT, CFG_COMPLETE, CFG_IDLE, L0, RCV_LOCK, RCV_CFG, RCV_IDLE, HOT_RESET, RCV_SPEED,
+          RCV_EQ)
 _TS2_STATES = (POLLING_CONFIG, CFG_COMPLETE, RCV_CFG)
-_RCV_STATES = (RCV_LOCK, RCV_CFG, RCV_IDLE, HOT_RESET, RCV_SPEED)
+_RCV_STATES = (RCV_LOCK, RCV_CFG, RCV_IDLE, HOT_RESET, RCV_SPEED, RCV_EQ)
 _CFG_STATES = (CFG_LW_START, CFG_LW_ACCEPT, CFG_LN_WAIT, CFG_LN_ACCEPT, CFG_COMPLETE)
 
 IDLE_FLIT = flitmodel.build(NOP_DW * flitmodel.TLP_DW, bytes(6))  # Table 4-16: NOP TLPs, DLP all 0
@@ -90,7 +93,7 @@ class LinkPartner:
         self.warnings: list[str] = []
         self.stats = dict(polarity_flips=0, rx_os_errors=0, flits_rx=0, flits_bad=0, idle_flits_rx=0,
                           flits_tx=0, lane_misaligned=0, flit_cut=0, l0_errors=0, deskews=0, recoveries=0,
-                          hot_resets=0, speed_changes=0, framing_errors=0, streams_rx=0, eios_rx=0)
+                          hot_resets=0, speed_changes=0, eq_runs=0, framing_errors=0, streams_rx=0, eios_rx=0)
         self.on_state: list[Callable[[str, str], None]] = []
         self.flit_link = None   # optional FlitLink (flit retry + Data Link Layer); None: IDLE Flits only
         self.retrain_req = False     # directed: go to Recovery from L0
@@ -98,6 +101,7 @@ class LinkPartner:
         self.speed_req = False       # directed: change to the highest common rate
         self.rate = R2G5
         self.new_rate: int | None = None      # the line rate changes after this step
+        self.eq = Equalizer(self)
         self.hs_rx: dict[int, HsRx] = {}
         self.hs_tx: HsTx | None = None
         self.due = 0.0               # line time not used yet
@@ -143,7 +147,7 @@ class LinkPartner:
         self.det_retry_at: int | None = None
         self.i2r = 0                       # idle_to_rlock_transitioned
         self.hr_directed = False           # Hot Reset bit seen in the TS2 of Recovery.RcvrCfg
-        self.eq_done = False               # equalization_done_*: No Equalization Needed was negotiated
+        self.eq.reset()
         self.dsc = False                   # directed_speed_change
         self.csr = False                   # changed_speed_recovery
         self.succ = False                  # successful_speed_negotiation
@@ -162,7 +166,7 @@ class LinkPartner:
         self.history.append((self.t, new))
         self.log.debug("t=%d %s -> %s", self.t, old, new)
         n = self.n
-        self.hist: list[deque] = [deque(maxlen=16) for _ in range(n)]
+        self._clear_hist()
         self.ts_tx = 0
         self.rx_any_ts = False
         self.rx_ts2 = False
@@ -181,6 +185,8 @@ class LinkPartner:
         self.hr_t = self.t       # Hot Reset: start of the 2 ms timer
         self.sc_rx: set[int] = set()   # Recovery.RcvrCfg: lanes that received a TS2 with speed_change = 1
         self.sc_tx = 0           # ... and TS2 sent with speed_change = 1 since the first
+        self.sc8_t: float | None = None     # ... and when the first lane had eight of them
+        self.rx_ts0 = self.rx_ts1_after = False     # Recovery.Equalization: TS0, then TS1 received
         self.speed_t: float | None = None   # Recovery.Speed: start of the 800 ns / 6 us of Electrical Idle
         self.rx_eios = False
         self.dirty = True
@@ -208,9 +214,12 @@ class LinkPartner:
             self.active = [i in self.logical for i in range(n)]
         elif new == L0:
             self.i2r = 0                           # §4.2.7.3.6, §4.2.7.4.5
+            if self.cfg.role == Role.DOWNSTREAM and self.cfg.eq_auto and self.flit_mode_enabled and \
+                    self.eq.next_rate() is not None:
+                self.speed_req = True              # §4.2.4: the Downstream Port starts the change
         elif new == RCV_LOCK:
             self.succ = False
-            if old != RCV_SPEED:
+            if old not in (RCV_SPEED, RCV_EQ):
                 self.csr = False
                 self.entry_rate = self.rate
             if old == L0:
@@ -218,6 +227,8 @@ class LinkPartner:
         elif new == RCV_CFG:
             self.deskew_done = False               # §4.2.7.4.4: deskew before leaving (8b/10b)
             self._deskew_t = None
+        elif new == RCV_EQ:
+            self.eq.enter()
         elif new == RCV_SPEED:
             self.eios_sent = False
         elif new == RCV_IDLE:
@@ -227,11 +238,26 @@ class LinkPartner:
             self.link_up = False                   # §4.2.7.11: LinkUp = 0b
             if self.flit_link is not None:
                 self.flit_link.set_link(False, False)
-        if self.hs_tx is not None and new in (RCV_LOCK, CFG_LW_START):
+        if new not in (RCV_LOCK, RCV_EQ):
+            self.eq.after_eq = False
+        if new != RCV_EQ:
+            self.eq.phase = -1
+        if self.hs_tx is not None and new == RCV_LOCK and old == RCV_EQ:
+            self.hs_tx.eieos_due = True
+        elif self.hs_tx is not None and new in (RCV_LOCK, CFG_LW_START):
             self.hs_tx.eieos_due = True            # §4.2.5.3: an EIEOSQ before the first TS1
             self.hs_tx.four = new == RCV_LOCK and old == RCV_SPEED and self.rate == R64G
         for fn in self.on_state:
             fn(old, new)
+
+    def _clear_hist(self) -> None:
+        self.hist: list[deque] = [deque(maxlen=16) for _ in range(self.n)]
+
+    def _free_eieos(self, on: bool) -> None:
+        """We set Reset EIEOS Interval Count: the other side stops sending EIEOS."""
+        for rx in self.hs_rx.values():
+            rx.want_free = on
+            rx.free |= on
 
     def _warn(self, msg: str) -> None:
         self.warnings.append(f"t={self.t} {self.state}: {msg}")
@@ -306,8 +332,10 @@ class LinkPartner:
         self.streams = {i: bytearray() for i in self.cfg_lanes}
         self.flit_buf = bytearray()
         if rate != R2G5:
-            self.hs_rx = {i: HsRx(rate, self.logical[i], self.width) for i in self.cfg_lanes}
-            self.hs_tx = HsTx(rate, self.cfg_lanes, self.logical)
+            eq = self.eq
+            self.hs_rx = {i: HsRx(rate, self.logical[i], self.width, eq.rx_precode[rate]) for i in self.cfg_lanes}
+            self.hs_tx = HsTx(rate, self.cfg_lanes, self.logical, eq.tx_precode[rate])
+            eq.enter_rate(rate, self.cfg_lanes)
             return
         self.t = -(-self.t // 1)
         for i in range(self.n):                    # polarity stays (§4.2.5.5)
@@ -345,6 +373,8 @@ class LinkPartner:
                 out[i] = w
             if tx.ts_sent != sent:
                 self._count_ts()
+                self.eq.ts_made()
+            self.port.sending_ts0(tx.ts0)
             self.ts2_tx_after_rx2 = min(self.ts2_tx_after_rx2, tx.ts_run)   # not interrupted by an EIEOS
         self.port.tx_chunk(out, STEP_BITS[rate])
         self.t += STEP_TICKS[rate]
@@ -357,12 +387,16 @@ class LinkPartner:
         self.dirty = True
         if kind == "TS":
             ts = ev[1]
-            if self.rate == R64G and self.state in (RCV_LOCK, RCV_CFG, RCV_IDLE):
+            if ts.kind == 1 and self.state in (RCV_LOCK, RCV_EQ):
+                self.eq.check_ts1(i, ts)
+            if self.state == RCV_EQ:
+                self._eq_eieos(i, ts)
+            if self.rate == R64G and self.state in (RCV_LOCK, RCV_EQ, RCV_CFG, RCV_IDLE):
                 # Table 4-28: no numbers in Recovery; in Recovery.Idle symbols 1 and 2 can be PAD
                 pad = self.state == RCV_IDLE and ts.link is None and ts.lane is None
                 ts = replace(ts, link=None if pad else self.link_num, lane=None if pad else self.logical[i])
             if self.state == RCV_CFG and ts.kind == 2 and not self.rx_ts2:
-                self.hs_tx.ts_count = 0            # §4.2.5.3: so that 16 TS2 follow without an EIEOS
+                self.hs_tx.restart_count()            # §4.2.5.3: so that 16 TS2 follow without an EIEOS
             self._rx_ts(i, ts, None)
         elif kind == "START":
             self.streams[i].clear()
@@ -377,6 +411,16 @@ class LinkPartner:
             if self.state == L0:
                 self.stats["l0_errors"] += 1
                 self.frame_err = True
+
+    def _eq_eieos(self, i: int, ts: TrainingSet) -> None:
+        """§4.2.5.3: what sets the count of TS between two EIEOSQ to 0 in Recovery.Equalization."""
+        last = self.hist[i][-1] if self.hist[i] else None
+        if ts.kind == 1 and self.rx_ts0 and not self.rx_ts1_after:
+            self.rx_ts1_after = True
+            self.hs_tx.restart_count()
+        self.rx_ts0 |= ts.kind == 0
+        if self.eq.phase == (2 if self.eq.dsp else 3) and ts.eq and ts.eq.rst and last and last.eq and last.eq.rst:
+            self.hs_tx.restart_count()
 
     def _hs_flits(self) -> None:
         k = flitmodel.FLIT_BYTES // self.width
@@ -396,9 +440,17 @@ class LinkPartner:
         if st in (CFG_IDLE, RCV_IDLE, L0):
             return ("FLIT", self._hs_flit)
         on = self._tx_lanes()
-        kind, ctrl = 2 if st in _TS2_STATES else 1, self._ts_ctrl()
-        ts = {i: TrainingSet(kind, *self._ts_numbers(i), self._tx_rate_id(), ctrl) for i in self.cfg_lanes if on[i]}
-        return ("TS", ts, st not in (RCV_LOCK, RCV_CFG), self._hs_flit)
+        ctrl, rid, ts = self._ts_ctrl(), self._tx_rate_id(), {}
+        for i in self.cfg_lanes:
+            if not on[i]:
+                continue
+            kind, eq, eq_ts = 2 if st in _TS2_STATES else 1, None, None
+            if st in (RCV_LOCK, RCV_EQ):
+                kind, eq = self.eq.ts_fields(i)
+            elif st == RCV_CFG:
+                eq_ts = self.eq.eq_ts2(i)
+            ts[i] = TrainingSet(kind, *self._ts_numbers(i), rid, ctrl, eq=eq, eq_ts=eq_ts)
+        return ("TS", ts, st not in (RCV_LOCK, RCV_EQ, RCV_CFG), self._hs_flit)
 
     def _hs_flit(self) -> bytes:
         """The next flit of the Data Stream, which goes on to its next slot after the LTSSM left L0."""
@@ -410,8 +462,23 @@ class LinkPartner:
         self.stats["flits_tx"] += 1
         if self.flit_link is None:
             return IDLE_FLIT
-        self.flit_link.set_link(self.link_up, self.state == L0)     # flit retry + DLL (M6) choose the flit
+        self._set_flit_link()                      # flit retry + DLL (M6) choose the flit
         return self.flit_link.next_tx_flit()
+
+    def _set_flit_link(self) -> None:
+        eq = self.eq                               # §4.2.4: who may send DLLPs when equalization is used
+        ok = not eq.bypass or (eq.next_rate() is None if eq.dsp else eq.dllp_seen)
+        self.flit_link.set_link(self.link_up, self.state == L0, ok)
+
+    def _watch_dllp(self, dlp: dict) -> None:
+        eq = self.eq
+        if not eq.bypass or eq.dllp_seen or dlp["dllp_payload_type"] or not dlp["dllp_payload"]:
+            return
+        eq.dllp_seen = True
+        if eq.dsp and (self.flit_link is None or self.flit_link.dl == "DL_Inactive"):
+            self._warn("DLLP from the Upstream Port before the first one of the Downstream Port")
+        elif not eq.dsp and eq.next_rate() is not None:
+            self._warn("DLLP from the Downstream Port before the end of equalization")
 
     # ================================================================ receive
     def _rx_event(self, i: int, ev: tuple) -> None:
@@ -486,10 +553,12 @@ class LinkPartner:
 
     def _rx_flit(self, f: bytes) -> None:
         self.stats["flits_rx"] += 1
-        if self.flit_link is not None:
-            self.flit_link.set_link(self.link_up, self.state == L0)
-            self.flit_link.rx_flit(f)
         chk = flitmodel.check(f)
+        if chk.valid:
+            self._watch_dllp(chk.dlp)
+        if self.flit_link is not None:
+            self._set_flit_link()
+            self.flit_link.rx_flit(f)
         idle = chk.valid and not any(chk.tlp_bytes) and not any(chk.dlp.values())
         if not chk.valid:
             self.stats["flits_bad"] += 1
@@ -521,7 +590,7 @@ class LinkPartner:
     # ================================================================ LTSSM
     def _step(self) -> None:
         if not self.dirty and self.settle_t is None and self.state not in (
-                DETECT_QUIET, DETECT_ACTIVE, POLLING_ACTIVE, RCV_SPEED):
+                DETECT_QUIET, DETECT_ACTIVE, POLLING_ACTIVE, RCV_SPEED, RCV_EQ):
             if self.t - self.t_enter < self._timeout_ticks():
                 return
         self.dirty = False
@@ -795,8 +864,9 @@ class LinkPartner:
             if len(ids) == 1:
                 self.partner_rate_id = ids.pop()
                 if not self.link_up:              # §4.2.7.3.6: No Equalization Needed sent and received
-                    self.eq_done = self._enh_link() == 0b10 and self._common_rate() != R2G5 and all(
-                        ts.ctrl >> 6 == 0b10 for i in lanes for ts in islice(reversed(self.hist[i]), 8))
+                    self.eq.partner_top = top_rate(self.partner_rate_id >> 1 & 0x1F)
+                    self.eq.negotiate(self._enh_link(), {ts.ctrl >> 6 for i in lanes for ts in
+                                                         islice(reversed(self.hist[i]), 8)}, self._common_rate())
                 self._goto(CFG_IDLE)
                 return
         if self._timed_out():
@@ -867,8 +937,9 @@ class LinkPartner:
             why = "directed"
         elif self.speed_req:
             self.speed_req = False
-            if self.flit_mode_enabled and self.eq_done and self._common_rate() not in (R2G5, self.rate):
-                why = f"speed change to {NAME[self._common_rate()]}"
+            goal = min(self.eq.top(), top_rate(self.eq.speeds()))
+            if self.flit_mode_enabled and (self.eq.noeq or self.eq.bypass) and goal not in (R2G5, self.rate):
+                why = f"speed change to {NAME[goal]}"
                 self.dsc = True
             else:
                 self._warn("speed change not possible (same rate, or equalization needed)")
@@ -893,6 +964,12 @@ class LinkPartner:
 
     def _st_recovery_rcvrlock(self) -> None:
         lanes = self.cfg_lanes
+        if self.rate != R2G5 and not self.eq.dsp and (
+                all(self._consec(i, 8, lambda ts: ts.kind == 0) for i in lanes) and self.csr or
+                all(self._consec(i, 8, lambda ts, i=i: ts.kind == 1 and self._own(i, ts) and not ts.rate_id >> 7 and
+                                 ts.eq.ec != 0) for i in lanes)):
+            self._goto(RCV_EQ)
+            return
         for i in lanes:
             ts = self.last_ts[i]
             if ts is not None and self.last_ts_emit[i] > self.t_enter and self._own(i, ts):
@@ -900,7 +977,8 @@ class LinkPartner:
         if any(self._consec(i, 8, lambda ts: ts.kind == 1 and ts.rate_id >> 7 == 1) for i in lanes):
             self.dsc = True
         # eight consecutive TS1/TS2, our numbers, speed_change = directed_speed_change
-        pred = lambda ts, i: self._own(i, ts) and ts.rate_id >> 7 == self.dsc  # noqa: E731
+        pred = lambda ts, i: ts.kind and self._own(i, ts) and ts.rate_id >> 7 == self.dsc and (  # noqa: E731
+            ts.eq is None or ts.eq.ec == 0)
         if all(self._consec(i, 8, lambda ts, i=i: pred(ts, i)) for i in lanes):
             self._goto(RCV_CFG)
         elif self._timed_out():
@@ -920,14 +998,23 @@ class LinkPartner:
         lanes = self.cfg_lanes
         if self.rate == R2G5:
             self._deskew()
-        # speed change: eight identical TS2 with speed_change = 1 on any lane, 32 (128) such TS2 sent
-        for i in lanes:
-            if self.dsc and self.sc_tx >= (32 if self.rate == R2G5 else 128) and self._consec(
-                    i, 8, lambda ts, i=i: ts.kind == 2 and self._own(i, ts) and ts.rate_id >> 7 == 1) and (
-                    self.rate != R2G5 or self.hist[i][-1].rate_id >> 2 & 1) and len(
-                    {ts.rate_id for ts in islice(reversed(self.hist[i]), 8)}) == 1:
-                self.partner_rate_id = self.hist[i][-1].rate_id & 0x7F
+        # speed change: eight identical TS2 with speed_change = 1 on any lane, 32 (128) such TS2 sent; EQ TS2 are
+        # needed on all lanes, or on any lane for 1 ms (§4.2.7.4.4 i-iv)
+        sc = [i for i in lanes if self.dsc and self._consec(
+            i, 8, lambda ts, i=i: ts.kind == 2 and self._own(i, ts) and ts.rate_id >> 7 == 1) and (
+            self.rate != R2G5 or self.hist[i][-1].rate_id >> 2 & 1) and len(
+            {(ts.rate_id, ts.eq_ts) for ts in islice(reversed(self.hist[i]), 8)}) == 1]
+        if sc:
+            if self.sc8_t is None:
+                self.sc8_t = self.t
+            std = any(self.hist[i][-1].eq_ts is None for i in sc)
+            if (std or len(sc) == len(lanes) or self.t - self.sc8_t >= self.cfg.ticks("rcv_eq_ts2")) and \
+                    self.sc_tx >= (32 if self.rate == R2G5 else 128):
+                self.partner_rate_id = self.hist[sc[0]][-1].rate_id & 0x7F
+                self.eq.partner_top = max(self.eq.partner_top, top_rate(self.partner_rate_id >> 1 & 0x1F))
                 self.succ = True
+                self.goal_rate = self._common_rate()
+                self.eq.leave_rcvrcfg(self.goal_rate, lanes)
                 self._goto(RCV_SPEED)
                 return
         pred = lambda ts, i: ts.kind == 2 and self._own(i, ts) and not ts.rate_id >> 7  # noqa: E731
@@ -950,7 +1037,8 @@ class LinkPartner:
                 self._to_detect("Recovery.RcvrCfg timeout")     # 48 ms
 
     def _common_rate(self) -> int:
-        return min(top_rate(self.cfg.link_speeds), top_rate(self.partner_rate_id >> 1 & 0x1F))
+        """Highest rate that both Ports advertise in Recovery.RcvrCfg."""
+        return min(top_rate(self.eq.speeds()), top_rate(self.partner_rate_id >> 1 & 0x1F))
 
     def _tx_quiet(self) -> bool:
         if self.hs_tx is not None:
@@ -963,7 +1051,7 @@ class LinkPartner:
         if self.speed_t is None:
             if self._tx_quiet() and all(self.rx_idle[i] for i in self.cfg_lanes):
                 if self.succ:
-                    new, self.csr = self._common_rate(), True
+                    new, self.csr = self.goal_rate, True
                 elif self.csr:
                     new, self.csr = self.entry_rate, False
                 else:
@@ -976,9 +1064,19 @@ class LinkPartner:
                 return
         elif self.t - self.speed_t >= (200 if self.succ else 1500):
             self._goto(RCV_LOCK)
+            if self.eq.start and self.rate != R2G5:        # §4.2.7.4.1: at once
+                self._goto(RCV_EQ)
             return
         if self._timed_out():
             self._to_detect("Recovery.Speed timeout")
+
+    def _st_recovery_equalization(self) -> None:
+        nxt = self.eq.step()
+        if nxt == "lock":
+            self._goto(RCV_LOCK)
+        elif nxt == "speed":
+            self.succ = False
+            self._goto(RCV_SPEED)
 
     def _st_recovery_idle(self) -> None:
         lanes = self.cfg_lanes
@@ -1076,7 +1174,10 @@ class LinkPartner:
 
     def _tx_rate_id(self) -> int:
         """TS symbol 4: speed_change = directed_speed_change in Recovery.RcvrLock and RcvrCfg."""
-        return self.my_rate_id | (0x80 if self.dsc and self.state in (RCV_LOCK, RCV_CFG) else 0)
+        rid = self.my_rate_id
+        if self.state in _RCV_STATES and self.eq.speeds() != self.cfg.link_speeds:
+            rid = rate_id(self.cfg.flit_mode, self.eq.speeds())
+        return rid | (0x80 if self.dsc and self.state in (RCV_LOCK, RCV_CFG) else 0)
 
     def _count_ts(self) -> None:
         self.ts_tx += 1
@@ -1130,7 +1231,8 @@ class LinkPartner:
         for i in range(n):
             if on[i]:
                 link, lane = self._ts_numbers(i)
-                cols.append(TrainingSet(kind, link, lane, self._tx_rate_id(), ctrl).symbols())
+                eq_ts = self.eq.eq_ts2(i) if st == RCV_CFG else None
+                cols.append(TrainingSet(kind, link, lane, self._tx_rate_id(), ctrl, eq_ts=eq_ts).symbols())
             else:
                 cols.append(None)
         self.unit_kind, self.unit_cols, self.unit_len = "TS", cols, 16

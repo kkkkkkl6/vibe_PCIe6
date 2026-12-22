@@ -173,13 +173,14 @@ class FlitLink:
     def dl_up(self) -> bool:
         return self.dl in (DL_INIT2, DL_ACTIVE)
 
-    def set_link(self, link_up: bool, in_l0: bool) -> None:
-        """Called by the link partner with the LTSSM status (Physical LinkUp, L0)."""
+    def set_link(self, link_up: bool, in_l0: bool, dllp_ok: bool = True) -> None:
+        """Called by the link partner with the LTSSM status (Physical LinkUp, L0). dllp_ok = False: no DLLP may be
+        sent yet because of equalization (§4.2.4); the Data Link Layer waits in DL_Inactive."""
         if not link_up and self.link_up:
             self._reset()
             self.dl_history.append(DL_INACTIVE)
         self.link_up, self.in_l0 = link_up, in_l0
-        if link_up and self.dl == DL_INACTIVE:
+        if link_up and dllp_ok and self.dl == DL_INACTIVE:
             self._dl_goto(DL_FEATURE)   # this Port supports the Data Link Feature Exchange (§3.2.1)
         if in_l0 and self.tx_phase == PH_IDLE:
             self.tx_phase = PH_SEQ       # §4.2.3.4.2.1.1: the Transmitter moves on when the LTSSM enters L0

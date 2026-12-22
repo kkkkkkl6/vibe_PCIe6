@@ -187,16 +187,22 @@ def ts_words(rng: random.Random, kind: int, link, lane, inverted=False) -> tuple
     if inverted:
         ident = INV[ident]
     rate, ctrl, nfts, s6 = rng.randrange(256), rng.randrange(256), rng.randrange(256), ident
+    if not inverted and rng.random() < 0.4:              # EQ TS1 / EQ TS2: bit 7 of symbol 6 is 1
+        s6 = 0x80 | rng.randrange(128)
     w0 = [COM, PAD if link is None else link, PAD if lane is None else lane, nfts, rate, ctrl, s6, ident]
     w1 = [ident] * 8
     info = dict(ts2=int(kind == 2), link_pad=int(link is None), link=(PAD if link is None else link) & 0xFF,
-                lane_pad=int(lane is None), lane=(PAD if lane is None else lane) & 0xFF, rate=rate, ctrl=ctrl)
+                lane_pad=int(lane is None), lane=(PAD if lane is None else lane) & 0xFF, rate=rate, ctrl=ctrl, s6=s6)
     return [sym_val(s) for s in w0], [sym_val(s) for s in w1], info
 
 
 def ts_value(i: dict) -> int:
-    """ts_t packed: {ts2, link_pad, link[7:0], lane_pad, lane[7:0], rate_id, ctrl}."""
-    return (i["ts2"] << 34) | (i["link_pad"] << 33) | (i["link"] << 25) | (i["lane_pad"] << 24) | \
+    """ts_t packed: {ts0, eq_ts, req[4], eq[32], ts2, link_pad, link[7:0], lane_pad, lane[7:0], rate_id, ctrl}, with
+    eq = {ec[2], rst_cnt, use_pre, preset[4], c[21], reject, precode, ext}. EQ TS1 / TS2 (Tables 4-25, 4-26):
+    Transmitter Preset in symbol 6 bits 6:3, Transmitter Precode Request in bit 0."""
+    s6 = i["s6"]
+    eq = (1 << 71 | (s6 >> 3 & 15) << 59 | (s6 & 1) << 36) if s6 >> 7 else 0
+    return eq | (i["ts2"] << 34) | (i["link_pad"] << 33) | (i["link"] << 25) | (i["lane_pad"] << 24) | \
            (i["lane"] << 16) | (i["rate"] << 8) | i["ctrl"]
 
 
@@ -286,7 +292,7 @@ class TsModel:
         self.pend = None
         if (hdr and norm) or (com and self._d(w[7]) and inv):
             info = dict(ts2=int(ident == TS2_ID), link_pad=w[1] >> 8 & 1, link=w[1] & 0xFF,
-                        lane_pad=w[2] >> 8 & 1, lane=w[2] & 0xFF, rate=w[4] & 0xFF, ctrl=w[5] & 0xFF)
+                        lane_pad=w[2] >> 8 & 1, lane=w[2] & 0xFF, rate=w[4] & 0xFF, ctrl=w[5] & 0xFF, s6=w[6] & 0xFF)
             self.pend = (ident, inv and not norm, info)
         return ts0, ev
 

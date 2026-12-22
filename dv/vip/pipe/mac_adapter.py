@@ -99,6 +99,7 @@ class PipeMacAdapter:
         d.tx_data_valid.value = 0
         d.rx_standby.value = 0
         d.pclk_change_ack.value = 0
+        d.m2p_message_bus.value = 0                   # 2.5 GT/s only: no register is needed
         await ClockCycles(d.pclk, 4)
         d.reset_n.value = 1
         while True:                                   # PIPE §8.2: wait for PhyStatus to drop

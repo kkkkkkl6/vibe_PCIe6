@@ -19,7 +19,8 @@ from refmodel import nrz32, pam4
 from refmodel.nrz32 import C
 
 from . import fast128
-from .codec import TrainingSet
+from .codec import (EqInfo, TrainingSet, eq_symbols32, eq_symbols64, eq_ts_symbol, parse_eq32, parse_eq64,
+                    parse_eq_ts_symbol, parse_ts0, ts0_symbols)
 from .rates import R32G, R64G
 
 WORD_BITS = 64
@@ -39,20 +40,29 @@ def num(x: int) -> int | None:
 
 # ---------------------------------------------------------------------------- training sets
 def ts32_symbols(ts: TrainingSet) -> bytes:
-    """Symbols 1-9 at 32 GT/s (Tables 4-25, 4-26), without equalization information."""
-    tail = [0x00, C.TS2_ID_SYM, C.TS2_ID_SYM, C.TS2_ID_SYM] if ts.kind == 2 else [0] * 4
+    """Symbols 1-9 at 32 GT/s (Tables 4-25, 4-26)."""
+    if ts.kind == 2:
+        sym7 = C.TS2_ID_SYM if ts.eq_ts is None else eq_ts_symbol(ts.eq_ts)
+        tail = bytes([0x00, sym7, C.TS2_ID_SYM, C.TS2_ID_SYM])
+    else:
+        tail = eq_symbols32(ts.eq or EqInfo())
     return bytes([PAD if ts.link is None else ts.link, PAD if ts.lane is None else ts.lane, ts.n_fts, ts.rate_id,
-                  ts.ctrl] + tail)
+                  ts.ctrl]) + tail
 
 
 def ts64_half(ts: TrainingSet, numbers: bool) -> bytes:
     """Symbols 0-6 at 64 GT/s (Table 4-28). numbers: Configuration / Hot Reset, with Link and Lane numbers;
-    in Recovery these are the equalization bytes (0 here)."""
+    in Recovery these are the equalization bytes."""
+    if ts.kind == 0:
+        return ts0_symbols(ts.eq or EqInfo())
     # Training Control codes of Table 4-28: 0001b Hot Reset, 0010b Disable Link
     tc = 1 if ts.ctrl & 1 else 2 if ts.ctrl & 2 else 0
+    if numbers:
+        s = bytes([PAD if ts.link is None else ts.link, PAD if ts.lane is None else ts.lane, 0, 0])
+    else:
+        s = eq_symbols64(ts.eq) if ts.kind == 1 and ts.eq else bytes(4)
     return pam4.ts_half("ts_1b1b", ts_id=C.TS1_ID_1B if ts.kind == 1 else C.TS2_ID_1B,
-                        sym1=(PAD if ts.link is None else ts.link) if numbers else 0,
-                        sym2=(PAD if ts.lane is None else ts.lane) if numbers else 0,
+                        sym1=s[0], sym2=s[1], sym3=s[2], sym4=s[3],
                         link_speeds=ts.rate_id >> 1 & 0x1F, speed_change=ts.rate_id >> 7, training_ctrl=tc)
 
 
@@ -60,9 +70,9 @@ def ts64_half(ts: TrainingSet, numbers: bool) -> bytes:
 class HsRx:
     """One lane, `lane` = its logical number (it selects the scrambler seed)."""
 
-    def __init__(self, rate: int, lane: int, width: int) -> None:
+    def __init__(self, rate: int, lane: int, width: int, precode: bool = False) -> None:
         self.rate, self.lane = rate, lane
-        self.ref = fast128.Rx32(lane) if rate == R32G else fast128.Rx64(lane)
+        self.ref = (fast128.Rx32 if rate == R32G else fast128.Rx64)(lane, precode)
         self.buf = bytearray()             # 32 GT/s: one bit per entry; 64 GT/s: one level per entry
         self.aligned = self.stream = self.sds = False
         self.flits = 0
@@ -76,6 +86,8 @@ class HsRx:
         self._group = 0
         self.ts_run = self.max_ts_run = 0      # TS without an EIEOS
         self.ts1_only, self.max_ts1_run = True, 0
+        self.free = self.want_free = False     # we ask for no EIEOS (Reset EIEOS Interval Count)
+        self.max_free_run = 0
 
     def push(self, bits: int, valid: int) -> list[tuple]:
         ev: list[tuple] = []
@@ -151,6 +163,7 @@ class HsRx:
         ev.append((kind,))
         if kind == "EIEOS":
             self._group += 1
+            self.free = self.want_free
             self.ts_run, self.ts1_only = 0, True
         elif kind != "SKP":
             self._group = 0
@@ -163,8 +176,11 @@ class HsRx:
         if self.first_group is None:
             self.first_group = self._group
         self.ts_run += 1
-        self.max_ts_run = max(self.max_ts_run, self.ts_run)
-        self.ts1_only &= ts is not None and ts.kind == 1
+        if self.free:
+            self.max_free_run = max(self.max_free_run, self.ts_run)
+        else:
+            self.max_ts_run = max(self.max_ts_run, self.ts_run)
+        self.ts1_only &= ts is not None and ts.kind == 1 and not self.free
         if self.ts1_only:
             self.max_ts1_run = max(self.max_ts1_run, self.ts_run)
         if ts is None:
@@ -185,7 +201,10 @@ class HsRx:
             self._data(ev, sym)
         elif kind in ("ts1", "ts2"):
             ok = nrz32.ts_valid(sym)
-            self._ts(ev, TrainingSet(1 if kind == "ts1" else 2, num(sym[1]), num(sym[2]), sym[4], sym[5], sym[3])
+            ts1 = kind == "ts1"
+            self._ts(ev, TrainingSet(1 if ts1 else 2, num(sym[1]), num(sym[2]), sym[4], sym[5], sym[3],
+                                     parse_eq32(sym[6:10]) if ts1 else None,
+                                     parse_eq_ts_symbol(sym[7]) if not ts1 and sym[7] >> 7 else None)
                      if ok else None)
         elif kind in ("eieos", "eios", "sds"):
             self._os(ev, kind.upper(), False)
@@ -206,10 +225,11 @@ class HsRx:
         lv = list(b[:64])
         raw = pam4.levels_to_bytes(lv)
 
-        def like(pat: bytes) -> bool:      # 5 of the first 8 bytes (§4.2.3.1.5)
-            return sum(x == y for x, y in zip(raw, pat)) >= 5
+        def like(pat: bytes) -> bool:      # 5 of the first 8 bytes; outside a Data Stream also symbol 0 or 8
+            return sum(x == y for x, y in zip(raw, pat[:8])) >= 5 and (      # (§4.2.3.1.5 and its note)
+                self.stream or raw[0] == pat[0] or raw[8] == pat[8])
 
-        if like(bytes([0xF0, 0x0F] * 4)):  # SKP: 8-byte chunks, one more after SKP_END (§4.2.8.3)
+        if like(bytes([0xF0, 0x0F] * 8)):  # SKP: 8-byte chunks, one more after SKP_END (§4.2.8.3)
             end = C.SKP_END_1B.to_bytes(4, "big") * 2
             for n in range(1, 6):
                 if len(b) < 32 * (n + 2):
@@ -238,13 +258,17 @@ class HsRx:
         else:
             sym, ts0, dcf = self.ref.ts(lv)
             h = next((h for h in (0, 1) if pam4.ts_half_valid(sym, h, dcf[h])), None)
-            if h is None or ts0:
+            if h is None:
                 self._ts(ev, None)
+            elif ts0:
+                self._ts(ev, TrainingSet(0, None, None, eq=parse_ts0(sym[8 * h:8 * h + 8])))
             else:
                 s = sym[8 * h:]
                 tc = s[6] & 15             # Training Control (Table 4-28) as the bits of symbol 5 below 64 GT/s
                 ctrl = (tc == 1) | (tc == 2) << 1 | (tc in (4, 5, 6, 12)) << 2 | (tc in (8, 12)) << 4
-                self._ts(ev, TrainingSet(1 if s[0] == C.TS1_ID_1B else 2, num(s[1]), num(s[2]), s[5] | 1, ctrl))
+                ts1 = s[0] == C.TS1_ID_1B
+                self._ts(ev, TrainingSet(1 if ts1 else 2, num(s[1]), num(s[2]), s[5] | 1, ctrl,
+                                         eq=parse_eq64(s[1:5]) if ts1 else None))
         return True
 
 
@@ -253,10 +277,12 @@ class HsTx:
     """Transmit side of the Link. `want()` tells at each unit boundary what to send: ("EI",), ("TS", list of
     TrainingSet per configured lane, numbers in 1b/1b, make_flit) or ("FLIT", make_flit)."""
 
-    def __init__(self, rate: int, lanes: list[int], logical: dict[int, int]) -> None:
+    def __init__(self, rate: int, lanes: list[int], logical: dict[int, int], precode: dict[int, bool] | None = None
+                 ) -> None:
         self.rate, self.lanes, self.logical = rate, lanes, logical
         self.width = len(lanes)
-        self.tx = {i: (fast128.Tx32 if rate == R32G else fast128.Tx64)(logical[i]) for i in lanes}
+        pre = precode or {}
+        self.tx = {i: (fast128.Tx32 if rate == R32G else fast128.Tx64)(logical[i], pre.get(i, False)) for i in lanes}
         self.out: dict[int, list[int]] = {i: (t.bits if rate == R32G else t.levels) for i, t in self.tx.items()}
         self.per_word = WORD_BITS if rate == R32G else WORD_BITS // 2
         self.idle_words = 0                # words of Electrical Idle still to send
@@ -267,6 +293,12 @@ class HsTx:
         self.four = False                  # 64 GT/s: an EIEOSQ is four EIEOS (§4.2.5.3)
         self.control_next = False          # 32 GT/s: Standard and Control SKP alternate in a Data Stream
         self.ts_sent = self.ts_run = 0     # all TS; TS since the last EIEOS
+        self.ts0 = False                   # TS0 are being sent: another SKP payload (Table 4-54)
+
+    def restart_count(self) -> None:
+        """An event of §4.2.5.3 sets the count of TS to 0; after 32 TS the EIEOSQ is due and goes out."""
+        if self.ts_count < 32:
+            self.ts_count = 0
 
     def _all(self, fn) -> None:
         for i in self.lanes:
@@ -283,7 +315,7 @@ class HsTx:
         self.ts_run = 0
 
     def _skp(self, control: bool = False) -> None:
-        self._all(lambda t, i: t.send_skp(control) if self.rate == R32G else t.send_skp())
+        self._all(lambda t, i: t.send_skp(control) if self.rate == R32G else t.send_skp(self.ts0))
         self.blocks = 0
 
     def _unit(self, want: tuple) -> bool:
@@ -305,6 +337,7 @@ class HsTx:
             self.active = True
             self.blocks = 0
         if kind == "FLIT":
+            self.ts0 = False
             if not self.stream:
                 self._all(lambda t, i: t.send_sds())       # 64 GT/s: two of them (§4.2.5.7)
                 self._skp(True)
@@ -314,20 +347,21 @@ class HsTx:
                 self.control_next = not self.control_next
                 self.flits = 0
             return self._flit(want[-1])
-        # TS1 / TS2
+        # TS0 / TS1 / TS2
+        self.ts0 = any(ts.kind == 0 for ts in want[1].values())
         if self.stream:                                    # the slot ends the stream (§4.2.3.4.5)
             self._eieos()
             self._reset_stream()
             self._skp()
         if self.blocks >= SKP_BLOCKS[self.rate]:
             self._skp()
-        if self.eieos_due or self.ts_count >= 32:
+        if self.eieos_due or self.ts_count >= 32 or self.ts_run >= 65536:
             self._eieos()
         for i, ts in want[1].items():
             if self.rate == R32G:
                 self.tx[i].send_ts(nrz32.ts(ts.kind == 2, ts32_symbols(ts)))
             else:
-                self.tx[i].send_ts(ts64_half(ts, want[2]))
+                self.tx[i].send_ts(ts64_half(ts, want[2]), ts.kind == 0)
         self.blocks += 1
         self.ts_count += 1
         self.ts_sent += 1

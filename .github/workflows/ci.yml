@@ -4,7 +4,8 @@ on:
   push:
   pull_request:
 
-# Jobs in parallel: synthesis takes longer than all other checks together, so it is split in three parts.
+# Jobs in parallel: simulation tests and synthesis take longest, so each is split in three parts.
+# The three test parts together are exactly `make test`: two folders, and everything but these two.
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -27,9 +28,6 @@ jobs:
       - name: Lint
         run: make lint
 
-      - name: Simulation tests
-        run: make test
-
       - name: Formal
         run: make formal
 
@@ -38,6 +36,42 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-outputs-check
+          path: build/
+          retention-days: 7
+
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: mac
+            select: dv/test/mac
+          - part: vip
+            select: dv/test/vip
+          - part: rest
+            select: --ignore=dv/test/mac --ignore=dv/test/vip
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.vibe_pcie6_tools
+          key: tools-${{ runner.os }}-${{ hashFiles('scripts/tool_versions.env', 'requirements.txt', 'scripts/setup_oss_tools.sh') }}
+
+      - name: Install toolchain
+        run: bash scripts/setup_oss_tools.sh
+
+      - name: Simulation tests
+        run: make test TEST="${{ matrix.select }}"
+
+      - name: Upload build outputs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-outputs-test-${{ matrix.part }}
           path: build/
           retention-days: 7
 

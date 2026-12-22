@@ -43,7 +43,7 @@ async def tx_decode(dut):
     rng = random.Random(cocotb.RANDOM_SEED)
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
     for s in ("tick_i", "mode_i", "lane_on_i", "link_pad_i", "link_i", "lane_pad_i", "lane_num_i", "rate_id_i",
-              "ctrl_i", "logical_i", "wlog2_i", "flit_i"):
+              "ctrl_i", "logical_i", "wlog2_i", "flit_i", "eq_i", "eq_sym_i"):
         getattr(dut, s).value = 0
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 3)
@@ -209,22 +209,25 @@ async def pipe_ctrl_random(dut):
     dut.want_rate_i.value = 0
     dut.pclk_change_ok_i.value = 0
     dut.pclk_cur_i.value = 0
+    dut.bus_idle_i.value = 1
+    dut.cfg_ok_i.value = 0
     dut.rst_n.value = 0
     stats = dict(power=0, detect=0, rate=0, rate_p0=0)
     PCLK_OF = {0: 0, 4: 3, 5: 4}             # PCLK Rate for Rate 2.5 / 32 / 64 GT/s (phy_arch.md §4)
     state = dict(pd=2, pend=False, det=False, det_mask=0, want=0, reqs=0, done=0, cyc=0, reset_low=0,
                  rate=0, want_rate=0, rpend=False, cur=0)
 
-    txi = dict(last=1)                       # tx_idle_i seen by the last clock edge
+    txi = dict(last=1, bus=1)                # tx_idle_i, bus_idle_i seen by the last clock edge
 
     async def transmitters():
         """Electrical Idle comes and goes at random: P0 may be left only while it lasts."""
         while True:
             await FallingEdge(dut.clk)
             v = int(rng.random() < 0.1)
-            dut.tx_idle_i.value = v
+            b = int(rng.random() < 0.5)
+            dut.tx_idle_i.value, dut.bus_idle_i.value = v, b
             await RisingEdge(dut.clk)
-            txi["last"] = v
+            txi["last"], txi["bus"] = v, b
 
     cocotb.start_soon(transmitters())
 
@@ -249,12 +252,14 @@ async def pipe_ctrl_random(dut):
             assert not int(dut.tx_detect_rx_o.value), "receiver detection during a Rate change"
             assert int(dut.rx_standby_o.value) == (state["pd"] == 0), "RxStandby must be 1 in P0"
             assert int(dut.pclk_change_ack_o.value) == ack, f"PclkChangeAck is not {ack}"
+            assert not int(dut.rate_ok_o.value), "rate_ok during a Rate change"
 
         async def wait(k, ack):
             for _ in range(k):
                 await FallingEdge(dut.clk)
                 held(ack)
         assert txi["last"], "Rate changed while a transmitter was not in Electrical Idle"
+        assert txi["bus"], "Rate changed while the message bus was in use"
         assert before["stby"] or state["pd"] != 0, "Rate changed before RxStandby"
         assert not state["pend"], "Rate changed while a PowerDown change was pending"
         old = state["cur"]
@@ -275,9 +280,16 @@ async def pipe_ctrl_random(dut):
         dut.phy_status_i.value = 0
         await wait(rng.randint(0, 3), 1)
         dut.pclk_change_ok_i.value = 0
+        # the registers of the new rate are written before RxStandby ends (PIPE Table 7-6)
+        for _ in range(rng.randint(1, 12)):
+            await wait(1, 0)
+            assert int(dut.cfg_req_o.value), "the PHY registers are not asked for"
+        dut.cfg_ok_i.value = 1
         state["rpend"] = False
         await FallingEdge(dut.clk)
+        dut.cfg_ok_i.value = 0
         assert not int(dut.pclk_change_ack_o.value) and not int(dut.rx_standby_o.value), "PclkChangeAck / RxStandby held"
+        assert not int(dut.cfg_req_o.value), "cfg_req_o held"
         stats["rate"] += 1
         stats["rate_p0"] += state["pd"] == 0
 
@@ -387,18 +399,24 @@ async def pipe_ctrl_random(dut):
 
 
 # =============================================================================== p6_ltssm
-ST = ["DQ", "DA", "PA", "PC", "LWS", "LWA", "LNW", "LNA", "COMPLETE", "IDLE", "L0", "RL", "RC", "RI", "HR", "SP"]
+ST = ["DQ", "DA", "PA", "PC", "LWS", "LWA", "LNW", "LNA", "COMPLETE", "IDLE", "L0", "RL", "RC", "RI", "HR", "SP",
+      "EQ"]
 T = dict(QUIET=125, PA=12_500, PC=25_000, LWS=12_500, CFG=2_500,  # FAST_SIM timeouts (PCLKs)
-         RL=12_500, RC=25_000, EI=1_000)
+         RL=12_500, RC=25_000, EI=1_000, EQ8=1_250)
 TIMEOUT = dict(PA=T["PA"], PC=T["PC"], LWS=T["LWS"], LWA=T["CFG"], LNW=T["CFG"], LNA=T["CFG"],
                COMPLETE=T["CFG"])
 LINK = 7
 
 
-def ts_pack(ts2, link, lane, rate=0x2F, ctrl=0):
-    """ts_t: {ts2, link_pad, link, lane_pad, lane, rate_id, ctrl}; None = PAD."""
+TS_W = 73                           # bits of ts_t
+
+
+def ts_pack(ts2, link, lane, rate=0x2F, ctrl=0, eq_ts=0, ts0=0, ec=0, preset=0, prec=0):
+    """ts_t: {ts0, eq_ts, req[4], eq[32], ts2, link_pad, link, lane_pad, lane, rate_id, ctrl}; None = PAD.
+    eq: {ec[2], rst_cnt, use_pre, preset[4], c[21], reject, precode, ext}."""
     lp, ln = link is None, lane is None
-    return (ts2 << 34) | (lp << 33) | ((0xF7 if lp else link) << 25) | (ln << 24) | ((0xF7 if ln else lane) << 16) | \
+    eq = ec << 30 | preset << 24 | prec << 1
+    return ts0 << 72 | eq_ts << 71 | eq << 35 | (ts2 << 34) | (lp << 33) | ((0xF7 if lp else link) << 25) | (ln << 24) | ((0xF7 if ln else lane) << 16) | \
            (rate << 8) | ctrl
 
 
@@ -426,6 +444,9 @@ class Partner:
         self.req = False          # ask for a speed change (speed_change = 1) until Recovery.Speed
         self.sp = "idle"          # Recovery.Speed: "idle", "quiet" (nothing, no idle detected), "ts" (goes on)
         self.dead: set[int] = set()  # Rates at which nothing of the partner is received in Recovery.RcvrLock
+        self.enh = 0              # Enhanced Link Behavior Control sent in Configuration (Table 4-25)
+        self.eqts = None          # Recovery.RcvrCfg with speed_change: EQ TS2 on "all" lanes or on "one"
+        self.rl_eq = None         # Recovery.RcvrLock above 2.5 GT/s: "ec" (TS1 with EC = 01b) or "ts0"
         self.dk_delay = 0         # Recovery.RcvrCfg: lane-to-lane deskew done only after this many PCLKs
 
     def rid(self):
@@ -450,7 +471,13 @@ class Partner:
         if st == "RL":
             if self.rl == "silent" or (self.rl == "lane0" and lane != 0) or self.is_dead(st):
                 return None
+            if self.rl_eq and getattr(self, "from_sp", False):
+                return ts_pack(0, LINK, lane, self.rate, ts0=int(self.rl_eq == "ts0"), ec=int(self.rl_eq == "ec"))
             return ts_pack(0, LINK, lane, self.rid())
+        if st == "RC" and self.eqts and self.rid() >> 7:
+            if self.eqts == "one" and lane != 0:
+                return ts_pack(0, LINK, lane, self.rid())
+            return ts_pack(1, LINK, lane, self.rid(), eq_ts=1, preset=lane + 2, prec=lane & 1)
         if st == "RC":
             if self.rc == "idle" or (self.rc == "lane0" and lane != 0):
                 return None
@@ -471,7 +498,7 @@ class Partner:
         if st == "LWA":
             return ts_pack(0, None, None) if self.pad_in_lwa else ts_pack(0, LINK, lane)
         if st in ("LNW", "LNA", "COMPLETE"):
-            return ts_pack(1, LINK, lane, self.rate)
+            return ts_pack(1, LINK, lane, self.rate, ctrl=self.enh << 6)
         return None
 
     def is_dead(self, st):
@@ -499,7 +526,9 @@ async def ltssm_env(dut, partner: Partner, det_masks: list[int], log: list, hs: 
         # the transmitters are idle some time after the mode says so (EIOS, pipeline; here up to 40 PCLKs)
         partner.tx_ei = getattr(partner, "tx_ei", 0) + 1 if int(dut.tx_mode_o.value) == TX_EI else 0
         dut.tx_idle_i.value = int(partner.tx_ei > partner.tx_lag)
-        n_st = len(log) - 1 - next((i for i in range(len(log) - 1, max(-1, len(log) - 300), -1) if log[i] != st), -1)
+        n_st = len(log) - log.v[-1][1]           # clocks in this state
+        if st in ("SP", "L0"):
+            partner.from_sp = st == "SP"
         if st == "SP":
             partner.req = False
         if n_st > 250 and (partner.is_dead(st) or (st == "RC" and partner.rc == "lane0")):
@@ -537,7 +566,7 @@ async def ltssm_env(dut, partner: Partner, det_masks: list[int], log: list, hs: 
             tss = [partner.ts_for(st, l) for l in range(NL)]
             mask = sum(1 << l for l, t in enumerate(tss) if t is not None)
             if mask:
-                dut.ts_i.value = sum((t or 0) << (35 * l) for l, t in enumerate(tss))
+                dut.ts_i.value = sum((t or 0) << (TS_W * l) for l, t in enumerate(tss))
                 dut.ts_valid_i.value = mask
             elif st in ("IDLE", "L0") or (st == "RI" and partner.ri == "flits"):
                 flit = partner.rate & 1
@@ -560,8 +589,8 @@ Partner.p0_seen = _p0_seen
 async def ltssm_reset(dut):
     for s in ("phy_ready_i", "pwr_ok_i", "det_done_i", "det_mask_i", "rx_idle_i", "ts_valid_i", "ts_i",
               "deskew_ok_i", "idle_flit_i", "bad_flit_i", "idle_word_i", "ts_sent_i", "flit_sent_i", "idle_sent_i",
-              "retrain_i", "hot_reset_req_i", "rx_eios_i", "speed_req_i", "eq32_done_i", "eq64_done_i",
-              "frame_err_i"):
+              "retrain_i", "hot_reset_req_i", "rx_eios_i", "speed_req_i", "eq_done_i", "eq_fail_i",
+              "eq_mismatch_i", "frame_err_i"):
         getattr(dut, s).value = 0
     dut.rx_idle_i.value = 0xF
     dut.rate_ok_i.value = 1
@@ -572,8 +601,23 @@ async def ltssm_reset(dut):
     dut.phy_ready_i.value = 1
 
 
+class Log(list):
+    """The state in every clock; v keeps the visits up to date, so that long logs are not read again and again."""
+
+    def __init__(self):
+        super().__init__()
+        self.v: list[tuple[str, int]] = []
+
+    def append(self, s: str) -> None:
+        if not self.v or self.v[-1][0] != s:
+            self.v.append((s, len(self)))
+        super().append(s)
+
+
 def visits(log: list[str]) -> list[tuple[str, int]]:
     """(state, cycle it was entered)"""
+    if isinstance(log, Log):
+        return list(log.v)
     out = []
     for i, s in enumerate(log):
         if not out or out[-1][0] != s:
@@ -589,7 +633,7 @@ async def ltssm_scenarios(dut):
                        COMPLETE=(TX_TS2, 0x0, 0x0), IDLE=(TX_FLIT, None, None), L0=(TX_FLIT, None, None))
     # ---- 1. full path to L0, with the transmitter settings of each state
     await ltssm_reset(dut)
-    log: list[str] = []
+    log = Log()
     p = Partner(dut)
     env = cocotb.start_soon(ltssm_env(dut, p, [0xF], log))
     seen_tx = {}
@@ -621,7 +665,7 @@ async def ltssm_scenarios(dut):
     #         Detect after exactly the timeout (entry cycle + T + 1)
     for name, t in TIMEOUT.items():
         await ltssm_reset(dut)
-        log = []
+        log = Log()
         env = cocotb.start_soon(ltssm_env(dut, Partner(dut, stop=name), [0xF], log))
         for _ in range(t + 30_000):
             await RisingEdge(dut.clk)
@@ -639,7 +683,7 @@ async def ltssm_scenarios(dut):
     #         different lanes the second time -> Detect.Quiet
     for masks, expect_poll in (([0b0011, 0b0011], True), ([0b0011, 0b0110], False)):
         await ltssm_reset(dut)
-        log = []
+        log = Log()
         env = cocotb.start_soon(ltssm_env(dut, Partner(dut, stop="PA"), masks + [0], log))
         for _ in range(T["QUIET"] * 2 + 2000):
             await RisingEdge(dut.clk)
@@ -655,7 +699,7 @@ async def ltssm_scenarios(dut):
         env.kill()
     # ---- 4. all lanes receive TS1 with PAD Link and Lane in Linkwidth.Accept -> Detect
     await ltssm_reset(dut)
-    log = []
+    log = Log()
     env = cocotb.start_soon(ltssm_env(dut, Partner(dut, pad_in_lwa=True), [0xF], log))
     for _ in range(20_000):
         await RisingEdge(dut.clk)
@@ -706,7 +750,7 @@ async def ltssm_recovery(dut):
 
     # ---- 1. partner enters Recovery: TS1 arrives in L0 -> RcvrLock -> RcvrCfg -> Idle -> L0,
     #         with the settings of each state; one IDLE Flit Handshake pulse per Idle substate
-    log, hs = [], []
+    log, hs = Log(), []
     p = Partner(dut)
     env = await _to_l0(dut, p, log, hs)
     assert [s for _, s in hs] == ["COMPLETE"], f"idle_hs pulses before L0: {hs}"
@@ -754,7 +798,7 @@ async def ltssm_recovery(dut):
     # ---- 4. Recovery.RcvrLock timeouts (24 ms): partner silent -> Detect; partner sends TS1 with our
     #         numbers on one lane only (never eight on all lanes) -> Configuration.Linkwidth.Start
     for mode, nxt in (("silent", "DQ"), ("lane0", "LWS")):
-        log = []
+        log = Log()
         p = Partner(dut)
         env = await _to_l0(dut, p, log)
         p.rl = mode
@@ -776,7 +820,7 @@ async def ltssm_recovery(dut):
         env.kill()
 
     # ---- 5. Recovery.RcvrCfg timeout (48 ms at 2.5 GT/s): partner keeps sending TS1 -> Detect
-    log = []
+    log = Log()
     p = Partner(dut)
     env = await _to_l0(dut, p, log)
     p.rc = "ts1"
@@ -789,7 +833,7 @@ async def ltssm_recovery(dut):
 
     # ---- 6. Idle substates time out (2 ms): first to Recovery.RcvrLock (idle_to_rlock_transitioned
     #         becomes FFh at 2.5 GT/s), the second time to Detect (§4.2.7.3.6, §4.2.7.4.5)
-    log = []
+    log = Log()
     p = Partner(dut)
     p.ri = "silent"
     env = await _to_l0(dut, p, log)
@@ -804,7 +848,7 @@ async def ltssm_recovery(dut):
     assert v[i + 1][1] - v[i][1] == T["CFG"] + 1 and v[i + 4][1] - v[i + 3][1] == T["CFG"] + 1
     env.kill()
     # Configuration.Idle: the partner never sends IDLE Flits -> Recovery.RcvrLock after 2 ms
-    log = []
+    log = Log()
     p = Partner(dut, stop="IDLE")
     await ltssm_reset(dut)
     env = cocotb.start_soon(ltssm_env(dut, p, [0xF], log))
@@ -815,7 +859,7 @@ async def ltssm_recovery(dut):
     env.kill()
 
     # ---- 7. Recovery.Idle -> Configuration: two TS1 with Lane number PAD
-    log = []
+    log = Log()
     p = Partner(dut)
     p.ri = "pad"
     env = await _to_l0(dut, p, log)
@@ -828,7 +872,7 @@ async def ltssm_recovery(dut):
     # ---- 8. Hot Reset, Flit Mode: Hot Reset bit in the TS2 of Recovery.RcvrCfg -> Recovery.Idle ->
     #         Hot Reset at once (no L0), LinkUp = 0, TS1 with the Hot Reset bit; the partner's TS1 hold
     #         it; 2 ms after they stop -> Detect
-    log = []
+    log = Log()
     p = Partner(dut)
     p.rc_hr = True
     env = await _to_l0(dut, p, log)
@@ -848,7 +892,7 @@ async def ltssm_recovery(dut):
     env.kill()
 
     # ---- 9. Hot Reset, Non-Flit Mode: two TS1 with the Hot Reset bit in Recovery.Idle
-    log = []
+    log = Log()
     p = Partner(dut, rate=0x2E)        # no Flit Mode Supported
     p.ri = "hr_ts1"
     env = await _to_l0(dut, p, log)
@@ -916,7 +960,7 @@ DIV = {0: 1, 4: 8, 5: 16}           # PCLKs in 16 ns at each Rate
 
 
 async def _speed_start(dut, p):
-    log: list[str] = []
+    log = Log()
     mon = SpeedMon(dut)
     env = await _to_l0(dut, p, log)
     return log, mon, env
@@ -1120,13 +1164,106 @@ async def ltssm_fixed_rate(dut):
     mon.stop()
 
 
+EQ_PATH = ["RL", "RC", "SP", "RL", "EQ", "RL", "RC", "RI", "L0"]
+
+
+async def eq_block(dut, cycles, result="done"):
+    """Plays p6_eq: ends Recovery.Equalization after `cycles` PCLKs."""
+    while True:
+        await FallingEdge(dut.clk)
+        if ST[int(dut.state_o.value)] != "EQ":
+            continue
+        for _ in range(cycles):
+            await FallingEdge(dut.clk)
+            assert ST[int(dut.state_o.value)] == "EQ", "left Recovery.Equalization by itself"
+            assert int(dut.tx_mode_o.value) == TX_TS1 and int(dut.tx_on_o.value) == 0xF
+        sig = dut.eq_done_i if result == "done" else dut.eq_fail_i
+        sig.value = 1
+        await FallingEdge(dut.clk)
+        sig.value = 0
+        assert ST[int(dut.state_o.value)] == ("RL" if result == "done" else "SP"), "end of Recovery.Equalization"
+
+
+@cocotb.test()
+async def ltssm_eq(dut):
+    """Recovery.Equalization of an Upstream Port (§4.2.7.4.1, §4.2.7.4.2, §4.2.7.4.4): entered after EQ TS2, or
+    after TS1 with EC other than 00b, or after TS0; presets handed to p6_eq; the way back after a failure."""
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    takes: list[tuple] = []
+    reqs: list[int] = []
+
+    async def watch():
+        while True:
+            await FallingEdge(dut.clk)
+            await Timer(500, unit="ps")
+            if int(dut.eq_take_o.value):
+                takes.append((int(dut.eq_take64_o.value), int(dut.eq_take_v_o.value),
+                              int(dut.eq_take_pre_o.value), int(dut.eq_take_prec_o.value)))
+            if int(dut.eq_req_o.value):
+                reqs.append(int(dut.want_rate_o.value))
+    cocotb.start_soon(watch())
+
+    async def run(p, eqts, rl_eq, result, moves, path, rate=0x3F):
+        """one pass through Recovery with a speed change asked for by the partner"""
+        p.rate, p.eqts, p.rl_eq = rate, eqts, rl_eq
+        p.req = p.l0_ts1 = True
+        eq = cocotb.start_soon(eq_block(dut, 200, result))
+        n0, m0 = len(mon.seq), len(mon.moves)
+        await _until(dut, log, lambda: log[-1] == "RL", 200, "RL")
+        p.l0_ts1 = False
+        if "EQ" in path:
+            await _until(dut, log, lambda: mon.seq[-1]["st"] == "EQ", 60_000, "Recovery.Equalization")
+        p.rl_eq = None
+        await _until(dut, log, lambda: mon.seq[-1]["st"] == "L0", 60_000, "L0")
+        eq.cancel()
+        assert mon.path(n0) == path, mon.path(n0)
+        assert [m[1] for m in mon.moves[m0:]] == moves, mon.moves[m0:]
+        return n0
+
+    PRE = sum(l + 2 << 4 * l for l in range(NL))
+    # ---- 1. EQ TS2 on all lanes, at 2.5 and then at 32 GT/s; after the second one the setting does not match
+    p = Partner(dut)
+    p.enh = 1
+    log, mon, env = await _speed_start(dut, p)
+    assert int(dut.byp_o.value) and not int(dut.noeq_o.value)
+    n0 = await run(p, "all", None, "done", [4], EQ_PATH)
+    assert mon.dur(n0 + 1) < 1000
+    assert takes == [(0, 0xF, PRE, 0b1010)] and not reqs, (takes, reqs)
+    dut.eq_mismatch_i.value = 1
+    await run(p, "all", None, "done", [5], EQ_PATH, rate=0x2F)
+    dut.eq_mismatch_i.value = 0
+    assert takes[1:] == [(1, 0xF, PRE, 0b1010)] and set(reqs) == {5}, (takes, set(reqs))
+    env.kill()
+    mon.stop()
+    # ---- 2. standard TS2: Recovery.Equalization follows from what the partner sends in Recovery.RcvrLock
+    takes.clear()
+    p = Partner(dut)
+    p.enh = 1
+    log, mon, env = await _speed_start(dut, p)
+    await run(p, None, "ec", "done", [4], EQ_PATH)
+    await run(p, None, "ts0", "done", [5], EQ_PATH, rate=0x2F)
+    assert not takes, takes
+    env.kill()
+    mon.stop()
+    # ---- 3. EQ TS2 on one lane only: accepted after 1 ms. 4. a timeout in equalization: back to 2.5 GT/s
+    p = Partner(dut)
+    p.enh = 1
+    log, mon, env = await _speed_start(dut, p)
+    n0 = await run(p, "one", None, "fail", [4, 0], ["RL", "RC", "SP", "RL", "EQ", "SP", "RL", "RC", "RI", "L0"])
+    assert T["EQ8"] <= mon.dur(n0 + 1) <= T["EQ8"] + 300, f"Recovery.RcvrCfg took {mon.dur(n0 + 1)} PCLKs"
+    assert [t[:2] for t in takes] == [(0, 1)], takes
+    env.kill()
+    mon.stop()
+
+
 @cocotb.test()
 async def ltssm_dsp_speed(dut):
     """Downstream Port: it advertises no more than the rate that needs equalization (§4.2.4), and 64 GT/s
     equalization starts from 32 GT/s (Table 4-22): 2.5 -> 32 -> (equalization at 32 done) -> 64 GT/s."""
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
     p = Partner(dut)
-    p.dsp = True
+    p.dsp, p.enh = True, 1
+    done = cocotb.start_soon(eq_block(dut, 300))
     log, mon, env = await _speed_start(dut, p)
     seen: list[tuple[str, int]] = []
 
@@ -1136,15 +1273,25 @@ async def ltssm_dsp_speed(dut):
             if ST[int(dut.state_o.value)] in ("RL", "RC") and int(dut.ts_sent_i.value):
                 seen.append((int(dut.want_rate_o.value), int(dut.rate_id_o.value) & 0x7F))
     cocotb.start_soon(adv())
+    n0 = len(mon.seq)
     dut.speed_req_i.value = 1
-    await _until(dut, log, lambda: mon.seq[-1]["st"] == "L0" and mon.moves, 10_000, "L0 at 32 GT/s")
-    await ClockCycles(dut.clk, 200)
-    assert mon.seq[-1]["st"] == "L0" and [m[1] for m in mon.moves] == [4], "64 GT/s before 32 GT/s equalization"
-    assert set(seen) == {(0, 0x3F), (4, 0x3F)}, f"advertised {set(seen)}"
+    await ClockCycles(dut.clk, 1)
+    await Timer(1, unit="ps")
+    assert int(dut.eq_block_o.value), "DLLPs are not blocked before equalization"
+    # speed_req_i is still 1: L0 at 32 GT/s is left at once for the second change
+    await _until(dut, log, lambda: len(mon.seq) == n0 + 9, 10_000, "L0 at 32 GT/s")
+    assert mon.path(n0)[:9] == EQ_PATH and [m[1] for m in mon.moves] == [4], mon.path(n0)
+    assert list(dict.fromkeys(seen)) == [(0, 0x3F), (4, 0x3F)], f"advertised {set(seen)}"
+    assert int(dut.eq_block_o.value), "DLLPs are not blocked before equalization at 64 GT/s"
     seen.clear()
-    dut.eq32_done_i.value = 1
-    await _until(dut, log, lambda: mon.seq[-1]["st"] == "L0" and len(mon.moves) == 2, 20_000, "L0 at 64 GT/s")
-    assert mon.moves[-1][1] == 5 and set(seen) == {(4, 0x2F), (5, 0x2F)}, f"{mon.moves}, advertised {set(seen)}"
+    n0 += 9
+    await _until(dut, log, lambda: len(mon.seq) == n0 + 9, 40_000, "L0 at 64 GT/s")
+    assert mon.path(n0) == EQ_PATH and mon.moves[-1][1] == 5, mon.path(n0)
+    assert list(dict.fromkeys(seen)) == [(4, 0x2F), (5, 0x2F)], f"{mon.moves}, advertised {set(seen)}"
+    assert not int(dut.eq_block_o.value), "DLLPs still blocked after equalization at 64 GT/s"
+    await ClockCycles(dut.clk, 300)
+    assert mon.seq[-1]["st"] == "L0", "left L0 at the highest rate"
+    done.cancel()
     env.kill()
     mon.stop()
 
@@ -1156,7 +1303,8 @@ async def tx_eios(dut):
     (TTX-IDLE-MIN, Table 8-7), also when the mode leaves TX_EI at once."""
     rng = random.Random(cocotb.RANDOM_SEED)
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
-    for s in ("tick_i", "mode_i", "lane_on_i", "link_i", "lane_num_i", "rate_id_i", "ctrl_i", "wlog2_i", "flit_i"):
+    for s in ("tick_i", "mode_i", "lane_on_i", "link_i", "lane_num_i", "rate_id_i", "ctrl_i", "wlog2_i", "flit_i",
+              "eq_i", "eq_sym_i"):
         getattr(dut, s).value = 0
     dut.link_pad_i.value = dut.lane_pad_i.value = 0xF
     dut.logical_i.value = 0x3210
@@ -1239,9 +1387,16 @@ def test_ltssm_speed():
                testcase="ltssm_speed", expect_tests=1, defines={"P6_CHECKS": 1}, build_args=["--assert"])
 
 
+def test_ltssm_eq():
+    run_cocotb(filelist="dv/test/mac_blocks/ltssm.f", toplevel="p6_ltssm",
+               parameters={"NL": NL, "FAST_SIM": 1, "EQ_CTRL": 1}, build_name="p6_ltssm_eq",
+               test_module="dv.test.mac_blocks.test_mac_ctrl", testcase="ltssm_eq", expect_tests=1,
+               defines={"P6_CHECKS": 1}, build_args=["--assert"])
+
+
 def test_ltssm_dsp_speed():
     run_cocotb(filelist="dv/test/mac_blocks/ltssm.f", toplevel="p6_ltssm",
-               parameters={"NL": NL, "FAST_SIM": 1, "IS_DSP": 1, "LINK_NUM": LINK},
+               parameters={"NL": NL, "FAST_SIM": 1, "IS_DSP": 1, "LINK_NUM": LINK, "EQ_CTRL": 1},
                test_module="dv.test.mac_blocks.test_mac_ctrl",
                testcase="ltssm_dsp_speed", build_name="p6_ltssm_dsp", expect_tests=1,
                defines={"P6_CHECKS": 1}, build_args=["--assert"])

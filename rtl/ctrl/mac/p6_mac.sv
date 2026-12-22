@@ -14,8 +14,8 @@
 // 32 and 64 GT/s: the elastic buffer of p6_rx_lane feeds p6_rx_hs (instead of the 2.5 GT/s receive path) and
 // p6_ts_map translates TS1/TS2. The PIPE Rate selects which path is used; the others get Electrical Idle.
 // PCLK comes from outside: the clock generator follows pclk_sel (PCLK Rate codes) and reports pclk_cur.
-// Not built yet (M8): Recovery.Equalization. A speed change is started only if No Equalization Needed was
-// negotiated.
+// p6_eq runs Recovery.Equalization and writes the PHY registers over the message bus of each Lane. A speed
+// change is started only if No Equalization Needed or Equalization Bypass was negotiated (EQ_CTRL).
 module p6_mac
   import p6_mac_pkg::*;
 #(
@@ -24,7 +24,14 @@ module p6_mac
     parameter logic [7:0]  LINK_NUM      = 8'd0,
     parameter bit          LANE_REVERSAL = 1'b1,
     parameter bit          FLIT_MODE     = 1'b1,
-    parameter bit          FAST_SIM      = 1'b0
+    parameter bit          FAST_SIM      = 1'b0,
+    parameter logic [1:0]  EQ_CTRL       = 2'b01,   // 01b equalize at 32 and 64 GT/s, 10b No Equalization Needed
+    parameter logic [1:0]  PRECODE       = 2'b00,   // ask the partner for precoding at {64, 32} GT/s
+    parameter logic [3:0]  TX_PRE32      = 4'd4,    // starting presets: ours, and the ones given to the partner
+    parameter logic [3:0]  TX_PRE64      = 4'd0,
+    parameter logic [3:0]  PART_PRE32    = 4'd4,
+    parameter logic [3:0]  PART_PRE64    = 4'd0,
+    parameter logic [10:0] EQ_PRE_LIST   = 11'h3FF  // presets tried in equalization
 ) (
     input  logic                     pclk,
     input  logic                     rst_n,
@@ -48,6 +55,9 @@ module p6_mac
     input  logic [3*NUM_LANES-1:0]   rx_status,
     input  logic                     pclk_change_ok,
     output logic                     pclk_change_ack,
+    // PIPE message bus, 8 bits per Lane
+    output logic [8*NUM_LANES-1:0]   m2p_message_bus,
+    input  logic [8*NUM_LANES-1:0]   p2m_message_bus,
     // PCLK generator
     output logic [4:0]               pclk_sel,
     input  logic [4:0]               pclk_cur,
@@ -62,6 +72,8 @@ module p6_mac
     input  logic                     hot_reset_req,  // Downstream Port: Hot Reset
     output logic                     idle_hs,        // pulse: entering Configuration.Idle / Recovery.Idle
     output logic                     hot_reset,      // LTSSM in Hot Reset
+    output logic                     eq_block,       // Downstream Port: equalization is still to be done, no DLLP
+    output logic                     eq_used,        // equalization was negotiated for this Link
     // status
     output ltssm_t                   ltssm_state,
     output logic                     link_up,
@@ -104,6 +116,7 @@ module p6_mac
   end
 
   // ---- PIPE handshakes
+  logic cfg_req, cfg_ok, bus_idle, eq_ready;
   logic phy_ready, want_p0, pwr_ok, det_req, det_done;
   logic [NL-1:0] det_mask;
 
@@ -123,6 +136,9 @@ module p6_mac
       .pclk_sel_o    (pclk_sel),
       .pclk_cur_i    (pclk_cur),
       .want_rate_i   (want_rate),
+      .bus_idle_i    (bus_idle),
+      .cfg_req_o     (cfg_req),
+      .cfg_ok_i      (cfg_ok),
       .rate_ok_o     (rate_ok),
       .phy_status_i  (phy_status),
       .rx_status_i   (rx_status),
@@ -233,6 +249,8 @@ module p6_mac
   );
 
   // ---- receive path at 32 and 64 GT/s
+  logic [NL-1:0] tx_precode;
+  logic rx_precode;
   logic [NL-1:0] hs_locked, hs_ts_valid, hs_eios, hs_ferr;
   ts32_t [NL-1:0] hs_ts32;
   ts64_t [NL-1:0] hs_ts64;
@@ -246,7 +264,7 @@ module p6_mac
       .valid_i      (raw_valid),
       .word_i       (raw_word),
       .idle_i       (ln_idle | {NL{!hs}}),
-      .precode_i    ('0),
+      .precode_i    ({NL{rx_precode}}),
       .mask_i       (cfg_mask),
       .logical_i    (logical),
       .wlog2_i      (wlog2),
@@ -292,6 +310,9 @@ module p6_mac
   logic [NL-1:0][47:0] tx_sym64;
   logic ts_nums;
   logic [7:0] link_num;
+  eq_ts_t [NL-1:0] tx_eq;
+  logic [NL-1:0][7:0] eq_sym;
+  logic eq_ts0, eq_ts2, eq_req;
   p6_ts_map #(
       .NL(NL)
   ) u_ts_map (
@@ -299,6 +320,11 @@ module p6_mac
       .nums_i    (ts_nums),
       .pad_only_i(ltssm_state == ST_RCV_IDLE),
       .ts2_i     (tx_mode == TX_TS2),
+      .ts0_i     (eq_ts0),
+      .eq_ts_i   (eq_ts2),
+      .req_eq_i  (eq_req),
+      .eq_i      (tx_eq),
+      .eq_sym_o  (eq_sym),
       .link_pad_i(tx_link_pad),
       .link_i    (tx_link),
       .lane_pad_i(tx_lane_pad),
@@ -320,7 +346,14 @@ module p6_mac
 
   // ---- LTSSM
   logic ts_sent, flit_sent, idle_sent;
-  logic eieos_req, eieos4, ts_cnt_clr, noeq;
+  logic eieos_req, eieos4, ts_cnt_clr, noeq, byp;
+  logic lt_eieos_req, lt_cnt_clr, eq_eieos_req, eq_cnt_clr, eieos_sent;
+  logic tb, eq_next, eq_take, eq_take64, eq_done, eq_fail, eq_mismatch;
+  logic [NL-1:0] eq_take_v, eq_take_prec;
+  logic [NL-1:0][3:0] eq_take_pre;
+  assign eieos_req = lt_eieos_req || eq_eieos_req;
+  assign ts_cnt_clr = lt_cnt_clr || eq_cnt_clr;
+  assign eq_used = byp;
 
   p6_ltssm #(
       .NL           (NL),
@@ -329,12 +362,12 @@ module p6_mac
       .LANE_REVERSAL(LANE_REVERSAL),
       .FLIT_MODE    (FLIT_MODE),
       .SPEED_CHANGE (1'b1),
-      .EQ_CTRL      (2'b10),  // No Equalization Needed, until Recovery.Equalization is built
+      .EQ_CTRL      (EQ_CTRL),
       .FAST_SIM     (FAST_SIM)
   ) u_ltssm (
       .clk           (pclk),
       .rst_n         (srst_n),
-      .phy_ready_i   (phy_ready),
+      .phy_ready_i   (phy_ready && eq_ready),
       .want_p0_o     (want_p0),
       .pwr_ok_i      (pwr_ok),
       .det_req_o     (det_req),
@@ -353,9 +386,20 @@ module p6_mac
       .idle_word_i   (idle_word),
       .frame_err_i   (hs && |(hs_ferr & cfg_mask)),
       .retrain_i     (retrain),
-      .speed_req_i   (speed_req && noeq),
-      .eq32_done_i   (1'b0),
-      .eq64_done_i   (1'b0),
+      .speed_req_i   (speed_req && (noeq || byp)),
+      .eq_done_i     (eq_done),
+      .eq_fail_i     (eq_fail),
+      .eq_mismatch_i (eq_mismatch),
+      .tb_o          (tb),
+      .eq_next_o     (eq_next),
+      .eq_take_o     (eq_take),
+      .eq_take64_o   (eq_take64),
+      .eq_take_v_o   (eq_take_v),
+      .eq_take_pre_o (eq_take_pre),
+      .eq_take_prec_o(eq_take_prec),
+      .eq_ts2_o      (eq_ts2),
+      .eq_req_o      (eq_req),
+      .eq_block_o    (eq_block),
       .hot_reset_req_i(hot_reset_req),
       .ts_sent_i     (ts_sent),
       .flit_sent_i   (flit_sent),
@@ -369,9 +413,9 @@ module p6_mac
       .rate_id_o     (rate_id),
       .ctrl_o        (ts_ctrl),
       .ts_nums_o     (ts_nums),
-      .eieos_req_o   (eieos_req),
+      .eieos_req_o   (lt_eieos_req),
       .eieos4_o      (eieos4),
-      .ts_cnt_clr_o  (ts_cnt_clr),
+      .ts_cnt_clr_o  (lt_cnt_clr),
       .recover_o     (recover),
       .shift_ok_o    (shift_ok),
       .cfg_mask_o    (cfg_mask),
@@ -381,6 +425,7 @@ module p6_mac
       .link_up_o     (link_up),
       .link_num_o    (link_num),
       .noeq_o        (noeq),
+      .byp_o         (byp),
       .pol_en_o      (pol_en),
       .pol_clr_o     (pol_clr),
       .deskew_clear_o(deskew_clear),
@@ -390,14 +435,69 @@ module p6_mac
       .to_detect_o   (to_detect)
   );
 
+  // ---- equalization and PHY registers
+  /* verilator lint_off PINCONNECTEMPTY */
+  p6_eq #(
+      .NL        (NL),
+      .IS_DSP    (IS_DSP),
+      .FAST_SIM  (FAST_SIM),
+      .TX_PRE32  (TX_PRE32),
+      .TX_PRE64  (TX_PRE64),
+      .PART_PRE32(PART_PRE32),
+      .PART_PRE64(PART_PRE64),
+      .PRECODE   (PRECODE),
+      .PRE_LIST  (EQ_PRE_LIST)
+  ) u_eq (
+      .clk         (pclk),
+      .rst_n       (srst_n),
+      .tb_i        (tb),
+      .phy_ready_i (phy_ready),
+      .ready_o     (eq_ready),
+      .rate_i      (rate),
+      .hold_i      (!rate_ok && phy_ready),
+      .bus_idle_o  (bus_idle),
+      .cfg_req_i   (cfg_req),
+      .cfg_ok_o    (cfg_ok),
+      .m2p_o       (m2p_message_bus),
+      .p2m_i       (p2m_message_bus),
+      .bus_err_o   (),
+      .detect_i    (!link_up && ltssm_state inside {ST_DETECT_QUIET, ST_DETECT_ACTIVE}),
+      .in_eq_i     (ltssm_state == ST_RCV_EQ),
+      .eq_next_i   (eq_next),
+      .mask_i      (cfg_mask),
+      .take_i      (eq_take),
+      .take64_i    (eq_take64),
+      .take_req_i  (eq_ts2),
+      .take_v_i    (eq_take_v),
+      .take_pre_i  (eq_take_pre),
+      .take_prec_i (eq_take_prec),
+      .eq_ts2_i    (eq_ts2),
+      .done_o      (eq_done),
+      .fail_o      (eq_fail),
+      .mismatch_o  (eq_mismatch),
+      .ts_valid_i  (map_valid & {NL{hs}}),
+      .ts_i        (map_ts),
+      .ts_sent_i   (ts_sent),
+      .eieos_sent_i(eieos_sent),
+      .ts0_o       (eq_ts0),
+      .eq_o        (tx_eq),
+      .cnt_clr_o   (eq_cnt_clr),
+      .eieos_req_o (eq_eieos_req),
+      .tx_precode_o(tx_precode),
+      .rx_precode_o(rx_precode)
+  );
+  /* verilator lint_on PINCONNECTEMPTY */
+
   // ---- transmit: one transmitter per rate, the ones not in use are kept in Electrical Idle
   tx_mode_t mode_lo, mode_32, mode_64;
+  logic h32_eieos, h64_eieos;
+  assign eieos_sent = rate64 ? h64_eieos : h32_eieos;
   logic lo_valid, lo_ts, lo_flit_sent, lo_take, h32_ts, h32_take, h64_ts, h64_take;
   logic [80*NL-1:0] lo_data, h32_data, h64_data;
   logic [4*NL-1:0] lo_ei, h32_ei, h64_ei;
   assign mode_lo = hs ? TX_EI : tx_mode;
   assign mode_32 = (hs && !rate64) ? tx_mode : TX_EI;
-  assign mode_64 = rate64 ? tx_mode : TX_EI;
+  assign mode_64 = rate64 ? (eq_ts0 && tx_mode == TX_TS1 ? TX_TS0 : tx_mode) : TX_EI;
   /* verilator lint_off PINCONNECTEMPTY */
   p6_tx #(
       .NL(NL)
@@ -413,6 +513,8 @@ module p6_mac
       .lane_num_i     (tx_lane),
       .rate_id_i      (rate_id),
       .ctrl_i         (ts_ctrl),
+      .eq_i           (eq_ts2),
+      .eq_sym_i       (eq_sym),
       .logical_i      (logical),
       .wlog2_i        (wlog2),
       .flit_i         (tx_flit),
@@ -436,7 +538,7 @@ module p6_mac
       .ts_sym_i       (tx_sym32),
       .eieos_req_i    (eieos_req),
       .ts_cnt_clr_i   (ts_cnt_clr),
-      .precode_i      (1'b0),
+      .precode_i      (tx_precode),
       .logical_i      (logical),
       .wlog2_i        (wlog2),
       .flit_i         (tx_flit),
@@ -445,7 +547,7 @@ module p6_mac
       .tx_elec_idle_o (h32_ei),
       .tx_data_valid_o(),
       .ts_sent_o      (h32_ts),
-      .eieos_sent_o   (),
+      .eieos_sent_o   (h32_eieos),
       .skp_sent_o     (),
       .idle_o         (),
       .stream_o       ()
@@ -462,7 +564,7 @@ module p6_mac
       .eieos_req_i    (eieos_req),
       .eieos4_i       (eieos4),
       .ts_cnt_clr_i   (ts_cnt_clr),
-      .precode_i      (1'b0),
+      .precode_i      (tx_precode),
       .logical_i      (logical),
       .wlog2_i        (wlog2),
       .flit_i         (tx_flit),
@@ -471,7 +573,7 @@ module p6_mac
       .tx_elec_idle_o (h64_ei),
       .tx_data_valid_o(),
       .ts_sent_o      (h64_ts),
-      .eieos_sent_o   (),
+      .eieos_sent_o   (h64_eieos),
       .skp_sent_o     (),
       .stream_o       ()
   );

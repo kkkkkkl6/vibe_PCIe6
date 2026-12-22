@@ -1,6 +1,6 @@
 # Logical PHY (MAC) architecture, 2.5, 32 and 64 GT/s (M5, M8)
 
-The MAC trains the Link to L0 over a PIPE 7.1 SerDes-architecture interface ([phy_arch.md](phy_arch.md)). In Configuration.Idle, Recovery.Idle and L0 it sends the flits the flit layer gives it and passes received flits up (see [link_arch.md](link_arch.md)); in Non-Flit Mode it sends Idle data. Recovery, Hot Reset and 32 / 64 GT/s were added in M8. Sections 1 to 6 describe the 2.5 GT/s path and the LTSSM; sections 7 and 8 the lane coding at 64 and 32 GT/s; section 9 how the rates share the MAC.
+The MAC trains the Link to L0 over a PIPE 7.1 SerDes-architecture interface ([phy_arch.md](phy_arch.md)). In Configuration.Idle, Recovery.Idle and L0 it sends the flits the flit layer gives it and passes received flits up (see [link_arch.md](link_arch.md)); in Non-Flit Mode it sends Idle data. Recovery, Hot Reset and 32 / 64 GT/s were added in M8. Sections 1 to 6 describe the 2.5 GT/s path and the LTSSM; sections 7 and 8 the lane coding at 64 and 32 GT/s; section 9 how the rates share the MAC; section 10 equalization.
 
 ## 1. Structure
 
@@ -18,7 +18,9 @@ The MAC trains the Link to L0 over a PIPE 7.1 SerDes-architecture interface ([ph
 |---|---|---|---|
 | `p6_mac` | `rtl/ctrl/mac/p6_mac.sv` | Top: PIPE ports, status outputs, word strobe (one word per lane every other PCLK) | — |
 | `p6_pipe_ctrl` | `p6_pipe_ctrl.sv` | Reset# and PhyStatus, PowerDown changes (P1 in Detect, P0 after), receiver detection | PIPE §8.2, §8.3, §8.7 |
-| `p6_msgbus` | `p6_msgbus.sv` | One Lane's MAC end of the PIPE message bus: register writes to the PHY, PHY writes and reads of MAC registers. Not connected in `p6_mac` yet (needed by equalization) | PIPE 6.1.4, 8.29.1 |
+| `p6_msgbus` | `p6_msgbus.sv` | One Lane's MAC end of the PIPE message bus: register writes to the PHY, PHY writes and reads of MAC registers | PIPE 6.1.4, 8.29.1 |
+| `p6_eq` | `p6_eq.sv` | Equalization at 32 and 64 GT/s: phases, answers, requests, preset table, precoding (section 10) | 4.2.4, 4.2.7.4.2 |
+| `p6_eq_bus` | `p6_eq_bus.sv` | One Lane: equalization jobs as groups of PHY register writes, registers the PHY writes back | phy_arch.md §6 |
 | `p6_rx_lane` | `p6_rx_lane.sv` | Per lane: elastic buffer, polarity, symbol lock, 8b/10b decode, Ordered Set alignment, SKP removal, TS parse | 4.2.1, 4.2.5.5, 4.2.8 |
 | `p6_rx_align` | `p6_rx_align.sv` | Finds a comma in the raw 80-bit words and cuts the stream into symbols | 4.2.1.1 |
 | `p6_rx_symalign` | `p6_rx_symalign.sv` | Puts every Ordered Set at symbol 0 of a word; removes SKP Ordered Sets (1–5 SKPs) | 4.2.8.1 |
@@ -90,7 +92,8 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 | "Identical" TS | Same type, Link and Lane numbers, rate ID, Hot Reset bit and Enhanced Link Behavior Control (the bits the state rules compare) | 4.2.7.4, 4.2.7.11 |
 | IDLE Flit Handshake | `idle_hs` pulses when Configuration.Idle or Recovery.Idle is entered; the flit layer restarts its handshake phases | 4.2.3.4.2.1.1 |
 | Polling.Configuration exit | 8 consecutive TS2 "are received": once seen in the state it counts, even if the partner already sends the TS1 of Configuration. The M5 version required the last 8 to be TS2 at the moment the 16th TS2 was sent, which failed when the partner was ahead (found by the Hot Reset test) | 4.2.7.2.3 |
-| Speed change | See section 8, "Speed change". `p6_mac` starts one (`speed_req`) only if No Equalization Needed was negotiated, until Recovery.Equalization is built | 4.2.7.4.3, 4.2.7.3.6 |
+| Speed change | See section 8, "Speed change". `p6_mac` starts one (`speed_req`) if No Equalization Needed or Equalization Bypass was negotiated (section 10) | 4.2.7.4.3, 4.2.7.3.6 |
+| Electrical Idle in Recovery.Speed after a failed negotiation | Inferred only while no configured Lane is out of Electrical Idle: after an equalization timeout the partner may send for a long time, because its phase timeouts differ | 4.2.7.4.3, Table 4-39 |
 
 **Counting received TS.** For each lane, `cnt` counts consecutive identical TS (same type, Link, Lane and rate ID) that meet the current state's condition for that lane. It restarts at every state change. "Two consecutive" is `cnt ≥ 2`, "eight" is `cnt ≥ 8`.
 
@@ -106,7 +109,7 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 
 | Feature | Spec | Milestone |
 |---|---|---|
-| Recovery.Equalization | 4.2.7.4.2 | M8 (next stage) |
+| Equalization redo, 8 and 16 GT/s equalization, Phases 2 and 3 skipped by a Downstream Port | 4.2.4, 4.2.7.4.2 | See section 10, gaps |
 | Disabled, Loopback, Polling.Compliance; Recovery.RcvrCfg → Configuration (partner-initiated width change in Flit Mode); directed Configuration / Disabled / Loopback from Recovery.Idle | 4.2.7.2.2, 4.2.7.4.4, 4.2.7.9–4.2.7.10 | Later. A partner that starts a width change makes this side time out in Recovery.RcvrCfg (48 ms) and train again from Detect |
 | EIOS reception (L0 → Recovery without L0s) | 4.2.7.5 | M10 (with L0s / L1) |
 | L0s, L1, L2, L0p | 4.2.7.6–4.2.7.8, 4.2.6.7 | M10 |
@@ -297,7 +300,6 @@ Checked by `test_ltssm_speed`, `test_ltssm_dsp_speed` and `test_ltssm_fixed_rate
 
 | Open item | State |
 |---|---|
-| Recovery.Equalization | Not built. EQ TS1 / TS2 and the EC field of TS1 are not looked at in Recovery yet |
 | 5, 8 and 16 GT/s | Not built, but the advertised Supported Link Speeds codes imply them (Table 4-25). With a partner limited to one of these, this port never starts a change; one started by the partner falls back to 2.5 GT/s |
 | Lane Margining | Not built: a Control SKP always carries No Command, and received margin fields are not reported |
 | Received Data Parity | Not checked by the receive Lane |
@@ -337,3 +339,93 @@ Checked by `test_ltssm_speed`, `test_ltssm_dsp_speed` and `test_ltssm_fixed_rate
 **EIEOS sequences (§4.2.5.3).** 32 GT/s: two EIEOS. 64 GT/s: one; four on entry to Recovery.RcvrLock from Recovery.Speed, until all configured Lanes have left Electrical Idle or two consecutive TS1 arrived on any of them.
 
 **Tests.** `test_mac_train` cases with `speed`: change started by the DUT or the VIP, as Endpoint and Root Port, x1 / x4 / x16, to 32 and 64 GT/s, with skew up to 5 ns, polarity and lane reversal. The path must be RcvrLock, RcvrCfg, Speed, RcvrLock, RcvrCfg, Idle, L0, once. Then Recovery, Hot Reset (back to 2.5 GT/s) or an error burst at the new rate. A partner without No Equalization Needed keeps the Link at 2.5 GT/s.
+
+## 10. Equalization at 32 and 64 GT/s (M8)
+
+`p6_ltssm` decides when Recovery.Equalization is entered and left. `p6_eq` runs the phases inside it and keeps every setting per Lane. `p6_eq_bus` (one per Lane) talks to the PHY over the message bus.
+
+```
+ p6_ltssm ── state, EQ TS2 agreed ──▶ p6_eq ──▶ EQ fields, TS0 / TS1 ──▶ p6_ts_map ──▶ p6_tx / p6_tx32 / p6_tx64
+          ◀── done / fail ───────────   │ ▲ ◀── received TS ── p6_ts_map
+                                        ▼ │
+                                  p6_eq_bus ×N ◀──▶ PIPE message bus ◀──▶ PHY
+```
+
+**Negotiation (`EQ_CTRL`, Enhanced Link Behavior Control, Table 4-25)**
+
+| We send | Partner sends | Result |
+|---|---|---|
+| 01b (default) | 01b or 10b | Equalization Bypass: 2.5 → 32 GT/s with equalization, → 64 GT/s with equalization. 8 and 16 GT/s are skipped |
+| 10b | 10b | No Equalization Needed (section 9) |
+| 10b | 01b | Equalization Bypass, as above |
+| any | 00b, 11b | No speed change by this port |
+
+**Order of events (§4.2.4)**
+
+| Step | Rule |
+|---|---|
+| Start | The Downstream Port starts each speed change (`speed_req` is a level: it asks again in L0 while it is 1) |
+| EQ TS2 | Sent in Recovery.RcvrCfg by both Ports before a change to a rate that is not equalized yet: starting preset of the partner (`PART_PRE32`, `PART_PRE64`) and Transmitter Precode Request (`PRECODE`). At 32 GT/s the 128b/130b EQ TS2 is used |
+| Recovery.RcvrCfg exit | EQ TS2 on all configured Lanes; or on any Lane plus 1 ms; or standard TS2 on any Lane |
+| Starting preset | From the EQ TS2; a Reserved value is rejected and `TX_PRE32` / `TX_PRE64` is used |
+| DLLPs | A Downstream Port sends none before all common rates are equalized (`eq_block`); an Upstream Port sends none before it receives one. `p6_dll` stays in DL_Inactive |
+
+**Phases (§4.2.7.4.2, Table 4-51)**
+
+| Phase | Upstream Port sends | Downstream Port sends | Time limit 32 / 64 GT/s |
+|---|---|---|---|
+| 0 | Its starting preset; 64 GT/s: TS0 | — | 12 ms |
+| 1 | FS, LF; 64 GT/s: TS0 | FS, LF; 64 GT/s: TS0, EC = 00b until TS0 arrive on all Lanes | 12 ms (USP), 24 ms (DSP) |
+| 2 | Requests; 64 GT/s: TS0 | Answers; 64 GT/s: TS0, then TS1 | 24 / 48 ms (requests), 32 / 64 ms (answers) |
+| 3 | Answers; 64 GT/s: TS0, then TS1 | Requests; TS1 | The same |
+
+A time limit leads to Recovery.Speed and back to the rate before.
+
+**Requests of this port**
+
+| Item | Choice |
+|---|---|
+| What is asked for | Presets of `EQ_PRE_LIST` (default P0–P9 / Q0–Q9), one after the other, on all Lanes at the same time |
+| Per request | Hold it 1.1 µs (at least 1 µs, §4.2.4), wait for the answer, `RxEqEval`, keep the best figure of merit |
+| End | Every Lane asks for its best preset again; the phase is left when all Lanes confirm it. The search stops at 2/3 of the time limit |
+| Rejected preset | The last accepted setting is asked for again and evaluated with `InvalidRequest` (PIPE Table 7-8) |
+| Evaluation that does not end | Aborted after 1.8 ms (`RxEqEval` = 0), that preset is not used |
+
+**Answers to the partner**
+
+| Request | Accepted if |
+|---|---|
+| Preset | It is not Reserved. Coefficients come from the PHY's own preset table, read over the bus after reset |
+| Coefficients | §4.2.4.1: C−1 ≤ FS/4, the magnitudes add up to FS, C0 + C−2 − C−1 − C+1 ≥ LF, C−2 ≤ FS/8 |
+
+A rejected request is sent back with Reject Coefficient Values and the setting stays. The answer goes out after the PHY acknowledged the new setting.
+
+**PHY registers**
+
+| When | Write |
+|---|---|
+| After every rate change, before `RxStandby` drops | TxDeemph (402h–404h, 409h) and `PAM4RestrictedLevels` (1 at 64 GT/s when equalization follows) |
+| A new setting is accepted | TxDeemph |
+| Start of our request phase | FS and LF of the partner (406h, 407h), `PAM4RestrictedLevels` = 0 |
+| Each request | Rx Control3 (6h): `RxEqEval`, `RxEqInProgress`, `InvalidRequest` |
+
+**EIEOS during equalization (§4.2.5.3).** A partner that sets Reset EIEOS Interval Count restarts the count of 32 TS. After the 32nd TS the EIEOSQ is due and a restart does not cancel it. After 65,536 TS without one, an EIEOSQ is sent anyway.
+
+**Precoding (§4.2.2.5).** `PRECODE` asks the partner to precode at 32 GT/s (bit 0) and 64 GT/s (bit 1). A request of the partner is stored per Lane and rate, applied from the rate change on, and shown in the Transmitter Precoding On bit.
+
+| Test | File | Shows |
+|---|---|---|
+| `test_mac_train`, cases `eq` | `dv/test/mac/test_mac_train.py` | Whole path 2.5 → 32 → 64 GT/s with the VIP and the PHY model, as Endpoint and Root Port, x1 / x4 / x16, with precoding, rejected presets, a partner that hangs in Phase 1 or 2 (back to 2.5 GT/s), an evaluation that never ends, Recovery and Hot Reset afterwards. Both directions must end with the best setting that was tried; the VIP compares each answer with the setting the PHY really has |
+| `test_eq_bus` | `dv/test/mac_blocks/test_eq_bus.py` | Every job writes the right registers in one group; a job asked for again uses the new data; nothing starts during a rate change; all registers from the PHY |
+| `test_ts_map` | `dv/test/mac_blocks/test_ts_map.py` | TS0, TS1 and EQ TS2 fields at 32 and 64 GT/s in both directions against the VIP codec |
+| `p6_eq` proof | `dv/formal/p6_eq.sby` | Phases go up one at a time and end by their time limit; TS0 only at 64 GT/s; `RxEqEval` only on an accepted request; only presets of the list are asked for; no bus job lost, none started in a rate change |
+
+| Gap | Note |
+|---|---|
+| Coefficient requests | The port asks for presets only (it answers coefficient requests) |
+| `RxEqTraining` | Not used: the PHY trains its receiver by itself after `RxStandby` drops |
+| Preset table, FS, LF | Taken from Lane 0; all PHY Lanes must have the same values |
+| Phases 2 and 3 | A Downstream Port always runs them |
+| Equalization redo | Perform Equalization, and a received Request Equalization, are not acted on |
+| Status registers | Equalization status bits and Current Link Speed are not in the configuration space yet |
+| 8 and 16 GT/s | Tier 2 |

@@ -16,6 +16,13 @@ L0 with the same checks (§4.2.7.4, §4.2.7.11).
 Speed cases: the DUT (speed_req) or the VIP starts a change from 2.5 GT/s to 32 or 64 GT/s with No Equalization
 Needed; the partner advertises up to that rate. Both ends must take the path of §4.2.7.4 once and run error-free
 IDLE Flits at the new rate; then the action, if any, is done at that rate. Lane skew is up to 5 ns (Table 8-11).
+
+Equalization cases (eq): Equalization Bypass is negotiated and the Downstream Port takes the Link to 32 and 64 GT/s
+with Recovery.Equalization at each rate (§4.2.4, §4.2.7.4.2). The VIP checks every answer of the DUT against the setting
+that the PHY model really has, the PHY model checks the message bus (dv/vip/pipe/msgbus.py), and at the end both
+directions must use the best setting that the receiver tried. Some cases add precoding, presets the VIP rejects, a VIP
+that stops answering (both ends must go back to 2.5 GT/s), a PHY that never finishes one evaluation (the DUT must
+abort it and go on), or an action afterwards.
 """
 
 from __future__ import annotations
@@ -47,7 +54,7 @@ L0_CYCLES = 1_500
 STATES = ["Detect.Quiet", "Detect.Active", "Polling.Active", "Polling.Configuration",
           "Configuration.Linkwidth.Start", "Configuration.Linkwidth.Accept", "Configuration.Lanenum.Wait",
           "Configuration.Lanenum.Accept", "Configuration.Complete", "Configuration.Idle", "L0",
-          "Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Idle", "Hot Reset", "Recovery.Speed"]
+          "Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Idle", "Hot Reset", "Recovery.Speed", "Recovery.Equalization"]
 ST_L0 = STATES.index("L0")
 TRAIN_STATES = set(range(ST_L0 + 1))
 RCV_STATES = {STATES.index(s) for s in ("Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Idle")}
@@ -55,6 +62,8 @@ ST_HR = STATES.index("Hot Reset")
 RATE = {32: R32G, 64: R64G}
 UP_PATH = ["Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Speed", "Recovery.RcvrLock", "Recovery.RcvrCfg",
            "Recovery.Idle", "L0"]
+EQ_PATH = UP_PATH[:4] + ["Recovery.Equalization"] + UP_PATH[3:]
+EQ_FAIL_PATH = UP_PATH[:4] + ["Recovery.Equalization", "Recovery.Speed"] + UP_PATH[3:]
 
 
 class MacEnv(uvm_env):
@@ -74,7 +83,10 @@ class MacEnv(uvm_env):
                                                            enh_link=c["vip_enh"],
                                                            link_speeds=LinkSpeeds.UPTO_32G if c["speed"] == 32
                                                            else LinkSpeeds.UPTO_64G,
-                                                           lane_reversal=c["vip_reversal"]))
+                                                           lane_reversal=c["vip_reversal"],
+                                                           eq_precode=tuple(c["vip_precode"]),
+                                                           eq_reject=tuple(c["vip_reject"]),
+                                                           eq_seed=rng.getrandbits(32)))
         self.phy_agent = PipePhyAgent("phy_agent", self)
         self.vip = LinkPartnerComp("vip", self)
 
@@ -110,13 +122,21 @@ class MacTrain(uvm_test):
         dut = cocotb.top
         self.in_l0_check = False
         start_pclk(dut)
-        dut.speed_req.value = 0
+        dut.speed_req.value = int(bool(self.cfg["eq"]) and self.cfg["dut_dsp"])    # autonomous (§4.2.4)
         cocotb.start_soon(self._watch())
         dut.rst_n.value = 0
         dut.tx_flit.value = int.from_bytes(IDLE_FLIT, "little")  # MAC alone: send IDLE Flits in L0
         await ClockCycles(dut.pclk, 5)
         dut.rst_n.value = 1
         vip = self.env.vip.partner
+        if self.cfg["eq"] == "fail":
+            if self.cfg["dut_dsp"]:
+                vip.eq._request = lambda: False           # stays in Phase 2
+            else:
+                vip.eq._ec = lambda *a: False             # stays in Phase 1
+        if self.cfg["eq"] == "hang":
+            for e in self.env.phy_agent.driver.model.eq:
+                e.hang = {2}
         expect_l0 = self.cfg["expect_l0"]
         for _ in range(MAX_CYCLES // 100):
             await ClockCycles(dut.pclk, 100)
@@ -125,7 +145,9 @@ class MacTrain(uvm_test):
         self.logger.info("DUT %s x%d, VIP %s x%d; DUT path %s", STATES[int(dut.ltssm_state.value)],
                          int(dut.link_width.value), vip.state, vip.width, [STATES[s] for s in self.visited[:14]])
         self.logger.info("VIP path %s", vip.history)
-        if self.cfg["speed"]:
+        if self.cfg["eq"]:
+            await self._equalize(vip)
+        elif self.cfg["speed"]:
             await self._speed(vip)
         act = self.cfg.get("action")
         if act and expect_l0:
@@ -144,6 +166,61 @@ class MacTrain(uvm_test):
             await ClockCycles(cocotb.top.pclk, 100)
             if self.visited[-1] == ST_L0 and vip.state == L0 and len(self.visited) > n0:
                 break
+
+    async def _equalize(self, vip):
+        """Both ends enter L0 once per rate."""
+        dut = cocotb.top
+        fail = self.cfg["eq"] == "fail"
+        visits = 2 if fail else {32: 2, 64: 3}[self.cfg["speed"]]
+        for _ in range(4 * MAX_CYCLES // 100):
+            await ClockCycles(dut.pclk, 100)
+            if fail and STATES.index("Recovery.Equalization") in self.visited:
+                dut.speed_req.value = 0                   # one try only: the request is a level
+                vip.cfg.eq_auto = False
+            if self.visited.count(ST_L0) >= visits and sum(s == L0 for _, s in vip.history) >= visits:
+                break
+        dut.speed_req.value = 0
+        k = self.visited.index(ST_L0) + 1
+        self.up = [STATES[s] for s in self.visited[k:]]
+        self.logger.info("equalization: DUT rate %d, path %s; VIP %s; phases %s", int(dut.rate.value), self.up,
+                         vip.history[-24:], vip.eq.phases)
+        self.logger.info("VIP requests: %s", vip.eq.log)
+        self.eieos = {i: (r.first_group, r.max_ts1_run, r.max_ts_run) for i, r in vip.hs_rx.items()}
+        self.free_run = [r.max_free_run for r in vip.hs_rx.values()]
+        if not fail:
+            self._check_eq(vip, self.env.phy_agent.driver.model)    # before an action: Hot Reset forgets the settings
+
+    def _check_eq(self, vip, phy):
+        c, dut = self.cfg, cocotb.top
+        ch, eq = self.env.channel, vip.eq
+        rates = [R32G, R64G][:{32: 1, 64: 2}[c["speed"]]]
+        dsp, usp = [1, 2, 3], [0, 1, 2, 3]
+        assert eq.phases == [(r, k) for r in rates for k in (usp if c["dut_dsp"] else dsp)], eq.phases
+        lanes = [l for l in range(c["lanes"]) if int(dut.lanes_configured.value) >> l & 1]
+        for r in rates:
+            for l in lanes:
+                b = ch.b_lane(l)
+                tried = [t for t in eq.log if t[:2] == (r, b)]            # requests of the VIP
+                assert {t[3] for t in tried} == {True, False} and {t[2][0] for t in tried} == {"preset", "coef"}, tried
+                assert eq.best[(r, b)][1] == max(t[4] for t in tried if t[3])
+                evals = [e for e in phy.eq[l].evals if e[0] == r]         # evaluations the DUT asked for
+                assert len({e[1] for e in evals}) >= 5, f"lane {l}: only {evals}"
+                last = eq.answered[(r, b)][-1]
+                assert last[1], f"lane {l}: the last request was rejected: {last}"
+                got = eq.cur[r][b][1]
+                fom = {e[1]: e[2] for e in evals}
+                assert fom[got] == max(fom.values()), f"lane {l}: kept {got} of {fom}"
+                rej = {v for (kind, v), ok in eq.answered[(r, b)] if not ok}
+                assert rej == set(c["vip_reject"]), (rej, c["vip_reject"])
+                assert any(e[3] for e in evals) == bool(rej), "InvalidRequest"
+        for l in lanes:
+            e = phy.eq[l]
+            assert e.reg[0x006] & 3 == 0 and not e.restricted and e.bus.idle, (l, e.reg)
+            assert e.aborted == (c["eq"] == "hang"), f"lane {l}: {e.aborted} evaluations aborted"
+        want = [bool(c["dut_precode"] >> k & 1) for k in range(len(rates))]
+        assert [all(eq.tx_precode[r].get(ch.b_lane(l)) for l in lanes) for r in rates] == want
+        if c["speed"] == 64 or c["vip_precode"][0]:
+            assert any(n > 64 for n in self.free_run), "Reset EIEOS Interval Count had no effect"
 
     async def _speed(self, vip):
         dut = cocotb.top
@@ -215,7 +292,8 @@ class MacTrain(uvm_test):
         width = c["expect_width"]
         act = c.get("action")
         # Hot Reset ends the speed: the Link trains again at 2.5 GT/s (§4.2.7.1.1)
-        final = RATE[c["speed"]] if c["speed"] and c["expect_speed"] and act != "hot_reset" else R2G5
+        eq = c["eq"]
+        final = RATE[c["speed"]] if c["speed"] and c["expect_speed"] and act != "hot_reset" and eq != "fail" else R2G5
         assert int(dut.rate.value) == final == vip.rate, (int(dut.rate.value), vip.rate)
         assert int(dut.ltssm_state.value) == ST_L0 and int(dut.link_up.value) == 1
         assert vip.state == L0, f"VIP in {vip.state}: {vip.warnings}"
@@ -242,7 +320,20 @@ class MacTrain(uvm_test):
             per_pclk = 4 if final == R2G5 else 8                       # symbols per lane and PCLK
             assert got >= L0_CYCLES * per_pclk * width // 256 // 2, f"VIP got only {got} IDLE Flits in L0"
         speed = c["speed"] and c["expect_speed"]
-        if speed:
+        n_up = 0 if not speed else 1 if not eq or c["speed"] == 32 else 2       # rate changes on the way up
+        if eq == "fail":
+            assert self.up == EQ_FAIL_PATH, self.up
+            assert vip.stats["speed_changes"] == 2 == phy.rate_changes and (R32G, -1) in vip.eq.phases
+        elif eq:
+            assert self.up == EQ_PATH * n_up, f"DUT path of the equalization: {self.up}"
+            assert vip.stats["speed_changes"] == n_up == vip.stats["eq_runs"]
+            for i, (group, _, run) in self.eieos.items():                 # §4.2.5.3
+                assert group == {32: 2, 64: 4}[c["speed"]] and run <= 63, (i, group, run)
+            assert vip.stats["framing_errors"] == 0, vip.stats
+            assert phy.rate_changes == n_up + (act == "hot_reset")
+            if act != "hot_reset":
+                self._check_eq(vip, phy)
+        elif speed:
             assert self.up == UP_PATH, f"DUT path of the speed change: {self.up}"
             assert vip.stats["speed_changes"] == 1                          # through Recovery.Speed
             for i, (group, ts1, run) in self.eieos.items():               # §4.2.5.3
@@ -253,6 +344,8 @@ class MacTrain(uvm_test):
         want = set(TRAIN_STATES)
         if speed:
             want |= RCV_STATES | {STATES.index("Recovery.Speed")}
+        if eq:
+            want.add(STATES.index("Recovery.Equalization"))
         if act:
             want |= RCV_STATES
             rcv = ["Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Idle"]
@@ -267,7 +360,7 @@ class MacTrain(uvm_test):
                 assert (RCV_IDLE, HOT_RESET) in vip.transitions and vip.stats["hot_resets"] == 1
             else:
                 assert self.after == rcv + ["L0"], self.after
-                assert vip.stats["recoveries"] == 1 + bool(c["speed"])
+                assert vip.stats["recoveries"] == 1 + (n_up or bool(c["speed"]))
         assert set(self.visited) == want, \
             f"states not visited: {[STATES[s] for s in want - set(self.visited)]}, " \
             f"unexpected: {[STATES[s] for s in set(self.visited) - want]}"
@@ -278,11 +371,13 @@ class MacTrain(uvm_test):
 # ---------------------------------------------------------------------------- pytest
 def _case(lanes, dut_dsp=False, impaired=True, reversal=False, vip_lanes=None, vip_flit=True,
           dut_reversal=True, vip_reversal=True, expect_l0=True, expect_width=None, action=None, speed=0,
-          starter="dut", vip_enh=2, expect_speed=True):
+          starter="dut", vip_enh=2, expect_speed=True, eq=None, dut_precode=0, vip_precode=(False, False),
+          vip_reject=()):
     return dict(lanes=lanes, vip_lanes=vip_lanes or lanes, dut_dsp=dut_dsp, impaired=impaired, reversal=reversal,
                 vip_flit=vip_flit, dut_reversal=dut_reversal, vip_reversal=vip_reversal, expect_l0=expect_l0,
                 expect_width=expect_width or min(lanes, vip_lanes or lanes), action=action, speed=speed,
-                starter=starter, vip_enh=vip_enh, expect_speed=expect_speed)
+                starter=starter, vip_enh=vip_enh, expect_speed=expect_speed, eq=eq, dut_precode=dut_precode,
+                vip_precode=vip_precode, vip_reject=vip_reject)
 
 
 CASES = {
@@ -318,6 +413,21 @@ CASES = {
     "x4_dsp_64g_hot_reset": _case(4, dut_dsp=True, speed=64, action="hot_reset"),
     "x4_usp_32g_hot_reset": _case(4, speed=32, action="hot_reset"),
     "x4_usp_64g_hot_reset": _case(4, speed=64, action="hot_reset"),
+    # M8: equalization at 32 and 64 GT/s
+    "x1_usp_eq": _case(1, speed=64, vip_enh=1, eq="ok", action="dut_retrain"),
+    "x1_dsp_eq": _case(1, dut_dsp=True, speed=64, vip_enh=1, eq="ok", action="vip_retrain"),
+    "x4_usp_eq": _case(4, speed=64, vip_enh=2, eq="ok", reversal=True),
+    "x4_dsp_eq": _case(4, dut_dsp=True, speed=64, vip_enh=2, eq="ok", reversal=True),
+    "x16_usp_eq": _case(16, speed=64, vip_enh=1, eq="ok"),
+    "x4_usp_eq_32g": _case(4, speed=32, vip_enh=1, eq="ok"),
+    "x1_usp_eq_prec": _case(1, speed=64, vip_enh=1, eq="ok", dut_precode=3, vip_precode=(True, True)),
+    "x1_dsp_eq_prec": _case(1, dut_dsp=True, speed=64, vip_enh=1, eq="ok", dut_precode=2, vip_precode=(True, False)),
+    "x1_usp_eq_reject": _case(1, speed=64, vip_enh=1, eq="ok", vip_reject=(3, 7)),
+    "x1_dsp_eq_reject": _case(1, dut_dsp=True, speed=64, vip_enh=1, eq="ok", vip_reject=(0, 9)),
+    "x1_usp_eq_fail": _case(1, speed=64, vip_enh=1, eq="fail"),
+    "x1_dsp_eq_fail": _case(1, dut_dsp=True, speed=64, vip_enh=1, eq="fail"),
+    "x1_usp_eq_hang": _case(1, speed=32, vip_enh=1, eq="hang"),
+    "x4_dsp_eq_hot_reset": _case(4, dut_dsp=True, speed=32, vip_enh=1, eq="ok", action="hot_reset"),
 }
 
 
@@ -325,8 +435,10 @@ CASES = {
 def test_mac_train(name):
     c = dict(CASES[name], seed=int(os.environ.get("SEED", "11")) * 1000 + len(name))
     params = {"NUM_LANES": c["lanes"], "IS_DSP": int(c["dut_dsp"]), "LANE_REVERSAL": int(c["dut_reversal"]),
-              "FAST_SIM": 1}
-    build = "p6_mac_x{}_{}{}".format(c["lanes"], "dsp" if c["dut_dsp"] else "usp", "" if c["dut_reversal"] else "_norev")
+              "FAST_SIM": 1, "EQ_CTRL": 1 if c["eq"] else 2, "PRECODE": c["dut_precode"]}
+    build = "p6_mac_x{}_{}{}{}".format(c["lanes"], "dsp" if c["dut_dsp"] else "usp",
+                                       "" if c["dut_reversal"] else "_norev",
+                                       f"_eq{c['dut_precode']}" if c["eq"] else "")
     run_cocotb(filelist="rtl/ctrl/mac/p6_mac.f", toplevel="p6_mac", test_module="dv.test.mac.test_mac_train",
                parameters=params, build_name=build, testcase="MacTrain",
                extra_env={"MAC_TEST_CFG": json.dumps(c)}, expect_tests=1, defines={"P6_CHECKS": 1},

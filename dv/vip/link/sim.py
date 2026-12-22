@@ -24,6 +24,7 @@ class LinkPair:
         return LinkPair(a, b, ch)
 
     def tick(self) -> None:
+        self.channel.now += 1
         self.a.advance(1)
         self.b.advance(1)
 

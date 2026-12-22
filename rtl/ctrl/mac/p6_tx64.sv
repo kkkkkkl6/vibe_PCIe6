@@ -35,7 +35,7 @@ module p6_tx64
     input  logic                    eieos_req_i,  // pulse: an EIEOS goes before the next TS
     input  logic                    eieos4_i,     // level: an EIEOSQ is four EIEOS (§4.2.5.3)
     input  logic                    ts_cnt_clr_i, // pulse: restart the count of 32 TS (§4.2.5.3)
-    input  logic                    precode_i,
+    input  logic [NL-1:0]           precode_i,    // per Lane: precoding on (§4.2.3.1.4)
     input  logic [NL-1:0][3:0]      logical_i,
     input  logic [2:0]              wlog2_i,
     input  logic [8*256-1:0]        flit_i,
@@ -92,7 +92,7 @@ module p6_tx64
     eieos_pend_d = eieos_pend_q || eieos_req_i;
     flits_d = flits_q;
     blocks_d = blocks_q;
-    ts_cnt_d = ts_cnt_clr_i ? '0 : ts_cnt_q;
+    ts_cnt_d = ts_cnt_clr_i && ts_cnt_q < 6'd32 ? '0 : ts_cnt_q;   // after 32 TS the EIEOS is due
     was_stream_d = was_stream_q;
     if (start) begin
       widx = '0;
@@ -275,7 +275,7 @@ module p6_tx64
         .clk      (clk),
         .rst_n    (rst_n),
         .valid_i  (1'b1),
-        .precode_i(precode_i),
+        .precode_i(precode_i[l]),
         .sym_i    (scr_out[l]),
         .kind_i   (kind[l]),
         .level_o  (lv[l]),

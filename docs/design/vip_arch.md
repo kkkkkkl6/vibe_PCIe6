@@ -71,6 +71,8 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 | Hot Reset | 4.2.7.11 | TS1 with the Hot Reset bit; LinkUp = 0 (FlitLink back to DL_Inactive) | Directed: 2 TS1 with the bit → Detect unless still directed; not directed: those TS1 restart the 2 ms timer, 2 ms without → Detect | ✅ (M8) |
 | Recovery.Speed | 4.2.7.4.3 | EIOS, then Electrical Idle | Own transmitters and all receive lanes idle → new rate: highest common rate after a successful negotiation, else the rate at entry to Recovery, else 2.5 GT/s (32 GT/s from 64 GT/s). Then 800 ns (6 µs if not successful) → RcvrLock; 48 ms → Detect | ✅ (M8) |
 
+| Recovery.Equalization | 4.2.7.4.2 | TS1, or TS0 at 64 GT/s (Table 4-51), with the equalization fields | `link/eq.py`: Phases 0–3 (USP) or 1–3 (DSP) with their time limits → RcvrLock, or Recovery.Speed on a timeout | ✅ (M8) |
+
 Polling.Configuration (M8 fix): "eight consecutive TS2 are received" counts once seen in the state, even when the partner already sends the TS1 of Configuration. The RTL had the same race (see [mac_arch.md](mac_arch.md) §3).
 
 **Lane rules used by the partner**
@@ -88,7 +90,7 @@ Polling.Configuration (M8 fix): "eight consecutive TS2 are received" counts once
 
 | Feature | Spec | Planned |
 |---|---|---|
-| Equalization; 5, 8 and 16 GT/s; speed change in Non-Flit Mode | 4.2.7.4.2 | Equalization: M8 (next stage). Others: Tier 2 |
+| 5, 8 and 16 GT/s; speed change in Non-Flit Mode; equalization redo | 4.2.4, 4.2.7.4.2 | Tier 2 |
 | Disabled, Loopback, Polling.Compliance, width change through Recovery | 4.2.7.2.2, 4.2.7.9–4.2.7.10 | With the RTL features that need them |
 | Modified TS1/TS2, Alternate Protocols, upconfigure, crosslinks | 4.2.5.1, 4.2.5.2 | Not in v1.0 |
 | Clock offset (ppm) and SKP removal by an elastic buffer | 4.2.8 | With the RTL elastic buffer (M5) |
@@ -117,6 +119,7 @@ Each end has its own line rate. A wire keeps line time, so delays in ns stay the
 | Receiver detection | §8.7 | TxDetectRx in P1 → after 6 PCLKs one PhyStatus pulse with RxStatus = 011b on lanes the channel connects |
 | Transmit | Tables 3-1, 6-1 | In P0, TxData sent when TxDataValid = 1; each TxElecIdle bit idles 2 symbols |
 | Receive | §6.2.1, Table 6-8 | RxData every 2 PCLKs with RxCLK; raw bits, not symbol-aligned (the MAC aligns); RxElecIdle when the whole word is idle; RxValid = 1 in P0 |
+| Message bus | §6.1.4, phy_arch.md §6 | `pipe/msgbus.py`, one per Lane: preset table (FS 24, LF 8), FS / LF written before the PhyStatus of a rate change, TxDeemph applied within 128 ns, `RxEqEval` answered after 0.2–1.5 µs with a figure of merit |
 | Rate / width | §8.4.1, phy_arch.md §4 | Rates 0, 4, 5 with PCLK Rates 0, 3, 4, width 80. After a new `Rate`: PclkChangeOk after 5 PCLKs, waits for PclkChangeAck (and checks the PCLK period), PhyStatus 20 PCLKs later. Lines idle and RxValid = 0 meanwhile; until PhyStatus the RxCLK of each Lane comes and goes on its own |
 
 **PIPE monitor checks** (each one is broken on purpose in `dv/test/vip/test_pipe_monitor.py`)
@@ -131,6 +134,20 @@ Each end has its own line rate. A wire keeps line time, so delays in ns stay the
 | PIPE-TXV | TxDataValid in P0 toggles every PCLK at 2.5 GT/s and stays 1 at 32 and 64 GT/s (80 bits) | Table 3-1 |
 | PIPE-RATE | Rate and PCLK Rate change together to a legal pair, only in Electrical Idle, with RxStandby in P0 and nothing else pending; PowerDown stays during the change | §8.4.1 |
 | PIPE-PCK | PclkChangeAck rises only while PclkChangeOk = 1 and stays until it drops | §8.4.1 |
+
+**Message bus checks** (`pipe/msgbus.py`, reported as PHY model errors)
+
+| Item | Rule |
+|---|---|
+| Bus | Only legal commands; no write before the write_ack; at most 5 writes per group; no write during a rate change |
+| TxDeemph | Legal coefficients (§4.2.4.1); written after a change to 32 or 64 GT/s before the Lane transmits |
+| FS / LF | The values written are the partner's |
+| `RxEqEval` | At 32 / 64 GT/s only, with `RxEqInProgress`, after FS / LF, one at a time; the partner's transmitter does not change meanwhile |
+| `PAM4RestrictedLevels` | 1 while the partner sends TS0, 0 for an evaluation |
+
+**Equalization checks** (`link/eq.py`, reported as partner warnings): FS / LF and starting preset in Phase 1; each answer against the setting the other transmitter really has, in time (500 ns) and value; rejects only for illegal requests; Precoding On bit; coefficients shown after equalization.
+
+**Figure of merit.** The channel holds a random best setting per Lane, direction and rate; the value falls with the distance from it. So both ends can be checked for having found the best setting they tried.
 
 **Link partner checks** (counters in `LinkPartner.stats`; tests require them to stay 0 in L0)
 
@@ -151,6 +168,8 @@ Each end has its own line rate. A wire keeps line time, so delays in ns stay the
 | `flit_mode` | Advertise Flit Mode | on |
 | `link_speeds` | Advertised Supported Link Speeds | up to 64 GT/s |
 | `enh_link` | Enhanced Link Behavior Control sent (Table 4-25) | 10b, No Equalization Needed |
+| `eq_auto` | A Downstream Port takes the Link to the highest rate by itself (§4.2.4) | on |
+| `eq_fs`, `eq_precode`, `eq_usp_ts2`, `eq_partner_preset`, `eq_requests`, `eq_reject`, `eq_answer_ticks`, `eq_seed` | Equalization: own FS, precoding asked for, EQ TS2 sent by an Upstream Port, starting preset given, number of requests, presets to reject, wait for an answer, seed | see `config.py` |
 | `link_number` | Link number a Downstream Port sends | 0 |
 | `lane_reversal` | Lane reversal supported | on |
 | `fast_sim` | Short LTSSM timeouts (Detect.Quiet 2 µs, 2 ms timers 40 µs, ...) | on |
@@ -170,6 +189,7 @@ Each end has its own line rate. A wire keeps line time, so delays in ns stay the
 | `test_pipe_selftrain` | `test_pipe_selftrain.py` | Over PIPE in Verilator: x1, x4, x8, x16; near end as Endpoint or Root Port; PIPE handshakes seen by the monitor, no monitor errors |
 | `test_pipe_monitor` | `test_pipe_monitor.py` | Clean PIPE sequence passes; each PIPE check fires when broken |
 | `test_link_speed` | `test_link_speed.py` | Two partners: 2.5 → 32 and 2.5 → 64 GT/s, started by either end, x1 / x4 / x16; exact LTSSM path, 800 ns of Electrical Idle, error-free IDLE Flits at the full rate, Recovery at the new rate; the EIEOS rules of §4.2.5.3 (first sequence after the change; at most 32 TS1, or 63 TS when a received TS2 restarts the count, between EIEOS); refused without No Equalization Needed; a rate that does not work falls back to 2.5 GT/s |
+| `test_link_eq` | `test_link_eq.py` | Two partners: 2.5 → 32 → 64 GT/s with equalization at both rates, x1 / x4 / x16, with precoding, 32 GT/s only, a Reserved starting preset, no answer (back to 2.5 GT/s); every equalization check fires on a partner that breaks its rule |
 | `test_fast128` | `test_fast128.py` | The table-driven lanes equal the reference lanes |
 | `test_flit_link` | `test_flit_link.py` | `FlitLink` against itself: DL_Active, Feature and InitFC values, every Payload Flit once and in order, with FEC-corrected bytes, CRC errors both ways (Nak + replay) and a replay timeout |
 | `test_tl_vip` | `test_tl_vip.py` | Root Complex + TL against the Endpoint model + TL over the full VIP link: enumeration and 1,000 random reads / writes (x4, x16; 300 at x1) with a clean scoreboard; small credits and a slow receiver on both sides (credit stalls, UpdateFC); UR completions; wire order of each TL checked against §2.4.1; directed ordering test with credit-blocked Posted and Non-Posted TLPs |

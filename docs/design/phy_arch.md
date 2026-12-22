@@ -169,6 +169,7 @@ Transport follows PIPE 6.1.4: 4-bit commands (`write_uncommitted`, `write_commit
 | 7h | Rx Margin Status3 | `RxEqTrainDone` [0] | Answer to `RxEqTraining` |
 | 400h–402h, 407h | Tx Status0–2, 7 | `LocalTxPresetCoefficients_C*` | Answer to `GetLocalPresetCoefficients` |
 | 408h / 409h | Tx Status8 / 9 | `LocalG6FS` / `LocalG6LF` | Our FS/LF at 64 GT/s (§11) |
+| Ch / Dh | Rx Status4 / 5 | `LocalG5FS` / `LocalG5LF` [5:0] | Our FS/LF at 32 GT/s (§11), written before the first `PhyStatus` after a change to 32 GT/s (PIPE Tables 7-38, 7-39) |
 | 403h / 404h | Tx Status3 / 4 | `LocalFS` / `LocalLF` | Required by PIPE for 8 GT/s; reported but unused in v1 |
 
 Note: PIPE Rev 7.1 Table 7-17 lists `LocalPresetIndex` 64 GT/s Q0 as 100001b and Q1 as 100011b, skipping 100010b. This looks like a typo in PIPE. v1 uses the listed codes and flags the point for review.
@@ -298,6 +299,24 @@ FS = 24 and LF = 8 at 64 GT/s. With FS = 24, every 64 GT/s preset in Table 8-2 i
 | Q9 | +2 | −6 | 15 | −1 |
 | Q10 | 0 | 0 | 16 | −8 (set by LF: C0 − \|C+1\| = LF) |
 
+FS = 24 and LF = 8 at 32 GT/s as well. Presets of Table 8-1 as integers (C−2 = 0 at 32 GT/s); they meet the same rules, and the levels are within the tolerances of Table 8-1:
+
+| Preset | C−1 | C0 | C+1 | Preshoot (dB) | De-emphasis (dB) |
+|---|---|---|---|---|---|
+| P0 | 0 | 18 | −6 | 0.0 | −6.0 |
+| P1 | 0 | 20 | −4 | 0.0 | −3.5 |
+| P2 | 0 | 19 | −5 | 0.0 | −4.7 |
+| P3 | 0 | 21 | −3 | 0.0 | −2.5 |
+| P4 | 0 | 24 | 0 | 0.0 | 0.0 |
+| P5 | −2 | 22 | 0 | 1.6 | 0.0 |
+| P6 | −3 | 21 | 0 | 2.5 | 0.0 |
+| P7 | −2 | 17 | −5 | 2.9 | −6.0 |
+| P8 | −3 | 18 | −3 | 3.5 | −3.5 |
+| P9 | −4 | 20 | 0 | 3.5 | 0.0 |
+| P10 | 0 | 16 | −8 | 0.0 | −9.5 (set by LF) |
+
+**Change log:** `LocalG5FS` / `LocalG5LF` (§6.2) and the 32 GT/s values added on 2026-12-22 with the project owner's approval (M8, equalization at 32 GT/s).
+
 2.5 GT/s uses −3.5 dB de-emphasis: C0 = 20, C+1 = −4 (same as Q4).
 
 ---
@@ -321,7 +340,7 @@ Because the PHY follows the PIPE SerDes split, the controller's MAC (`rtl/ctrl/m
 | 1 | Receiver type | ADC + DSP: 12-tap FFE (3 pre, main, 8 post) + 1-tap DFE |
 | 2 | CDR | Bang-bang and Mueller-Müller phase detectors, shared loop (§8) |
 | 3 | ADC resolution / PI resolution | 6 bits / 64 steps per UI (starting values, tuned in PH1) |
-| 4 | FS / LF at 64 GT/s | 24 / 8 |
+| 4 | FS / LF at 32 and 64 GT/s | 24 / 8 |
 | 5 | Figure of merit | Smallest inner-eye height, scaled 0–255 (§10) |
 | 6 | Direction-change feedback | Not in v1 (FOM only) |
 | 7 | 2.5 GT/s path | Same DSP path in NRZ mode at 2.5 GBaud, FFE/DFE bypassed (no EQ at 2.5 GT/s), bang-bang CDR |

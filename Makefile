@@ -40,6 +40,8 @@ UNITS := \
   p6_rx32_lane:dv/test/mac_blocks/rx32.f \
   p6_rx_hs:dv/test/mac_blocks/rx_hs.f \
   p6_msgbus:dv/test/mac_blocks/msgbus.f \
+  p6_eq:dv/test/mac_blocks/eq.f \
+  p6_ts_map:dv/test/mac_blocks/ts_map.f \
   p6_mac:rtl/ctrl/mac/p6_mac.f \
   p6_link:rtl/ctrl/top/p6_link.f \
   p6_cfg:rtl/ctrl/cfg/cfg.f \
@@ -71,6 +73,8 @@ FORMAL_JOBS := \
   dv/formal/p6_rx_deskew.sby \
   dv/formal/p6_mac_ctrl.sby \
   dv/formal/p6_ltssm.sby \
+  dv/formal/p6_msgbus.sby \
+  dv/formal/p6_eq.sby \
   dv/formal/p6_tx64.sby \
   dv/formal/p6_tx32.sby \
   dv/formal/p6_dll.sby \
