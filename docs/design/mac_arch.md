@@ -1,6 +1,6 @@
-# Logical PHY (MAC) architecture, 2.5 GT/s (M5, M8)
+# Logical PHY (MAC) architecture, 2.5, 32 and 64 GT/s (M5, M8)
 
-The MAC trains the Link to L0 over a PIPE 7.1 SerDes-architecture interface ([phy_arch.md](phy_arch.md)). In Configuration.Idle, Recovery.Idle and L0 it sends the flits the flit layer gives it and passes received flits up (see [link_arch.md](link_arch.md)); in Non-Flit Mode it sends Idle data. Recovery and Hot Reset were added in M8; rates above 2.5 GT/s come later in M8.
+The MAC trains the Link to L0 over a PIPE 7.1 SerDes-architecture interface ([phy_arch.md](phy_arch.md)). In Configuration.Idle, Recovery.Idle and L0 it sends the flits the flit layer gives it and passes received flits up (see [link_arch.md](link_arch.md)); in Non-Flit Mode it sends Idle data. Recovery, Hot Reset and 32 / 64 GT/s were added in M8. Sections 1 to 6 describe the 2.5 GT/s path and the LTSSM; sections 7 and 8 the lane coding at 64 and 32 GT/s; section 9 how the rates share the MAC.
 
 ## 1. Structure
 
@@ -70,7 +70,7 @@ A stamp of whole words (the first design) could not tell these apart. A lane tha
 | Configuration.Idle | 4.2.7.3.6 | IDLE Flits or Idle data | 2 IDLE Flits received and 4 sent after the first (Flit Mode); 8 Idle symbols received and 16 sent (Non-Flit) |
 | L0 | 4.2.7.5 | IDLE Flits / Idle data with SKPs | TS1 / TS2 on a configured lane, directed (`retrain`: REPLAY_NUM rollover, Sequence Number Handshake timeout, Retrain Link; `hot_reset_req` on a Downstream Port), or Electrical Idle detected on all configured lanes for 128 µs (permitted by 4.2.7.5) → Recovery.RcvrLock |
 | Recovery.RcvrLock | 4.2.7.4.1 | TS1 with the configured Link and Lane numbers | 8 consecutive TS1/TS2 with our numbers and speed_change = 0 on all configured lanes → RcvrCfg. 24 ms: Configuration (a TS with our numbers arrived) or Detect |
-| Recovery.RcvrCfg | 4.2.7.4.4 | TS2, same numbers; Hot Reset bit set by a Downstream Port directed to Hot Reset (Flit Mode) | 8 consecutive TS2 with our numbers, same rate ID, speed_change = 0 on all configured lanes, 16 TS2 sent after one received, deskew done → Recovery.Idle. 48 ms → Detect |
+| Recovery.RcvrCfg | 4.2.7.4.4 | TS2, same numbers; Hot Reset bit set by a Downstream Port directed to Hot Reset (Flit Mode) | 8 consecutive TS2 with our numbers, same rate ID, speed_change = 0 on all configured lanes, 16 TS2 sent after one received, deskew done (2.5 GT/s only) → Recovery.Idle. 48 ms → Detect |
 | Recovery.Idle | 4.2.7.4.5 | IDLE Flits / Idle data | Hot Reset if directed (Downstream Port), if the 8 TS2 of RcvrCfg had the Hot Reset bit (Upstream Port, Flit Mode), or on 2 TS1 with it (Upstream Port, Non-Flit Mode). 2 TS1 with Lane PAD → Configuration. Same L0 rule as Configuration.Idle. 2 ms → RcvrLock once, then Detect |
 | Hot Reset | 4.2.7.11 | TS1 with the Hot Reset bit and the configured numbers; LinkUp = 0 | Directed (Downstream Port): 2 TS1 with the Hot Reset bit → Detect (unless still directed). Not directed: such TS1 restart the 2 ms timer; 2 ms without them → Detect |
 
@@ -83,10 +83,13 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 | LinkUp | Stays 1 through Recovery and through Configuration entered from Recovery; 0 in Hot Reset | 4.2.7.3.6, 4.2.7.11 |
 | Configuration from Recovery | The configured lanes become the active lanes; Flit_Mode_Enabled is not set again (only while LinkUp = 0) | 4.2.7.3.1, 4.2.7.3.2 |
 | Deskew | Cleared on entry to Recovery.RcvrLock; must be done before leaving Recovery.RcvrCfg (8b/10b) | 4.2.7.4.4 |
-| "Identical" TS | Same type, Link and Lane numbers, rate ID and Hot Reset bit (the bits the state rules compare) | 4.2.7.4, 4.2.7.11 |
+| Symbol lock check (2.5 GT/s) | Two commas in a row at the same position off the symbol boundary, with none at a boundary between them, drop the lock. Without this a lock taken on a false comma can stay forever: an inverted TS1 read at a wrong bit position can decode with no code error | 4.2.1.1 (method is implementation specific) |
+| Recovery.RcvrCfg exit | The eight TS2 count once seen, with their Hot Reset bit, also when TS1 follow: a Downstream Port on its way to Hot Reset sends TS1 right after its 16 TS2 | 4.2.7.4.4 |
+| Recovery.Idle to Hot Reset | When Hot Reset is already decided, TS1 are sent in Recovery.Idle and no Data Stream is started | 4.2.7.4.4 (implementation note) |
+| "Identical" TS | Same type, Link and Lane numbers, rate ID, Hot Reset bit and Enhanced Link Behavior Control (the bits the state rules compare) | 4.2.7.4, 4.2.7.11 |
 | IDLE Flit Handshake | `idle_hs` pulses when Configuration.Idle or Recovery.Idle is entered; the flit layer restarts its handshake phases | 4.2.3.4.2.1.1 |
 | Polling.Configuration exit | 8 consecutive TS2 "are received": once seen in the state it counts, even if the partner already sends the TS1 of Configuration. The M5 version required the last 8 to be TS2 at the moment the 16th TS2 was sent, which failed when the partner was ahead (found by the Hot Reset test) | 4.2.7.2.3 |
-| Speed change | Built in `p6_ltssm` (see section 8, "Speed change"), switched off in `p6_mac` (`SPEED_CHANGE` = 0) until the 32 and 64 GT/s paths are connected | 4.2.7.4.3 |
+| Speed change | See section 8, "Speed change". `p6_mac` starts one (`speed_req`) only if No Equalization Needed was negotiated, until Recovery.Equalization is built | 4.2.7.4.3, 4.2.7.3.6 |
 
 **Counting received TS.** For each lane, `cnt` counts consecutive identical TS (same type, Link, Lane and rate ID) that meet the current state's condition for that lane. It restarts at every state change. "Two consecutive" is `cnt ≥ 2`, "eight" is `cnt ≥ 8`.
 
@@ -102,7 +105,7 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 
 | Feature | Spec | Milestone |
 |---|---|---|
-| Recovery.Equalization, 32 and 64 GT/s paths in `p6_mac` | 4.2.7.4.2, 4.2.2, 4.2.3.1 | M8 (next stages) |
+| Recovery.Equalization | 4.2.7.4.2 | M8 (next stage) |
 | Disabled, Loopback, Polling.Compliance; Recovery.RcvrCfg → Configuration (partner-initiated width change in Flit Mode); directed Configuration / Disabled / Loopback from Recovery.Idle | 4.2.7.2.2, 4.2.7.4.4, 4.2.7.9–4.2.7.10 | Later. A partner that starts a width change makes this side time out in Recovery.RcvrCfg (48 ms) and train again from Detect |
 | EIOS reception (L0 → Recovery without L0s) | 4.2.7.5 | M10 (with L0s / L1) |
 | L0s, L1, L2, L0p | 4.2.7.6–4.2.7.8, 4.2.6.7 | M10 |
@@ -131,7 +134,7 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 | `to_detect`, `rx_code_err`, `rx_flit_cut`, `rx_misalign` | Pulses for counters and tests |
 | `hot_reset`, `idle_hs` | LTSSM in Hot Reset; pulse when Configuration.Idle or Recovery.Idle is entered (to the flit layer) |
 
-Inputs `retrain` (go to Recovery from L0) and `hot_reset_req` (Downstream Port: start and hold a Hot Reset) are the "directed" requests of §4.2.7.5 and §4.2.7.11.
+Inputs `retrain` (go to Recovery from L0), `speed_req` (level: go to the highest common rate) and `hot_reset_req` (Downstream Port: start and hold a Hot Reset) are the "directed" requests of §4.2.7.5 and §4.2.7.11.
 
 ## 6. Verification
 
@@ -291,8 +294,43 @@ Checked by `test_ltssm_speed`, `test_ltssm_dsp_speed` and `test_ltssm_fixed_rate
 
 | Open item | State |
 |---|---|
-| Connection into `p6_mac` | `p6_tx32`, `p6_tx64` and `p6_rx_hs` are not connected yet, and speed change is switched off there |
 | Recovery.Equalization | Not built. EQ TS1 / TS2 and the EC field of TS1 are not looked at in Recovery yet |
 | 5, 8 and 16 GT/s | Not built, but the advertised Supported Link Speeds codes imply them (Table 4-25). With a partner limited to one of these, this port never starts a change; one started by the partner falls back to 2.5 GT/s |
 | Lane Margining | Not built: a Control SKP always carries No Command, and received margin fields are not reported |
 | Received Data Parity | Not checked by the receive Lane |
+
+## 9. Rates in `p6_mac` (M8)
+
+```
+ PIPE RX ─▶ p6_rx_lane ─┬─ 2.5 GT/s: align, 8b/10b, parse ─▶ p6_rx_deskew ─▶ p6_rx_data ─┐
+           (elastic     │                                                              ├─▶ flits, IDLE Flits, TS
+            buffer,     └─ raw 64-bit words ─▶ p6_rx_hs (32 and 64 GT/s) ───────────────┘        │
+            polarity)                              TS ─▶ p6_ts_map ─▶ p6_ltssm ◀─────────────────┘
+ PIPE TX ◀─ mux by Rate ◀─ p6_tx / p6_tx32 / p6_tx64 ◀─ p6_ts_map ◀──┘
+```
+
+| Item | Rule |
+|---|---|
+| Path choice | The PIPE `Rate` selects the receive path and the transmitter. The transmitters not in use are held in Electrical Idle |
+| PCLK | `pclk_sel` asks the clock generator outside for a PCLK Rate code, `pclk_cur` reports what runs. The LTSSM timers count 16 ns units, whatever PCLK is |
+| Elastic buffer | No writes while a rate change is in progress; the reader drains it and the arrival-time counters of all Lanes restart, so every Lane counts from the same word at the new rate |
+| Polarity | Found at 2.5 GT/s and kept. Applied to the raw words at 32 and 64 GT/s (an inverted wire turns PAM4 level L into 3 − L, which inverts both bits) |
+| `TxElecIdle` at 64 GT/s | PIPE uses 2 bits per Lane; the MAC repeats them in the other 2, so a PHY still at the old rate sees 4 idle bits when `Rate` changes |
+| Leaving a state during the SDS | Once an SDS is sent its Control SKP and a Data Stream follow, up to the first Ordered Set slot, also when the LTSSM has left Recovery.Idle by then (Hot Reset); IDLE Flits fill it (§4.2.3.4.5) |
+| Framing Error | On a configured Lane in L0 → Recovery (§4.2.2.3.4, §4.2.3.2) |
+| Lane deskew | Needed before leaving Configuration.Complete and Recovery.RcvrCfg with 8b/10b only (§4.2.7.4.4) |
+
+**TS1 / TS2 at each rate (`p6_ts_map`).** The LTSSM uses one layout (`ts_t`).
+
+| Field | 32 GT/s (Tables 4-25, 4-26) | 64 GT/s (Table 4-28) |
+|---|---|---|
+| Link, Lane number | Symbols 1, 2 | Symbols 1, 2 in Configuration and Hot Reset only. In Recovery the numbers count as matching; Recovery.Idle looks for PAD |
+| Data rate, speed_change | Symbol 4 | Symbol 5 |
+| Training Control | Symbol 5, one bit each | Symbol 6 bits 3:0, a code: 0001b Hot Reset, 0010b Disable Link |
+| Recovery.RcvrCfg, symbol 1 | — | Table 4-28 names both the Link number and Equalization Byte 0. Sent as the equalization byte; not checked on receive |
+
+**No Equalization Needed (§4.2.7.3.6).** With `EQ_CTRL` = 10b the port sends Enhanced Link Behavior Control = 10b in Polling and Configuration while LinkUp = 0. If all configured Lanes receive 10b in the eight TS2 of Configuration.Complete and both sides support 32 GT/s or more, all equalization_done variables are 1 and the Link may go from 2.5 GT/s straight to 64 GT/s. It is cleared in Detect.
+
+**EIEOS sequences (§4.2.5.3).** 32 GT/s: two EIEOS. 64 GT/s: one; four on entry to Recovery.RcvrLock from Recovery.Speed, until all configured Lanes have left Electrical Idle or two consecutive TS1 arrived on any of them.
+
+**Tests.** `test_mac_train` cases with `speed`: change started by the DUT or the VIP, as Endpoint and Root Port, x1 / x4 / x16, to 32 and 64 GT/s, with skew up to 5 ns, polarity and lane reversal. The path must be RcvrLock, RcvrCfg, Speed, RcvrLock, RcvrCfg, Idle, L0, once. Then Recovery, Hot Reset (back to 2.5 GT/s) or an error burst at the new rate. A partner without No Equalization Needed keeps the Link at 2.5 GT/s.

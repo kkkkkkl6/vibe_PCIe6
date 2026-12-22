@@ -9,29 +9,36 @@ Per wire and direction:
   ber      random bit errors at this bit error rate
 Lanes with no wire report "no receiver" to receiver detection and see Electrical Idle.
 
-Bits are moved as (bits, valid, n) with bit 0 first; valid = 0 means Electrical Idle.
+Bits are moved as (bits, valid, n) with bit 0 first; valid = 0 means Electrical Idle. At 64 GT/s two bits are one
+PAM4 level, and inverted wires turn level L into 3 - L. Each end has its own line rate: a wire keeps line time
+(rates.py), so the delay in ns stays the same at every rate, and a receiver at another rate than the bits on the
+wire sees activity with random contents.
 """
 
 from __future__ import annotations
 
 import random
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .rates import BIT_UNITS, R2G5, R64G
+
 
 class _Wire:
-    __slots__ = ("buf", "vbuf", "nb", "invert", "ber", "underflows", "bit_errors")
+    __slots__ = ("segs", "credit", "spare", "invert", "ber", "underflows", "bit_errors")
 
     def __init__(self, delay_ui: int, invert: bool, ber: float) -> None:
-        self.buf = 0
-        self.vbuf = 0
-        self.nb = delay_ui     # the delay is a run of idle bits at the front
+        # pieces sent at one rate: [rate, bits, valid, number of bits]; the delay is a run of idle bits at the front
+        self.segs: deque[list[int]] = deque([[R2G5, 0, 0, delay_ui]])
+        self.credit = 0        # units taken from the wire that the receiver has not been given yet
+        self.spare = 0         # the same, less than one bit (or PAM4 level): kept for the next rate change
         self.invert = invert
         self.ber = ber
         self.underflows = 0
         self.bit_errors = 0
 
-    def push(self, bits: int, valid: int, n: int, rng: random.Random) -> None:
+    def push(self, bits: int, valid: int, n: int, rng: random.Random, rate: int = R2G5) -> None:
         if self.invert:
             bits ^= valid
         if self.ber:
@@ -39,19 +46,64 @@ class _Wire:
                 if rng.random() < self.ber and valid >> k & 1:
                     bits ^= 1 << k
                     self.bit_errors += 1
-        self.buf |= (bits & valid) << self.nb
-        self.vbuf |= valid << self.nb
-        self.nb += n
+        if not self.segs or self.segs[-1][0] != rate:
+            self.segs.append([rate, 0, 0, 0])
+        s = self.segs[-1]
+        s[1] |= (bits & valid) << s[3]
+        s[2] |= valid << s[3]
+        s[3] += n
 
-    def pop(self, n: int) -> tuple[int, int]:
-        if self.nb < n:
-            self.underflows += 1
-            self.nb = n  # missing bits come out as idle
+    def pop(self, n: int, rng: random.Random, rate: int = R2G5) -> tuple[int, int]:
+        if self.segs and not self.credit:
+            s = self.segs[0]
+            if s[0] == rate and s[3] >= n:
+                return self._take(s, n)
+        # the rate changes inside this piece of line time, or the wire is empty
+        u = BIT_UNITS[rate]
+        if self.credit >= n * u:
+            self.credit -= n * u
+            return 0, 0
+        out = val = 0
+        g = 2 if rate == R64G else 1       # keep the two bits of a PAM4 level together
+        carry = self.credit + self.spare   # units of line time taken from the wire and not delivered
+        pos = carry // (g * u) * g         # bits delivered so far (idle for the credit)
+        carry -= pos * u
+        self.credit = self.spare = 0
+        while True:
+            if pos >= n:
+                self.spare = carry
+                return out, val
+            while self.segs and not self.segs[0][3]:
+                self.segs.popleft()
+            if not self.segs:
+                self.underflows += 1       # missing bits come out as idle
+                return out, val
+            s = self.segs[0]
+            if s[0] == rate:
+                k = min(s[3], n - pos)
+                bits, valid = self._take(s, k)
+            else:
+                us, need = BIT_UNITS[s[0]], (n - pos) * u - carry
+                b = -(-need // us)
+                b = min(s[3], b + (b & 1 if s[0] == R64G else 0))      # whole PAM4 levels
+                _, seen = self._take(s, b)
+                k = min(n - pos, (carry + b * us) // (g * u) * g)
+                carry += b * us - k * u
+                if pos + k == n:
+                    self.credit, carry = carry, 0
+                valid = (1 << k) - 1 if seen else 0
+                bits = rng.getrandbits(k) & valid if k else 0
+            out |= bits << pos
+            val |= valid << pos
+            pos += k
+
+    @staticmethod
+    def _take(s: list[int], n: int) -> tuple[int, int]:
         m = (1 << n) - 1
-        out = (self.buf & m, self.vbuf & m)
-        self.buf >>= n
-        self.vbuf >>= n
-        self.nb -= n
+        out = s[1] & m, s[2] & m
+        s[1] >>= n
+        s[2] >>= n
+        s[3] -= n
         return out
 
 
@@ -124,24 +176,25 @@ class LinkChannel:
         return self._wire(side, lane) is not None
 
     # -------- data
-    def push(self, side: str, lane: int, bits: int, valid: int, n: int) -> None:
+    def push(self, side: str, lane: int, bits: int, valid: int, n: int, rate: int = R2G5) -> None:
         w = self._wire(side, lane)
         if w is not None:
-            (self.wire_ab if side == "a" else self.wire_ba)[w].push(bits, valid, n, self.rng)
+            (self.wire_ab if side == "a" else self.wire_ba)[w].push(bits, valid, n, self.rng, rate)
 
-    def pop(self, side: str, lane: int, n: int) -> tuple[int, int]:
+    def pop(self, side: str, lane: int, n: int, rate: int = R2G5) -> tuple[int, int]:
         w = self._wire(side, lane)
         if w is None:
             return 0, 0
-        return (self.wire_ba if side == "a" else self.wire_ab)[w].pop(n)
+        return (self.wire_ba if side == "a" else self.wire_ab)[w].pop(n, self.rng, rate)
 
     # -------- time: a side that owns the clock calls advance(); listeners run their side
-    def add_listener(self, fn: Callable[[int], None]) -> None:
+    def add_listener(self, fn: Callable[[float], None]) -> None:
         self._listeners.append(fn)
 
-    def advance(self, nbits: int) -> None:
+    def advance(self, ticks: float) -> None:
+        """`ticks` (4 ns each) of line time have passed."""
         for fn in self._listeners:
-            fn(nbits)
+            fn(ticks)
 
     @property
     def underflows(self) -> int:
@@ -159,13 +212,17 @@ class DirectPort:
     def __init__(self, channel: LinkChannel, side: str, num_lanes: int) -> None:
         self.ch, self.side, self.num_lanes = channel, side, num_lanes
         self._detect: list[bool] | None = None
+        self.rate = R2G5
+
+    def set_rate(self, rate: int) -> None:
+        self.rate = rate
 
     def rx_chunk(self, n: int) -> list[tuple[int, int]]:
-        return [self.ch.pop(self.side, i, n) for i in range(self.num_lanes)]
+        return [self.ch.pop(self.side, i, n, self.rate) for i in range(self.num_lanes)]
 
     def tx_chunk(self, chunks: list[tuple[int, int]], n: int) -> None:
         for i, (bits, valid) in enumerate(chunks):
-            self.ch.push(self.side, i, bits, valid, n)
+            self.ch.push(self.side, i, bits, valid, n, self.rate)
 
     def start_detect(self) -> None:
         self._detect = [self.ch.receiver_present(self.side, i) for i in range(self.num_lanes)]

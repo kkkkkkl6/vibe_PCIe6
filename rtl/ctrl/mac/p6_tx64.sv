@@ -9,7 +9,8 @@
 //          is the identifier, symbols 1-6 come from ts_sym_i per Lane, symbol 7/15 is the XOR of
 //          symbols 0-6, or a DC Balance symbol 00h / FFh (unscrambled) when the running DC Balance at
 //          the start of the TS is > +47 / < -47
-//   EIEOS  2 words, 8 x 00h then 8 x FFh (Table 4-38); the LFSR is re-seeded after it (§4.2.2.4).
+//   EIEOS  2 words, 8 x 00h then 8 x FFh (Table 4-38); the LFSR is re-seeded after it (§4.2.2.4). Before TS
+//          four back to back while eieos4_i is 1 (EIEOSQ on entry to Recovery.RcvrLock from Recovery.Speed).
 //          Sent before the first TS when eieos_req_i was pulsed, after every 32 TS (§4.2.5.3), and
 //          to end a Data Stream at its Ordered Set slot (§4.2.3.4.5)
 //   SDS    4 words: two SDS Ordered Sets (Table 4-43) to start a Data Stream (§4.2.5.7)
@@ -32,6 +33,7 @@ module p6_tx64
     input  logic [NL-1:0]           lane_on_i,
     input  logic [NL-1:0][47:0]     ts_sym_i,     // symbols 1-6 of the TS (byte 0 = symbol 1)
     input  logic                    eieos_req_i,  // pulse: an EIEOS goes before the next TS
+    input  logic                    eieos4_i,     // level: an EIEOSQ is four EIEOS (§4.2.5.3)
     input  logic                    ts_cnt_clr_i, // pulse: restart the count of 32 TS (§4.2.5.3)
     input  logic                    precode_i,
     input  logic [NL-1:0][3:0]      logical_i,
@@ -131,8 +133,8 @@ module p6_tx64
         unit = U_SKP;
         ulen = 6'd5;
         skp_pend_d = 1'b0;
-        if (mode_i == TX_FLIT && unit_q == U_SDS) begin
-          stream_d = 1'b1;       // flits follow the SKP after the SDS pair
+        if (unit_q == U_SDS) begin
+          stream_d = 1'b1;       // flits follow the SKP after the SDS pair, also when the mode has changed since
           flits_d = '0;
         end
       end else if (mode_i == TX_FLIT) begin
@@ -144,7 +146,7 @@ module p6_tx64
         ulen = 6'd5;
       end else if (eieos_pend_d || ts_cnt_d >= 6'd32) begin
         unit = U_EIEOS;
-        ulen = 6'd2;
+        ulen = eieos4_i ? 6'd8 : 6'd2;
         eieos_pend_d = 1'b0;
         was_stream_d = 1'b0;
       end else begin
@@ -162,6 +164,10 @@ module p6_tx64
   // ---- the flit being sent, shifted down one word (8 x width bytes) per word
   logic [8*256-1:0] flit_sr_q, flit_cur;
   assign flit_cur = (start && unit == U_FLIT) ? flit_i : flit_sr_q;
+  // the bytes of one word are among the lowest 8 x NL of the flit: byte (symbol k, logical Lane) = k x width + Lane
+  localparam int unsigned IW = 3 + $clog2(NL);
+  logic [64*NL-1:0] flit_beat;
+  assign flit_beat = flit_cur[64*NL-1:0];
   assign flit_take_o = start && unit == U_FLIT;
 
   // ---- symbols and how each is coded, per Lane
@@ -223,9 +229,9 @@ module p6_tx64
           kind[l][7] = dcb ? PK_RAW : ((mode == TX_TS0) ? PK_HALF : PK_SCR);
         end
         U_EIEOS: begin
-          sym[l] = (widx == 0) ? 64'h0 : '1;
+          sym[l] = widx[0] ? '1 : 64'h0;
           adv[l] = '0;
-          init[l] = (widx == 0) ? 8'h00 : 8'h80;   // re-seed after the last symbol
+          init[l] = widx[0] ? 8'h80 : 8'h00;   // re-seed after the last symbol
         end
         U_SDS: sym[l] = {2{32'hC6C6C6B1}};
         U_EIOS: sym[l] = {4{16'hF00F}};
@@ -236,7 +242,7 @@ module p6_tx64
           else sym[l] = (mode == TX_TS0) ? {8{8'hF0}} : lfsr_payload(par_q[l], lfsr[l]);
         end
         U_FLIT: begin
-          for (int k = 0; k < 8; k++) sym[l][8*k+:8] = flit_cur[8*(k*(1 << wlog2_i) + int'(logical_i[l]))+:8];
+          for (int k = 0; k < 8; k++) sym[l][8*k+:8] = flit_beat[8*IW'((k << wlog2_i) + int'(logical_i[l]))+:8];
           scr[l] = '1;
           for (int k = 0; k < 8; k++) kind[l][k] = PK_SCR;
         end
@@ -330,7 +336,7 @@ module p6_tx64
       blocks_q     <= blocks_d;
       ts_cnt_q     <= ts_cnt_d;
       was_stream_q <= was_stream_d;
-      flit_sr_q    <= flit_cur >> (64 << wlog2_i);
+      for (int w = 0; w <= $clog2(NL); w++) if (wlog2_i == 3'(w)) flit_sr_q <= flit_cur >> (64 << w);
       for (int l = 0; l < int'(NL); l++) begin
         // Data Parity: even parity of the scrambled Data Block bits, from the last SDS / SKP; cleared in
         // Electrical Idle, so also in Recovery.Speed (§4.2.8.2)
@@ -366,19 +372,21 @@ module p6_tx64
       // unit lengths (whole 16-byte Blocks, SKP 40 bytes, a flit 256 / width bytes per Lane)
       case (unit_q)
         U_EI:    assert (ulen_q == 6'd1 || ulen_q == EI_MIN);
-        U_TS, U_EIEOS, U_EIOS: assert (ulen_q == 6'd2);
+        U_TS, U_EIOS: assert (ulen_q == 6'd2);
+        U_EIEOS: assert (ulen_q == 6'd2 || (ulen_q == 6'd8 && !skp_pend_q));
         U_SDS:   assert (ulen_q == 6'd4);
         U_SKP:   assert (ulen_q == 6'd5);
         default: assert (ulen_q == 6'd32 >> f_wl);
       endcase
-      // at most 32 TS between EIEOS (§4.2.5.3); a SKP at least every SKP_BLOCKS Blocks (+ the SDS pair and an EIOS)
+      // at most 32 TS between EIEOS (§4.2.5.3); a SKP starts at most SKP_BLOCKS + 5 = 750 Blocks after the one
+      // before (§4.2.8.4: four EIEOS from SKP_BLOCKS - 1 on, then the SDS pair); + 1 for an EIOS
       assert (ts_cnt_q <= 6'd32);
-      assert (32'(blocks_q) <= SKP_BLOCKS + 3);
-      if (unit_q == U_EIOS) assert (32'(blocks_q) <= SKP_BLOCKS + 2);
-      // helper invariants: a TS / EIEOS starts only below the SKP limit, an SDS at most at it; the
+      assert (32'(blocks_q) <= SKP_BLOCKS + 6);
+      if (unit_q == U_EIOS || unit_q == U_SKP) assert (32'(blocks_q) <= SKP_BLOCKS + 5);
+      // helper invariants: a TS / EIEOS starts only below the SKP limit, an SDS at most 3 above it; the
       // counter stays 0 in a Data Stream; a pending SKP follows the SDS pair or the EIEOS that ended one
       if (unit_q == U_TS || unit_q == U_EIEOS) assert (32'(blocks_q) < SKP_BLOCKS);
-      if (unit_q == U_SDS) assert (32'(blocks_q) <= SKP_BLOCKS);
+      if (unit_q == U_SDS) assert (32'(blocks_q) <= SKP_BLOCKS + 3);
       if (stream_q && unit_q == U_FLIT) assert (blocks_q == 0);
       if (skp_pend_q) assert (unit_q == U_SDS || unit_q == U_EIEOS);
       // an Ordered Set slot after exactly os_flits flits of a Data Stream (Table 4-21)
@@ -397,6 +405,8 @@ module p6_tx64
     if (f_past && rst_n && $past(rst_n)) begin
       if (unit_q == U_EI) assert ($past(unit_q) inside {U_EI, U_EIOS});
       if ($past(unit_q) == U_EIOS) assert (unit_q inside {U_EIOS, U_EI});
+      // the SKP after an SDS pair starts a Data Stream (§4.2.3.1.6), whatever the mode is by then
+      if ($past(unit_q) == U_SDS && unit_q == U_SKP) assert (stream_q);
     end
   end
 `endif

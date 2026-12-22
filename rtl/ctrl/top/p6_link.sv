@@ -41,6 +41,9 @@ module p6_link
     input  logic [NUM_LANES-1:0]     rx_elec_idle,
     input  logic [3*NUM_LANES-1:0]   rx_status,
     input  logic                     pclk_change_ok,
+    output logic                     pclk_change_ack,
+    output logic [4:0]               pclk_sel,       // PCLK generator: rate asked for (PCLK Rate codes)
+    input  logic [4:0]               pclk_cur,       // ... and the rate PCLK runs at
     // TLP bytes of Payload Flits
     input  logic                     tx_tlp_valid,
     input  logic [8*236-1:0]         tx_tlp,
@@ -56,6 +59,7 @@ module p6_link
     output logic [31:0]              rx_ofc,
     // directed by higher layers
     input  logic                     retrain_req,    // go to Recovery (Retrain Link or similar)
+    input  logic                     speed_req,      // go to the highest common rate (level)
     input  logic                     hot_reset_req,  // Downstream Port: Hot Reset
     // status
     output ltssm_t                   ltssm_state,
@@ -113,11 +117,15 @@ module p6_link
       .rx_elec_idle    (rx_elec_idle),
       .rx_status       (rx_status),
       .pclk_change_ok  (pclk_change_ok),
+      .pclk_change_ack (pclk_change_ack),
+      .pclk_sel        (pclk_sel),
+      .pclk_cur        (pclk_cur),
       .tx_flit         (tx_flit),
       .tx_flit_take    (tx_take),
       .rx_flit         (rx_flit),
       .rx_flit_valid   (rx_flit_valid),
       .retrain         (retrain),
+      .speed_req       (speed_req),
       .hot_reset_req   (hot_reset_req),
       .idle_hs         (idle_hs),
       .hot_reset       (hot_reset),

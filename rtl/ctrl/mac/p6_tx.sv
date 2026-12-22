@@ -115,6 +115,10 @@ module p6_tx
   // (8 x width bytes) per word, so the bytes of the current word are always at the bottom.
   logic [8*256-1:0] flit_sr_q, flit_cur;
   assign flit_cur = (start && unit == U_FLIT) ? flit_i : flit_sr_q;
+  // the bytes of one word are among the lowest 8 x NL of the flit: byte (symbol k, logical Lane) = k x width + Lane
+  localparam int unsigned IW = 3 + $clog2(NL);
+  logic [64*NL-1:0] flit_beat;
+  assign flit_beat = flit_cur[64*NL-1:0];
   assign flit_take_o = tick_i && start && unit == U_FLIT;
 
   always_comb begin
@@ -150,7 +154,7 @@ module p6_tx
         // symbol b of logical lane l is byte b * width + l of this word
         for (int l = 0; l < int'(NL); l++) begin
           for (int b = 0; b < 8; b++) begin
-            bytes[l][8*b+:8] = flit_cur[8*((b<<wlog2_i)+32'(logical_i[l]))+:8];
+            bytes[l][8*b+:8] = flit_beat[8*IW'((b<<wlog2_i)+32'(logical_i[l]))+:8];
           end
         end
       end
@@ -243,7 +247,9 @@ module p6_tx
         mode_q     <= mode;
         on_q       <= on;
         link_pad_q <= link_pad;
-        if (unit == U_FLIT) flit_sr_q <= flit_cur >> (64 << wlog2_i);  // next word's bytes to the bottom
+        if (unit == U_FLIT) begin  // next word's bytes to the bottom
+          for (int w = 0; w <= $clog2(NL); w++) if (wlog2_i == 3'(w)) flit_sr_q <= flit_cur >> (64 << w);
+        end
         link_q     <= link;
         lpad_q     <= lpad;
         lnum_q     <= lnum;

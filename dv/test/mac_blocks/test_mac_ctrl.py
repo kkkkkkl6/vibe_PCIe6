@@ -413,7 +413,9 @@ class Partner:
         # Recovery / Hot Reset behavior (M8)
         self.l0_ts1 = False       # send TS1 in L0 (the partner entered Recovery)
         self.rl = "ts1"           # Recovery.RcvrLock: "ts1", "silent", "lane0" (one lane only)
-        self.rc = "ts2"           # Recovery.RcvrCfg: "ts2", "ts1" (no progress)
+        self.rc = "ts2"           # Recovery.RcvrCfg: "ts2", "ts1" (no progress), "hr_early" (10 TS2, then TS1, all
+        #                           with the Hot Reset bit: the partner is in Hot Reset already)
+        self.rc_n = 0             # ... TS sent there on lane 0
         self.rc_hr = False        # Hot Reset bit in the TS2 of Recovery.RcvrCfg
         self.ri = "flits"         # Recovery.Idle: "flits", "silent", "hr_ts1", "pad"
         self.hr_send = True       # Hot Reset: send TS1 with the Hot Reset bit
@@ -452,6 +454,9 @@ class Partner:
         if st == "RC":
             if self.rc == "idle" or (self.rc == "lane0" and lane != 0):
                 return None
+            if self.rc == "hr_early":
+                self.rc_n += lane == 0
+                return ts_pack(int(self.rc_n <= 10), LINK, lane, self.rid(), ctrl=1)
             return ts_pack(int(self.rc != "ts1"), LINK, lane, self.rid(), ctrl=int(self.rc_hr))
         if st == "RI":
             if self.ri == "hr_ts1":
@@ -541,7 +546,8 @@ async def ltssm_env(dut, partner: Partner, det_masks: list[int], log: list, hs: 
         if st == "RC" and (len(log) < 2 or log[-2] != "RC"):
             partner.rc_at = len(log)
         dk_rc = st == "RC" and len(log) - getattr(partner, "rc_at", 0) >= partner.dk_delay
-        dut.deskew_ok_i.value = int(st == "COMPLETE" or dk_rc)
+        # deskew before the end of Recovery.RcvrCfg is a rule of 8b/10b only (§4.2.7.4.4): never done here above 2.5 GT/s
+        dut.deskew_ok_i.value = int(st == "COMPLETE" or (dk_rc and rate == 0))
 
 
 def _p0_seen(self):
@@ -554,7 +560,8 @@ Partner.p0_seen = _p0_seen
 async def ltssm_reset(dut):
     for s in ("phy_ready_i", "pwr_ok_i", "det_done_i", "det_mask_i", "rx_idle_i", "ts_valid_i", "ts_i",
               "deskew_ok_i", "idle_flit_i", "bad_flit_i", "idle_word_i", "ts_sent_i", "flit_sent_i", "idle_sent_i",
-              "retrain_i", "hot_reset_req_i", "rx_eios_i", "speed_req_i", "eq32_done_i", "eq64_done_i"):
+              "retrain_i", "hot_reset_req_i", "rx_eios_i", "speed_req_i", "eq32_done_i", "eq64_done_i",
+              "frame_err_i"):
         getattr(dut, s).value = 0
     dut.rx_idle_i.value = 0xF
     dut.rate_ok_i.value = 1
@@ -945,6 +952,15 @@ async def ltssm_speed(dut):
         assert mon.seq[ri]["flits"] >= (8 if new == 5 else 4), f"{mon.seq[ri]['flits']} IDLE Flits sent"
 
     # ---- 1. the partner asks for 32 GT/s, then for 64 GT/s. The transmitters go idle after the receivers
+    clr: list[tuple[str, bool]] = []
+
+    async def watch_clr():
+        while True:
+            await FallingEdge(dut.clk)
+            await Timer(500, unit="ps")
+            if int(dut.ts_cnt_clr_o.value):
+                clr.append((ST[int(dut.state_o.value)], int(dut.ts_valid_i.value) != 0))
+    watch = cocotb.start_soon(watch_clr())
     p = Partner(dut, rate=0x3F)
     p.tx_lag = 40
     log, mon, env = await _speed_start(dut, p)
@@ -961,6 +977,18 @@ async def ltssm_speed(dut):
         n0 = await _change(dut, log, mon, ask)
         check_change(mon, n0, old, new)
         assert int(dut.want_rate_o.value) == new and int(dut.link_up_o.value) == 1
+    # the count of 32 TS restarts with the first TS2 received in each of these states, once (§4.2.5.3)
+    assert clr == [("COMPLETE", True)] + [("RC", True)] * 4, clr
+    watch.cancel()
+    # a Framing Error in L0 starts Recovery at once (§4.2.3.2)
+    dut.frame_err_i.value = 1
+    n0 = len(mon.seq)
+    await ClockCycles(dut.clk, 1)
+    dut.frame_err_i.value = 0
+    await ClockCycles(dut.clk, 2)
+    assert log[-1] == "RL", f"{log[-1]} after a Framing Error"
+    await _until(dut, log, lambda: mon.seq[-1]["st"] == "L0", 20_000, "L0")
+    assert mon.path(n0) == ["RL", "RC", "RI", "L0"] and int(dut.want_rate_o.value) == 5, mon.path(n0)
     # ---- 2. the present rate fails: 64 -> 32 -> 2.5 GT/s, each after 24 ms (§4.2.7.4.1); idle 6 us or more.
     #         The second time the receive lanes show nothing: idle is inferred after 2000 / 16000 UI
     p.dead = {4, 5}
@@ -1050,6 +1078,28 @@ async def ltssm_speed(dut):
     dut.retrain_i.value = 0
     assert mon.path(n0) == ["RL", "RC", "RI", "HR", "DQ"], mon.path(n0)
     assert int(dut.want_rate_o.value) == 0, "Detect must be at 2.5 GT/s"
+    env.kill()
+    mon.stop()
+    # ---- 8. the partner goes to Hot Reset after 10 TS2, before this port has sent its 16: the eight TS2 count
+    #         as received (§4.2.7.4.4), and Recovery.Idle is passed without a flit
+    p = Partner(dut)
+    log, mon, env = await _speed_start(dut, p)
+    await _change(dut, log, mon, lambda: setattr(dut.speed_req_i, "value", 1))
+    dut.speed_req_i.value = 0
+    p.rc = "hr_early"
+    modes: list[int] = []
+
+    async def idle_modes():
+        while True:
+            await FallingEdge(dut.clk)
+            if ST[int(dut.state_o.value)] == "RI":
+                modes.append(int(dut.tx_mode_o.value))
+    watch = cocotb.start_soon(idle_modes())
+    n0 = await _change(dut, log, mon, retrain, end="HR", limit=5_000)
+    dut.retrain_i.value = 0
+    watch.cancel()
+    assert mon.path(n0) == ["RL", "RC", "RI", "HR"] and mon.seq[n0 + 1]["ts"] >= 16, mon.seq[n0:]
+    assert modes and set(modes) == {TX_TS1}, f"sent in Recovery.Idle on the way to Hot Reset: {modes}"
     env.kill()
     mon.stop()
 

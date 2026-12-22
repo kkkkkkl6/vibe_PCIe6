@@ -78,7 +78,8 @@ module p6_rx_data
   /* verilator lint_on PINCONNECTEMPTY */
 
   // ---- this word's bytes in flit order: byte b * width + l comes from logical lane l, symbol b
-  logic [8*128-1:0] chunk;
+  localparam int unsigned IW = 3 + $clog2(NL);
+  logic [64*NL-1:0] chunk;
   logic all_zero;
   always_comb begin
     chunk = '0;
@@ -87,7 +88,7 @@ module p6_rx_data
       for (int b = 0; b < 8; b++) begin
         logic [7:0] got;
         got = word_i[l][b].d ^ (plain_i ? 8'h00 : ks[8*b+:8]);
-        if (mask_i[l]) chunk[8*((b<<wlog2_i)+32'(logical_i[l]))+:8] = got;
+        if (mask_i[l]) chunk[8*IW'((b<<wlog2_i)+32'(logical_i[l]))+:8] = got;
         if (mask_i[l] && got != 8'h00) all_zero = 1'b0;
       end
     end
@@ -96,11 +97,19 @@ module p6_rx_data
   // ---- flit assembly: shift down by one word, new bytes at the top
   logic [4:0] fw_q;  // word index inside the current flit
   logic [5:0] flit_words;
-  logic [8*256-1:0] asm_q, asm_d;
+  logic [8*256-1:0] asm_d;
+  logic [8*256-1:64] asm_q;  // the lowest word is complete only together with the last one
   logic last;
   assign flit_words = 6'd32 >> wlog2_i;
   assign last = 6'(fw_q) == flit_words - 6'd1;
-  assign asm_d = (asm_q >> (64 << wlog2_i)) | ({chunk, 1024'b0} << (1024 - (64 << wlog2_i)));
+  logic [$clog2(NL):0][8*256-1:0] asm_w;  // for each Link width
+  for (genvar w = 0; w <= $clog2(NL); w++) begin : g_asm
+    assign asm_w[w] = {chunk[(64<<w)-1:0], asm_q[8*256-1:64<<w]};
+  end
+  always_comb begin
+    asm_d = asm_w[0];
+    for (int w = 1; w <= $clog2(NL); w++) if (wlog2_i == 3'(w)) asm_d = asm_w[w];
+  end
 
   logic is_idle;
   assign is_idle = asm_d[0+:8*242] == '0 && asm_d[8*242+:8*14] == idle_tail_i;
@@ -133,7 +142,7 @@ module p6_rx_data
         end
         if (data_word) begin
           if (flit_mode_i) begin
-            asm_q <= asm_d;
+            asm_q <= asm_d[8*256-1:64];
             if (!skp_i && last) begin
               fw_q         <= '0;
               flit_o       <= asm_d;

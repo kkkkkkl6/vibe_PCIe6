@@ -26,7 +26,8 @@
 // is reported when either half is valid, from the valid half (half 0 first). After recover_i TS
 // are ignored until an EIEOS (§4.2.3.1.6).
 // Deskew output: every word but SKP words, decoded (sym_t.k = 1 outside the Data Stream), marked at
-// the first word of an EIEOS, with its arrival time in symbol times (word count x 8 + offset).
+// the first word after an EIEOS or a group of back-to-back EIEOS (so a Lane that locks on the last one
+// marks the same word as the others), with its arrival time in symbol times (word count x 8 + offset).
 module p6_rx64_lane
   import p6_mac_pkg::*;
 (
@@ -116,6 +117,7 @@ module p6_rx64_lane
   logic [5:0] fw_q;
   logic sds_seen_q;
   logic ign_ts_q;
+  logic mk_q;                    // the last unit (SKP not counted) is an EIEOS
 
   function automatic logic m5(input logic [63:0] w, input logic [63:0] pat);
     int n;
@@ -304,6 +306,7 @@ module p6_rx64_lane
       flits_q    <= '0;
       fw_q       <= 6'd8;
       sds_seen_q <= 1'b0;
+      mk_q       <= 1'b0;
       ign_ts_q   <= 1'b0;
       h0_q       <= '0;
       h0dc_q     <= 1'b0;
@@ -335,7 +338,10 @@ module p6_rx64_lane
         stream_q   <= 1'b0;
         sds_seen_q <= 1'b0;
         ign_ts_q   <= 1'b0;
+        mk_q       <= realign;
       end else if (dec_v) begin
+        if (eieos_ev) mk_q <= 1'b1;
+        else if (unit_start && ut != R_EIEOS && ut != R_SKP) mk_q <= 1'b0;
         ut_q  <= ut;
         tsk_q <= tsk;
         // SKP length: after its first chunk, a chunk of SKP_END or the 5th chunk means one more
@@ -382,7 +388,7 @@ module p6_rx64_lane
   assign skp_o         = dec_v && skp_end;
   assign framing_err_o = dec_v && frame_err;
   assign out_valid_o   = dec_v && ut != R_SKP;
-  assign out_marker_o  = ut == R_EIEOS && pos_q == 3'd0;
+  assign out_marker_o  = mk_q && unit_start && ut != R_EIEOS && ut != R_SKP;
   assign out_stamp_o   = {cnt_q[7:0], 3'b000} + 11'(off_q[4:2]);
   always_comb begin
     for (int k = 0; k < 8; k++) out_o[k] = '{err: 1'b0, k: ut != R_FLIT, d: dec[8*k+:8]};

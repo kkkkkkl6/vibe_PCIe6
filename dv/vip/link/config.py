@@ -20,6 +20,7 @@ SPEC_TIMEOUTS_US = {
     "cfg_2ms": 2_000,          # other Configuration substates, Recovery.Idle, Hot Reset
     "rcv_lock": 24_000,        # Recovery.RcvrLock
     "rcv_cfg": 48_000,         # Recovery.RcvrCfg
+    "rcv_speed": 48_000,       # Recovery.Speed
     "ei_infer": 128,           # L0: Electrical Idle inferred (§4.2.5.4)
 }
 FAST_TIMEOUTS_US = {
@@ -31,6 +32,7 @@ FAST_TIMEOUTS_US = {
     "cfg_2ms": 40,
     "rcv_lock": 200,
     "rcv_cfg": 400,
+    "rcv_speed": 400,
     "ei_infer": 16,
 }
 
@@ -47,6 +49,8 @@ class LinkConfig:
     name: str = ""
     flit_mode: bool = True                   # advertise Flit Mode Supported (TS symbol 4 bit 0)
     link_speeds: int = LinkSpeeds.UPTO_64G   # advertised Supported Link Speeds
+    enh_link: int = 0b10                     # Enhanced Link Behavior Control sent when 32 GT/s or more is
+                                             # advertised (Table 4-25): 10b No Equalization Needed, 00b full EQ
     link_number: int = 0                     # Downstream Port only
     lane_reversal: bool = True               # optional lane reversal supported (§4.2.5.11)
     fast_sim: bool = True

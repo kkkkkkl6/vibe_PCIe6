@@ -46,6 +46,14 @@ UNITS := \
   p6_tl_rx:rtl/ctrl/tl/tl.f \
   p6_core:rtl/ctrl/top/p6_core.f
 
+# Synthesis in parts (PART = blocks, link or core), for the parallel CI jobs. Without PART: every unit.
+SYN_LINK := $(filter p6_link:%,$(UNITS))
+SYN_CORE := $(filter p6_core:%,$(UNITS))
+SYN_blocks := $(filter-out $(SYN_LINK) $(SYN_CORE),$(UNITS))
+SYN_link := $(SYN_LINK)
+SYN_core := $(SYN_CORE)
+SYN_UNITS = $(if $(PART),$(or $(SYN_$(PART)),$(error unknown PART $(PART))),$(UNITS))
+
 # Testbench-only modules: linted, not synthesized.
 TB_UNITS := \
   p6_fields_xcheck:dv/test/fields/fields.f \
@@ -134,7 +142,7 @@ formal:
 
 syn:
 	@mkdir -p $(BUILD)/syn
-	@for u in $(UNITS); do \
+	@for u in $(SYN_UNITS); do \
 	  top=$${u%%:*}; fl=$${u#*:}; \
 	  echo "[syn] yosys $$top"; \
 	  yosys -q -l $(BUILD)/syn/$$top.log -p "plugin -i slang; read_slang --max-constexpr-steps 200000000 -f $$fl --top $$top; synth -top $$top; tee -o $(BUILD)/syn/$$top.stat stat; check -assert"; \

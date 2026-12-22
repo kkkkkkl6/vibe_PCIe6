@@ -6,14 +6,14 @@ Normative sentences (must / shall / required / not permitted) extracted from PCI
 
 | Priority | Requirements | With a test |
 |---|---|---|
-| P0 | 1206 | 71 |
-| P1 | 616 | 0 |
+| P0 | 1206 | 95 |
+| P1 | 626 | 16 |
 | P2 | 358 | 0 |
-| P3 | 193 | 0 |
+| P3 | 183 | 0 |
 | later | 1489 | 0 |
 | PHY | 185 | 0 |
 | out | 328 | 0 |
-| **Total** | **4375** | **71** |
+| **Total** | **4375** | **111** |
 
 ## Per chapter
 
@@ -21,7 +21,7 @@ Normative sentences (must / shall / required / not permitted) extracted from PCI
 |---|---|---|---|---|---|---|---|---|
 | 2 | 314 | 144 | 16 | 76 | 27 | 0 | 3 | 0 |
 | 3 | 43 | 0 | 0 | 30 | 0 | 0 | 0 | 0 |
-| 4 | 406 | 182 | 40 | 54 | 73 | 0 | 194 | 0 |
+| 4 | 406 | 192 | 40 | 44 | 73 | 0 | 194 | 0 |
 | 5 | 0 | 0 | 244 | 0 | 4 | 0 | 1 | 0 |
 | 6 | 46 | 145 | 26 | 0 | 655 | 0 | 130 | 0 |
 | 7 | 397 | 145 | 32 | 33 | 481 | 0 | 0 | 0 |

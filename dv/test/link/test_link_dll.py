@@ -27,7 +27,6 @@ import random
 import cocotb
 import pytest
 import pyuvm
-from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, RisingEdge
 from pyuvm import ConfigDB, uvm_env, uvm_test
 
@@ -36,10 +35,10 @@ from dv.vip.link.channel import ChannelConfig, LinkChannel
 from dv.vip.link.config import LinkConfig, Role
 from dv.vip.link.flitlink import DL_ACTIVE, FC_TYPES, FlitLink, FlitLinkConfig
 from dv.vip.pipe.agents import LinkPartnerComp, PipePhyAgent
+from dv.vip.pipe.pclk import start_pclk
 from dv.vip.pipe.pipe_if import PipeIf
 from refmodel import fields
 
-PCLK_NS = 16
 MAX_CYCLES = 120_000
 DUT_SHARED_FC = {"P": (32, 256), "NP": (32, 4), "CPL": (32, 256)}   # p6_dll defaults
 DUT_FEATURES = 0x000001
@@ -143,7 +142,8 @@ class LinkDll(uvm_test):
     async def run_phase(self):
         self.raise_objection()
         dut = cocotb.top
-        cocotb.start_soon(Clock(dut.pclk, PCLK_NS, unit="ns").start())
+        start_pclk(dut)
+        dut.speed_req.value = 0
         dut.rst_n.value = 0
         dut.tx_tlp_valid.value = 0
         dut.tx_tlp.value = 0

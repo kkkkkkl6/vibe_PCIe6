@@ -18,7 +18,7 @@ async def _setup(dut):
     """Clock, all inputs at rest, monitor running, Reset# released, PhyStatus dropped (in P1)."""
     cocotb.start_soon(Clock(dut.pclk, 16, unit="ns").start())
     for name in ("tx_detect_rx", "tx_data", "tx_data_valid", "rx_standby", "rx_data", "rx_clk", "rx_valid",
-                 "rx_elec_idle", "rx_status", "pclk_change_ok", "rate", "pclk_rate"):
+                 "rx_elec_idle", "rx_status", "pclk_change_ok", "pclk_change_ack", "rate", "pclk_rate"):
         getattr(dut, name).value = 0
     dut.tx_elec_idle.value = 0xF         # Electrical Idle, as it must be in P1
     dut.width.value = 3
@@ -154,7 +154,138 @@ async def txdatavalid_stuck(dut):
     assert _has(mon, "PIPE-TXV"), mon.errors
 
 
+async def _rate(dut, rate: int, pclk_rate: int, standby: int = 1):
+    """A legal Rate change in P0 up to PclkChangeOk (PCLK itself stays as it is here)."""
+    dut.tx_elec_idle.value = 0xF
+    dut.rx_standby.value = standby
+    await ClockCycles(dut.pclk, 2)
+    dut.rate.value = rate
+    dut.pclk_rate.value = pclk_rate
+    await ClockCycles(dut.pclk, 3)
+    dut.pclk_change_ok.value = 1
+    await ClockCycles(dut.pclk, 2)
+
+
+async def _rate_end(dut):
+    dut.pclk_change_ack.value = 1
+    await ClockCycles(dut.pclk, 3)
+    dut.pclk_change_ok.value = 0
+    await _pulse_phy_status(dut)
+    await ClockCycles(dut.pclk, 2)
+    dut.pclk_change_ack.value = 0
+    dut.rx_standby.value = 0
+    await ClockCycles(dut.pclk, 2)
+
+
+@cocotb.test()
+async def rate_change_clean(dut):
+    mon = await _setup(dut)
+    strobe = cocotb.start_soon(_toggle_txv(dut, 1000))
+    await _power(dut, P0)
+    for rate, prate in ((4, 3), (5, 4), (0, 0)):
+        await _rate(dut, rate, prate)
+        strobe.cancel()
+        dut.tx_data_valid.value = int(rate != 0)
+        if not rate:
+            strobe = cocotb.start_soon(_toggle_txv(dut, 1000))
+        await _rate_end(dut)
+        await ClockCycles(dut.pclk, 10)
+    assert not mon.errors, mon.errors
+    assert [e.info for e in mon.events if e.kind == "rate_done"] == [4, 5, 0]
+
+
+@cocotb.test()
+async def rate_without_standby(dut):
+    mon = await _setup(dut)
+    await _power(dut, P0)
+    await _rate(dut, 4, 3, standby=0)
+    assert _has(mon, "no RxStandby"), mon.errors
+
+
+@cocotb.test()
+async def rate_wrong_pclk_rate(dut):
+    mon = await _setup(dut)
+    await _power(dut, P0)
+    await _rate(dut, 5, 3)
+    assert _has(mon, "Rate 5 with PCLK Rate 3"), mon.errors
+
+
+@cocotb.test()
+async def rate_while_sending(dut):
+    mon = await _setup(dut)
+    await _power(dut, P0)
+    dut.rx_standby.value = 1
+    dut.tx_elec_idle.value = 0x7
+    await ClockCycles(dut.pclk, 2)
+    dut.rate.value = 4
+    dut.pclk_rate.value = 3
+    await ClockCycles(dut.pclk, 3)
+    assert _has(mon, "not in Electrical Idle"), mon.errors
+
+
+@cocotb.test()
+async def rate_twice(dut):
+    mon = await _setup(dut)
+    await _power(dut, P0)
+    await _rate(dut, 4, 3)
+    dut.rate.value = 5
+    dut.pclk_rate.value = 4
+    await ClockCycles(dut.pclk, 3)
+    assert _has(mon, "another command is pending"), mon.errors
+
+
+@cocotb.test()
+async def power_down_in_rate_change(dut):
+    mon = await _setup(dut)
+    await _power(dut, P0)
+    await _rate(dut, 4, 3)
+    dut.power_down.value = P1
+    await ClockCycles(dut.pclk, 3)
+    assert _has(mon, "PowerDown changed during a Rate change"), mon.errors
+
+
+@cocotb.test()
+async def ack_without_ok(dut):
+    mon = await _setup(dut)
+    await _power(dut, P0)
+    dut.rx_standby.value = 1
+    dut.rate.value = 4
+    dut.pclk_rate.value = 3
+    await ClockCycles(dut.pclk, 2)
+    dut.pclk_change_ack.value = 1
+    await ClockCycles(dut.pclk, 3)
+    assert _has(mon, "PclkChangeAck without PclkChangeOk"), mon.errors
+
+
+@cocotb.test()
+async def ack_dropped_early(dut):
+    mon = await _setup(dut)
+    await _power(dut, P0)
+    await _rate(dut, 4, 3)
+    dut.pclk_change_ack.value = 1
+    await ClockCycles(dut.pclk, 3)
+    dut.pclk_change_ack.value = 0
+    await ClockCycles(dut.pclk, 3)
+    assert _has(mon, "dropped before PclkChangeOk"), mon.errors
+
+
+@cocotb.test()
+async def txdatavalid_gap_at_64g(dut):
+    mon = await _setup(dut)
+    strobe = cocotb.start_soon(_toggle_txv(dut, 1000))
+    await _power(dut, P0)
+    await _rate(dut, 5, 4)
+    strobe.cancel()
+    dut.tx_data_valid.value = 1
+    await _rate_end(dut)
+    await ClockCycles(dut.pclk, 5)
+    assert not mon.errors, mon.errors
+    dut.tx_data_valid.value = 0
+    await ClockCycles(dut.pclk, 3)
+    assert _has(mon, "TxDataValid must stay 1"), mon.errors
+
+
 def test_pipe_monitor():
     run_cocotb(filelist="dv/test/vip/tb.f", toplevel="tb_vip_pipe",
                test_module="dv.test.vip.test_pipe_monitor", parameters={"NUM_LANES": 1},
-               build_name="tb_vip_pipe_x1", expect_tests=8)
+               build_name="tb_vip_pipe_x1", expect_tests=17)

@@ -1,7 +1,8 @@
 """Block tests of the MAC receive front end, every output every cycle against a Python model:
 
   p6_rx_align     comma lock on raw bits (§4.2.1.1): random 8b/10b streams at a random bit offset,
-                  Electrical Idle words, unlock requests, polarity changes
+                  Electrical Idle words, unlock requests, polarity changes, lost bits; and TS1 streams after a
+                  false comma at each of the 10 bit positions (RTL and the VIP's LaneRx)
   p6_rx_lane      arrival stamps (two lanes, tb_rx_lane2.sv): the same TS1 stream starts at a different
                   random bit position on each lane; for every TS, the difference of the two stamps
                   must equal the difference of the real arrival times in symbol times (the deskew
@@ -22,7 +23,7 @@ from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
 
 from dv.common.runner import run_cocotb
 from dv.vip.link.codec import COM, ENC, K, PAD, SKP, TS1_ID, TS2_ID
-from dv.vip.link.lane import LaneTx
+from dv.vip.link.lane import LaneRx, LaneTx
 
 COMMAS = (0b1111100, 0b0000011)  # bits a..g of K28.5 with RD- / RD+ (bit 0 = a)
 M80 = (1 << 80) - 1
@@ -32,6 +33,7 @@ M80 = (1 << 80) - 1
 class AlignModel:
     def __init__(self):
         self.prev, self.locked, self.off = 0, False, 0
+        self.stray = None   # bit position (mod 10) of a comma that is not at a symbol boundary
 
     def clock(self, valid, idle, bits, invert, unlock):
         """One PCLK; returns (valid_o, code_o) for the next cycle."""
@@ -39,6 +41,8 @@ class AlignModel:
         old_locked = self.locked
         if unlock:
             self.locked = False
+        if unlock or not old_locked:
+            self.stray = None
         if valid:
             cur = (~bits & M80) if invert else bits
             cat = (cur << 80) | self.prev
@@ -46,6 +50,14 @@ class AlignModel:
             if idle:
                 self.locked = False
             elif old_locked and not unlock:
+                pos = [(k - self.off) % 10 for k in range(80) if (cat >> k) & 0x7F in COMMAS]
+                if 0 in pos:
+                    self.stray = None
+                elif pos and pos[0] == self.stray:      # the second in a row: the lock was wrong
+                    self.locked = False
+                    return out
+                elif pos:
+                    self.stray = pos[0]
                 out = (1, (cat >> self.off) & M80)
             else:
                 for k in range(80):
@@ -66,6 +78,9 @@ def _bitstream(rng: random.Random, nwords: int) -> list[int]:
         sym = COM if rng.random() < 0.1 else rng.choice([rng.randrange(256), rng.randrange(256), SKP, PAD])
         bits |= tx.encode(sym) << nb
         nb += 10
+        if nb > 20 and rng.random() < 0.002:   # some bits are lost: every symbol after it is at a new position
+            n = rng.randrange(1, 10)
+            bits, nb = bits >> n, nb - n
         while nb >= 80:
             words.append(bits & M80)
             bits >>= 80
@@ -103,6 +118,55 @@ async def rx_align_random(dut):
         exp = m.clock(valid, idle, word, inv, unlock)
         compared += 1
     assert compared == len(words)
+
+
+def _false_lock_words(pos: int, invert: bool, link: int, ctrl: int, n_ts: int = 12) -> list[int]:
+    """One false comma `pos` bits before a symbol boundary of the TS1 stream that follows."""
+    tx = LaneTx()
+    bits, nb = 0, 0
+    for sym in (COM, TS1_ID, TS1_ID):                        # valid symbols, then `pos` more alternating bits
+        bits |= tx.encode(sym) << nb
+        nb += 10
+    bits |= (0b0101010101 & ((1 << pos) - 1)) << nb
+    nb += pos
+    ident = TS1_ID
+    for _ in range(n_ts):
+        for sym in [COM, link, PAD, 0, 0x2F, ctrl] + [ident] * 10:
+            code = tx.encode(sym)
+            bits |= (code ^ 0x3FF if invert else code) << nb
+            nb += 10
+    return [(bits >> (80 * i)) & M80 for i in range(nb // 80)]
+
+
+@cocotb.test()
+async def rx_align_false_lock(dut):
+    """After a false comma the lock must move to the real symbol boundary, whatever the bit position."""
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    silent = 0
+    for invert in (False, True):
+        for link, ctrl in ((PAD, 0x80), (PAD, 0), (1, 0)):
+            for pos in range(10):
+                for s in ("valid_i", "idle_i", "bits_i", "invert_i", "unlock_i"):
+                    getattr(dut, s).value = 0
+                dut.rst_n.value = 0
+                await ClockCycles(dut.clk, 2)
+                dut.rst_n.value = 1
+                words = _false_lock_words(pos, invert, link, ctrl)
+                got = []
+                for w in words:
+                    await FallingEdge(dut.clk)
+                    if int(dut.valid_o.value):
+                        got.append(int(dut.code_o.value))
+                    dut.valid_i.value, dut.bits_i.value = 1, w
+                tail = got[-8:]
+                coms = [j for w in tail for j in range(8) if (w >> (10 * j)) & 0x7F in COMMAS]
+                assert len(tail) == 8 and len(coms) == 4, f"no lock: position {pos}, inverted {invert}: {coms}"
+                # the VIP receiver has to do the same
+                rx = LaneRx()
+                syms = [s for w in words for s in rx.push(w, M80, 80)]
+                assert syms[-64:].count(COM) == 4, f"VIP, no lock: position {pos}, inverted {invert}"
+                silent += rx.code_errors == 0 and pos != 0
+    assert silent, "no case where the wrong position decodes without a code error"
 
 
 # =============================================================================== p6_rx_ts_parse
@@ -301,7 +365,7 @@ def test_rx_lane_stamps():
 
 def test_rx_align():
     run_cocotb(filelist="dv/test/mac_blocks/rx_align.f", toplevel="p6_rx_align",
-               test_module="dv.test.mac_blocks.test_rx_front", testcase="rx_align_random", expect_tests=1)
+               test_module="dv.test.mac_blocks.test_rx_front", testcase="rx_align_.*", expect_tests=2)
 
 
 def test_ts_parse():

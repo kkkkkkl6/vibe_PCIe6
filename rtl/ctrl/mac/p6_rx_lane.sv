@@ -2,6 +2,9 @@
 //   RxData (RxCLK) -> async FIFO (elastic buffer) -> PCLK
 //   -> polarity + comma lock (p6_rx_align) -> 8b/10b decode (p6_dec_8b10b)
 //   -> Ordered Set alignment + SKP removal (p6_rx_symalign) -> TS1/TS2 parse (p6_rx_ts_parse)
+// At 32 and 64 GT/s (hs_i) the words go to p6_rx_hs as raw serial bits after the elastic buffer and the
+// polarity found at 2.5 GT/s; the rest of this Lane then sees Electrical Idle. flush_i (rate change) empties
+// the elastic buffer: RxCLK and PCLK change at different times.
 // No clock offset is modeled yet (both ends share the reference clock), so the elastic buffer only
 // crosses clock domains; SKP Ordered Sets are removed in p6_rx_symalign.
 module p6_rx_lane
@@ -17,11 +20,16 @@ module p6_rx_lane
     // control from the LTSSM
     input  logic        pol_en_i,     // polarity may be changed (LinkUp = 0)
     input  logic        pol_clr_i,    // back to normal polarity (Detect)
+    input  logic        hs_i,         // 32 or 64 GT/s
+    input  logic        flush_i,      // a rate change is in progress
     // status
     output logic        idle_o,       // the last word was Electrical Idle
     output logic        locked_o,
     output logic        inverted_o,
     output logic        code_err_o,   // pulse: 8b/10b code error(s) in a word
+    // 32 and 64 GT/s: 8 bits of each 10-bit slice (phy_arch.md §4)
+    output logic        raw_valid_o,
+    output logic [63:0] raw_word_o,
     // TS1 / TS2
     output logic        ts_valid_o,
     output ts_t         ts_o,
@@ -46,14 +54,24 @@ module p6_rx_lane
       .rst_n_o(rx_rst_n)
   );
 
+  // no writes during a rate change; the reader drains what is left
+  logic wr_off;
   /* verilator lint_off PINCONNECTEMPTY */
+  p6_sync_2ff u_flush (
+      .clk   (rx_clk),
+      .rst_n (rx_rst_n),
+      .d_i   (flush_i),
+      .q_o   (wr_off),
+      .meta_o()
+  );
+
   p6_fifo_async #(
       .WIDTH(81),
       .DEPTH(8)
   ) u_ebuf (
       .wr_clk    (rx_clk),
       .wr_rst_n  (rx_rst_n),
-      .wr_valid_i(1'b1),
+      .wr_valid_i(!wr_off),
       .wr_ready_o(),
       .wr_data_i ({rx_idle, rx_data}),
       .rd_clk    (clk),
@@ -68,6 +86,9 @@ module p6_rx_lane
     if (!rst_n) begin
       stamp_q <= '0;
       idle_q  <= 1'b1;
+    end else if (flush_i) begin
+      stamp_q <= '0;  // all Lanes count again from the first word at the new rate
+      idle_q  <= 1'b1;
     end else if (f_valid) begin
       stamp_q <= stamp_q + 4'd1;
       idle_q  <= f_data[80];
@@ -75,8 +96,16 @@ module p6_rx_lane
   end
   assign idle_o = idle_q;
 
+  logic pol_q;
+  logic ln_idle;  // Electrical Idle for the 2.5 GT/s path
+  assign ln_idle = f_data[80] || hs_i || flush_i;
+  assign raw_valid_o = f_valid && hs_i && !flush_i;
+  always_comb begin
+    for (int k = 0; k < 8; k++) raw_word_o[8*k+:8] = f_data[10*k+:8] ^ {8{pol_q}};
+  end
+
   // ---- polarity and symbol lock
-  logic pol_q, pol_flip, unlock;
+  logic pol_flip, unlock;
   logic a_valid;
   logic [79:0] a_code;
   logic [3:0] a_stamp;
@@ -88,7 +117,7 @@ module p6_rx_lane
       .clk     (clk),
       .rst_n   (rst_n),
       .valid_i (f_valid),
-      .idle_i  (f_data[80]),
+      .idle_i  (ln_idle),
       .bits_i  (f_data[79:0]),
       .invert_i(pol_q),
       .unlock_i(unlock),
@@ -164,7 +193,7 @@ module p6_rx_lane
   p6_rx_symalign u_symalign (
       .clk       (clk),
       .rst_n     (rst_n),
-      .flush_i   (unlock || f_valid && f_data[80]),
+      .flush_i   (unlock || f_valid && ln_idle),
       .valid_i   (d_valid),
       .syms_i    (d_syms),
       .stamp_i   (d_stamp),

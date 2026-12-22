@@ -48,6 +48,9 @@ module p6_core
     input  logic [NUM_LANES-1:0]     rx_elec_idle,
     input  logic [3*NUM_LANES-1:0]   rx_status,
     input  logic                     pclk_change_ok,
+    output logic                     pclk_change_ack,
+    output logic [4:0]               pclk_sel,       // PCLK generator: rate asked for (PCLK Rate codes)
+    input  logic [4:0]               pclk_cur,       // ... and the rate PCLK runs at
     // application TX
     input  logic                     app_tx_valid,
     output logic                     app_tx_ready,
@@ -78,6 +81,7 @@ module p6_core
     output logic [31:0]              tx_tlp_count,
     // directed by the application
     input  logic                     retrain_req,    // go to Recovery
+    input  logic                     speed_req,      // go to the highest common rate (level)
     output logic                     hot_reset,      // LTSSM in Hot Reset (received from the Root Port)
     // events (pulses)
     output logic                     ev_replay,
@@ -137,6 +141,9 @@ module p6_core
       .rx_elec_idle        (rx_elec_idle),
       .rx_status           (rx_status),
       .pclk_change_ok      (pclk_change_ok),
+      .pclk_change_ack     (pclk_change_ack),
+      .pclk_sel            (pclk_sel),
+      .pclk_cur            (pclk_cur),
       .tx_tlp_valid        (tx_tlp_valid),
       .tx_tlp              (tx_tlp),
       .tx_tlp_ready        (tx_tlp_ready),
@@ -149,6 +156,7 @@ module p6_core
       .rx_ofc_valid        (rx_ofc_valid),
       .rx_ofc              (rx_ofc),
       .retrain_req         (retrain_req),
+      .speed_req           (speed_req),
       .hot_reset_req       (1'b0),   // an Endpoint only receives Hot Reset
       .ltssm_state         (ltssm_state),
       .link_up             (link_up),

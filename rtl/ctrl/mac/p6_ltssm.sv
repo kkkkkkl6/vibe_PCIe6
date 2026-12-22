@@ -28,6 +28,8 @@ module p6_ltssm
     parameter bit          FLIT_MODE     = 1'b1,    // advertise Flit Mode
     parameter logic [4:0]  LINK_SPEEDS   = 5'h17,   // advertised Supported Link Speeds (up to 64 GT/s)
     parameter bit          SPEED_CHANGE  = 1'b1,    // 0: stay at 2.5 GT/s
+    parameter logic [1:0]  EQ_CTRL       = 2'b10,   // advertised Enhanced Link Behavior Control (Table 4-25):
+                                                   // 10b No Equalization Needed, 00b full equalization
     parameter bit          FAST_SIM      = 1'b0,    // short timeouts for simulation
     parameter int unsigned SETTLE        = 32       // PCLKs to wait for late lanes before a width decision
 ) (
@@ -52,6 +54,7 @@ module p6_ltssm
     input  logic                  idle_flit_i,
     input  logic                  bad_flit_i,
     input  logic                  idle_word_i,
+    input  logic                  frame_err_i,      // pulse: Framing Error on a configured lane (32, 64 GT/s)
     // directed by higher layers
     input  logic                  retrain_i,        // go to Recovery (level or pulse, taken in L0)
     input  logic                  speed_req_i,      // go to the highest common rate (level, taken in L0)
@@ -70,12 +73,20 @@ module p6_ltssm
     output logic [NL-1:0][7:0]    tx_lane_o,
     output logic [7:0]            rate_id_o,
     output logic [7:0]            ctrl_o,           // TS symbol 5 (Training Control)
+    output logic                  ts_nums_o,        // Configuration, Hot Reset: 1b/1b TS carry the numbers
+    output logic                  eieos_req_o,      // pulse: an EIEOSQ goes before the next TS (§4.2.5.3)
+    output logic                  eieos4_o,         // 64 GT/s: an EIEOSQ is four EIEOS (§4.2.5.3)
+    output logic                  ts_cnt_clr_o,     // pulse: restart the count of 32 TS (§4.2.5.3)
+    output logic                  recover_o,        // pulse: Recovery.RcvrLock is entered
+    output logic                  shift_ok_o,       // Recovery.RcvrLock: Block alignment may move
     // configured Link
     output logic [NL-1:0]         cfg_mask_o,
     output logic [NL-1:0][3:0]    logical_o,
     output logic [2:0]            wlog2_o,
     output logic                  flit_mode_o,
     output logic                  link_up_o,
+    output logic [7:0]            link_num_o,
+    output logic                  noeq_o,           // No Equalization Needed was negotiated (§4.2.7.3.6)
     // lanes and status
     output logic                  pol_en_o,
     output logic                  pol_clr_o,
@@ -140,6 +151,8 @@ module p6_ltssm
   logic [4:0] partner_q;         // ... and the partner's last recorded ones
   logic dsc_q;                   // directed_speed_change
   logic csr_q;                   // changed_speed_recovery
+  logic noeq_q;                  // No Equalization Needed negotiated: equalization_done_* are 1b
+  logic eieos4_q;
   logic succ_q;                  // successful_speed_negotiation
   logic rx_5g_q;                 // Recovery.RcvrLock: the last TS with our numbers advertised 5 GT/s or more
   logic sp_wait_q;               // Recovery.Speed: the receive lanes are idle, the rate may change
@@ -156,12 +169,13 @@ module p6_ltssm
   logic [13:0] ei_q;             // L0: 16 ns units with Electrical Idle on all configured lanes
 
   // ---- counting received TS (per lane)
-  // "identical" TS: same type, Link and Lane numbers, data rate identifier and Hot Reset bit (the
-  // other bits of symbol 5 are not compared)
+  // "identical" TS: same type, Link and Lane numbers, data rate identifier, Hot Reset bit and Enhanced Link
+  // Behavior Control (the other bits of symbol 5 are not compared)
   /* verilator lint_off UNUSEDSIGNAL */
   function automatic logic same_ts(input ts_t a, input ts_t b);
     same_ts = a.ts2 == b.ts2 && a.link_pad == b.link_pad && a.link == b.link && a.lane_pad == b.lane_pad &&
-              a.lane == b.lane && a.rate_id == b.rate_id && a.ctrl[0] == b.ctrl[0];
+              a.lane == b.lane && a.rate_id == b.rate_id && a.ctrl[0] == b.ctrl[0] &&
+              a.ctrl[7:6] == b.ctrl[7:6];
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
 
@@ -354,8 +368,14 @@ module p6_ltssm
 
   // Recovery and Hot Reset conditions
   logic [NL-1:0] cfg_c2, cfg_c8, lpad_last;
-  logic hr_arrive, rx_ts_cfg, ei_all, idle_done, hr_go;
+  logic hr_arrive, rx_ts_cfg, ei_all, idle_done, hr_go, rx_two_ts1, rx_noeq;
   always_comb begin
+    rx_two_ts1 = 1'b0;
+    rx_noeq = 1'b1;
+    for (int l = 0; l < int'(NL); l++) begin
+      if (cfg_q[l] && c2[l] && !last_q[l].ts2) rx_two_ts1 = 1'b1;
+      if (cfg_q[l] && last_q[l].ctrl[7:6] != 2'b10) rx_noeq = 1'b0;
+    end
     cfg_c2 = c2 & cfg_q;
     cfg_c8 = c8 & cfg_q;
     for (int l = 0; l < int'(NL); l++) lpad_last[l] = last_q[l].lane_pad;
@@ -379,6 +399,9 @@ module p6_ltssm
   end
 
   // Speed change conditions
+  // Recovery.RcvrCfg: eight TS2 "are received" (§4.2.7.4.4): once seen in the state it stays true, with the Hot
+  // Reset bit of these TS2. A Downstream Port on its way to Hot Reset sends TS1 right after them
+  logic rc_ok_q, rc_hr_q, rc_ok, rc_hr;
   logic [NL-1:0] l_sc, l_5g;     // last TS: speed_change; 5 GT/s or more advertised
   logic rl_ok, rl_sc8, rl_sc_tmo, rc_idle_ok, rc_speed, ei_seen, can_speed;
   logic [4:0] adv_next, p_speeds;
@@ -396,6 +419,9 @@ module p6_ltssm
     rl_sc_tmo = SPEED_CHANGE && |(cfg_c8 & l_sc & (l_5g | {NL{rate_q != RATE_2G5}}));
     // Recovery.RcvrCfg (§4.2.7.4.4)
     rc_idle_ok = (cfg_c8 & (~l_sc | (~l_5g & {NL{rate_q == RATE_2G5}}))) == cfg_q;
+    rc_ok = rc_idle_ok || rc_ok_q;
+    rc_hr = rc_hr_q;
+    if (rc_idle_ok) for (int l = 0; l < int'(NL); l++) if (cfg_q[l] && last_q[l].ctrl[0]) rc_hr = 1'b1;
     rc_speed = 1'b0;             // eight TS2 on any configured lane, 32 (128) TS2 sent since its first
     for (int l = 0; l < int'(NL); l++)
       if (cfg_c8[l] && l_sc[l] && (l_5g[l] || rate_q != RATE_2G5) && dsc_q &&
@@ -409,7 +435,8 @@ module p6_ltssm
     // Rates advertised in Recovery. A Downstream Port does not advertise more than the rate that needs
     // equalization, and 64 GT/s equalization starts from 32 GT/s (§4.2.4, Table 4-22).
     adv_next = LINK_SPEEDS;
-    if (SPEED_CHANGE && IS_DSP && LINK_SPEEDS == 5'h17 && !(eq64_done_i || (eq32_done_i && rate_q != RATE_2G5)))
+    if (SPEED_CHANGE && IS_DSP && LINK_SPEEDS == 5'h17 &&
+        !(noeq_q || eq64_done_i || (eq32_done_i && rate_q != RATE_2G5)))
       adv_next = 5'h1F;
     // the partner's rates in the eight TS that end the state (on any configured lane)
     p_speeds = partner_q;
@@ -427,6 +454,10 @@ module p6_ltssm
                                                                     : top_rate(partner_q, 1'b1);
     can_speed = SPEED_CHANGE && speed_req_i && flit_en_q && l0_common != RATE_2G5 && l0_common != rate_q;
   end
+
+  // deskew comes before the end of Configuration.Complete and Recovery.RcvrCfg with 8b/10b only (§4.2.7.4.4)
+  logic deskew_done;
+  assign deskew_done = deskew_ok_i || rate_q != RATE_2G5;
 
   logic go_detect, go_rlock;
   always_comb begin
@@ -486,7 +517,7 @@ module p6_ltssm
         end else if (tmo) go_detect = 1'b1;
       end
       ST_CFG_COMPLETE: begin
-        if ((c8 & cfg_q) == cfg_q && ts_tx_rx2_q >= 11'd16 && deskew_ok_i) st_d = ST_CFG_IDLE;
+        if ((c8 & cfg_q) == cfg_q && ts_tx_rx2_q >= 11'd16 && deskew_done) st_d = ST_CFG_IDLE;
         else if (tmo) go_detect = 1'b1;
       end
       ST_CFG_IDLE: begin
@@ -500,7 +531,10 @@ module p6_ltssm
       // §4.2.7.5: a TS1/TS2 on a configured lane, directed (retrain, Hot Reset of a Downstream Port),
       // or Electrical Idle detected on all configured lanes for 128 µs (§4.2.7.5 permits Recovery then)
       ST_L0:
-      if (rx_ts_cfg || retrain_i || can_speed || (IS_DSP && hot_reset_req_i) || 32'(ei_q) >= T_EI) go_rlock = 1'b1;
+      // or a Framing Error (§4.2.2.3.4, §4.2.3.2)
+      if (rx_ts_cfg || retrain_i || can_speed || frame_err_i || (IS_DSP && hot_reset_req_i) ||
+          32'(ei_q) >= T_EI)
+        go_rlock = 1'b1;
       ST_RCV_LOCK: begin
         // §4.2.7.4.1: eight consecutive TS1/TS2 on all configured lanes with our Link / Lane numbers
         if (rl_ok) st_d = ST_RCV_CFG;
@@ -518,7 +552,7 @@ module p6_ltssm
         // §4.2.7.4.4: eight consecutive TS2 on all configured lanes, 16 TS2 sent after one received,
         // lane-to-lane deskew done (8b/10b)
         if (rc_speed) st_d = ST_RCV_SPEED;
-        else if (rc_idle_ok && ts_tx_rx2_q >= 11'd16 && deskew_ok_i) st_d = ST_RCV_IDLE;
+        else if (rc_ok && ts_tx_rx2_q >= 11'd16 && deskew_done) st_d = ST_RCV_IDLE;
         // the partner gave this rate up: Electrical Idle and no TS2 received here
         else if ((rate_q != RATE_2G5 || csr_q) && ei_seen && !rx_ts2_q) st_d = ST_RCV_SPEED;
         else if (tmo) begin  // 48 ms
@@ -600,6 +634,8 @@ module p6_ltssm
       partner_q     <= '0;
       dsc_q         <= 1'b0;
       csr_q         <= 1'b0;
+      noeq_q        <= 1'b0;
+      eieos4_q      <= 1'b0;
       succ_q        <= 1'b0;
       rx_5g_q       <= 1'b0;
       sp_wait_q     <= 1'b0;
@@ -611,6 +647,8 @@ module p6_ltssm
       sc_seen_q     <= '0;
       sc_tx_q       <= '0;
       pre_q         <= '0;
+      rc_ok_q       <= 1'b0;
+      rc_hr_q       <= 1'b0;
       to_detect_o   <= 1'b0;
     end else begin
       to_detect_o <= go_detect;
@@ -620,12 +658,21 @@ module p6_ltssm
       settle_q <= (change || !settled_cond_any) ? '0 : (settle_q == '1 ? settle_q : settle_q + 8'd1);
       ei_q     <= (change || st_q != ST_L0 || !ei_all) ? '0 : ((ei_q == '1 || !tb) ? ei_q : ei_q + 14'd1);
       pre_q    <= pre_q + 4'd1;
+      if (change || st_q != ST_RCV_CFG) begin
+        rc_ok_q <= 1'b0;
+        rc_hr_q <= 1'b0;
+      end else if (rc_idle_ok) begin
+        rc_ok_q <= 1'b1;
+        rc_hr_q <= rc_hr;
+      end
       // --- speed change
       rx_idle_q <= rx_idle_i;
       if (|(rx_eios_i & cfg_q)) eios_q <= 1'b1;
       if ((st_q == ST_RCV_SPEED && !succ_q) ? |(rx_idle_q & ~rx_idle_i & cfg_q) : rx_ts_cfg) noev_q <= '0;
       else if (tb && noev_q != '1) noev_q <= noev_q + 18'd1;
       if (st_q == ST_RCV_LOCK && rl_sc8) dsc_q <= 1'b1;
+      // §4.2.5.3: until all Lanes left Electrical Idle, or two consecutive TS1 on any Lane
+      if ((rx_idle_i & cfg_q) == '0 || rx_two_ts1) eieos4_q <= 1'b0;
       if (st_q == ST_RCV_CFG) begin
         for (int l = 0; l < int'(NL); l++) begin
           if (ts_valid_i[l] && match[l] && ts_i[l].rate_id[7]) sc_seen_q[l] <= 1'b1;
@@ -730,6 +777,10 @@ module p6_ltssm
         // the partner's rates (§4.2.7.3.5, §4.2.7.4.4)
         if ((st_q == ST_CFG_COMPLETE && st_d == ST_CFG_IDLE) || (st_q == ST_RCV_CFG && (rc_speed || rc_idle_ok)))
           partner_q <= p_speeds;
+        eieos4_q <= st_q == ST_RCV_SPEED && st_d == ST_RCV_LOCK && rate_q == RATE_64G;
+        // §4.2.7.3.6, LinkUp = 0b: both sides advertised No Equalization Needed and 32 GT/s or more
+        if (st_q == ST_CFG_COMPLETE && st_d == ST_CFG_IDLE && !link_up_q)
+          noeq_q <= SPEED_CHANGE && EQ_CTRL == 2'b10 && rx_noeq && p_speeds inside {5'h17, 5'h1F};
         case (st_d)
           ST_DETECT_QUIET: begin
             active_q    <= '0;
@@ -744,6 +795,7 @@ module p6_ltssm
             partner_q   <= '0;
             dsc_q       <= 1'b0;
             csr_q       <= 1'b0;
+            noeq_q      <= 1'b0;
           end
           ST_POLLING_ACTIVE: begin
             active_q  <= det_mask_i;
@@ -780,11 +832,9 @@ module p6_ltssm
           ST_RCV_IDLE: begin
             dsc_q    <= 1'b0;
             csr_q    <= 1'b0;
-            rc_tmo_q <= !(rc_idle_ok && ts_tx_rx2_q >= 11'd16 && deskew_ok_i);
+            rc_tmo_q <= !(rc_ok && ts_tx_rx2_q >= 11'd16 && deskew_done);
             // §4.2.7.4.4: Upstream Port in Flit Mode, Hot Reset bit in the eight TS2 on any lane
-            if (!IS_DSP && flit_en_q) begin
-              for (int l = 0; l < int'(NL); l++) if (cfg_q[l] && last_q[l].ctrl[0]) hr_dir_q <= 1'b1;
-            end
+            if (!IS_DSP && flit_en_q && rc_hr) hr_dir_q <= 1'b1;
           end
           ST_HOT_RESET: link_up_q <= 1'b0;
           ST_CFG_LW_ACCEPT: begin
@@ -818,6 +868,10 @@ module p6_ltssm
   assign det_req_o = st_q == ST_DETECT_ACTIVE && !det_sent_q && !det_retry_q && !change;
   assign want_p0_o = !(st_q == ST_DETECT_QUIET || st_q == ST_DETECT_ACTIVE);
 
+  // On the way through Recovery.Idle to Hot Reset no Data Stream is started (§4.2.7.4.4, implementation note)
+  ltssm_t st_tx;
+  assign st_tx = (st_q == ST_RCV_IDLE && hr_go) ? ST_HOT_RESET : st_q;
+
   always_comb begin
     tx_mode_o = TX_EI;
     tx_on_o = active_q;
@@ -825,7 +879,7 @@ module p6_ltssm
     tx_link_o = '0;
     tx_lane_pad_o = '1;
     tx_lane_o = '0;
-    case (st_q)
+    case (st_tx)
       ST_POLLING_ACTIVE: tx_mode_o = TX_TS1;
       ST_POLLING_CONFIG: tx_mode_o = TX_TS2;
       ST_CFG_LW_START: begin
@@ -883,14 +937,31 @@ module p6_ltssm
   assign want_rate_o = rate_q;
   // TS symbol 5, Training Control: Hot Reset [0] in Hot Reset (TS1), and in the TS2 of
   // Recovery.RcvrCfg of a Downstream Port directed to Hot Reset in Flit Mode (§4.2.7.4.4)
-  assign ctrl_o = {7'd0, st_q == ST_HOT_RESET || (IS_DSP && flit_en_q && st_q == ST_RCV_CFG && hot_reset_req_i)};
+  // Enhanced Link Behavior Control [7:6] in Polling and Configuration with LinkUp = 0 (Table 4-25)
+  assign ctrl_o = {(SPEED_CHANGE && !link_up_q && !hot_reset_o) ? EQ_CTRL : 2'b00, 5'd0,
+                   st_tx == ST_HOT_RESET || (IS_DSP && flit_en_q && st_q == ST_RCV_CFG && hot_reset_req_i)};
   assign hot_reset_o = st_q == ST_HOT_RESET;
   // §4.2.3.4.2.1.1: the flit layer enters the IDLE Flit Handshake Phase with Configuration.Idle
   // and Recovery.Idle (combinational, so that the first flit sent there is already an IDLE Flit)
   assign idle_hs_o = change && (st_d == ST_CFG_IDLE || st_d == ST_RCV_IDLE);
   assign cfg_mask_o = cfg_q;
   assign logical_o = logical_q;
+  logic rx_ts2_now;
+  always_comb begin
+    rx_ts2_now = 1'b0;
+    for (int l = 0; l < int'(NL); l++) if (ts_valid_i[l] && ts_i[l].ts2 && active_q[l]) rx_ts2_now = 1'b1;
+  end
   assign flit_mode_o = flit_en_q;
+  assign link_num_o = link_q;
+  assign noeq_o = noeq_q;
+  // 32 and 64 GT/s (the 2.5 GT/s path does not use these)
+  assign ts_nums_o = st_q inside {ST_CFG_LW_START, ST_CFG_LW_ACCEPT, ST_CFG_LN_WAIT, ST_CFG_LN_ACCEPT,
+                                  ST_CFG_COMPLETE} || st_tx == ST_HOT_RESET;
+  assign eieos_req_o = change && (st_d == ST_RCV_LOCK || st_d == ST_CFG_LW_START);
+  assign eieos4_o = eieos4_q;
+  assign ts_cnt_clr_o = (st_q == ST_RCV_CFG || st_q == ST_CFG_COMPLETE) && !rx_ts2_q && rx_ts2_now;
+  assign recover_o = change && st_d == ST_RCV_LOCK;
+  assign shift_ok_o = st_q == ST_RCV_LOCK;
   assign link_up_o = link_up_q;
   assign pol_en_o = !link_up_q;
   assign pol_clr_o = st_q == ST_DETECT_QUIET;
@@ -979,6 +1050,8 @@ module p6_ltssm
       if (st_q inside {ST_CFG_IDLE, ST_L0, ST_RCV_LOCK, ST_RCV_CFG, ST_RCV_IDLE, ST_RCV_SPEED}) assert (link_up_q);
       // Hot Reset sends TS1 with the Hot Reset bit (§4.2.7.11)
       if (st_q == ST_HOT_RESET && pwr_ok_i) assert (tx_mode_o == TX_TS1 && ctrl_o[0]);
+      // no flit on the way to Hot Reset
+      if (st_q == ST_RCV_IDLE && st_d == ST_HOT_RESET) assert (tx_mode_o != TX_FLIT);
       // Detect: Electrical Idle and PowerDown P1 (§4.2.7.1; PIPE §8.7)
       if (st_q == ST_DETECT_QUIET || st_q == ST_DETECT_ACTIVE) assert (tx_mode_o == TX_EI && !want_p0_o);
       // a configured Link exists from Lanenum.Wait on, with logical lanes in range

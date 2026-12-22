@@ -1,0 +1,369 @@
+"""32 and 64 GT/s logical PHY of the VIP link partner (128b/130b and 1b/1b, Flit Mode).
+
+One word = 64 line bits per lane: 64 UI at 32 GT/s (2 ns), 32 PAM4 UI of 2 bits each at 64 GT/s (1 ns).
+Coding is done by the reference lanes (refmodel/nrz32.py, refmodel/pam4.py); this file adds what a port
+does around them:
+
+HsRx   one lane: Block alignment on an exact EIEOS (§4.2.2.2.1, §4.2.3.1.6), Ordered Sets, TS1 / TS2, Data
+       Stream with its Ordered Set slots (Table 4-21, §4.2.3.4.5)
+HsTx   all lanes: EIEOSQ, TS, SKP, SDS, flits, EIOS and Electrical Idle in the order the spec asks for
+       (§4.2.5.3, §4.2.5.7, §4.2.8.4)
+
+Events of HsRx.push(): ("TS", TrainingSet), ("EIEOS",), ("EIOS",), ("SKP",), ("START",) Data Stream starts,
+("D", bytes) its data in order, ("END",) it ended at a slot, ("ERR", reason).
+"""
+
+from __future__ import annotations
+
+from refmodel import nrz32, pam4
+from refmodel.nrz32 import C
+
+from . import fast128
+from .codec import TrainingSet
+from .rates import R32G, R64G
+
+WORD_BITS = 64
+OS_FLITS = {R32G: {16: 374, 8: 187, 4: 93, 2: 46, 1: 23},
+            R64G: {16: 748, 8: 374, 4: 187, 2: 93, 1: 46}}      # Table 4-21, common clock
+SKP_BLOCKS = {R32G: 372, R64G: 746}        # 370-375 Blocks at 32 GT/s, 740-750 at 64 GT/s (§4.2.8.4)
+PAD = 0xF7
+EI_MIN_WORDS = {R32G: 10, R64G: 20}        # 20 ns, TTX-IDLE-MIN (Table 8-7)
+
+_EIEOS32 = bytes([1, 0]) + bytes(b >> k & 1 for b in nrz32.eieos() for k in range(8))
+_EIEOS64 = bytes(pam4.bytes_to_levels(pam4.eieos()))
+
+
+def num(x: int) -> int | None:
+    return None if x == PAD else x
+
+
+# ---------------------------------------------------------------------------- training sets
+def ts32_symbols(ts: TrainingSet) -> bytes:
+    """Symbols 1-9 at 32 GT/s (Tables 4-25, 4-26), without equalization information."""
+    tail = [0x00, C.TS2_ID_SYM, C.TS2_ID_SYM, C.TS2_ID_SYM] if ts.kind == 2 else [0] * 4
+    return bytes([PAD if ts.link is None else ts.link, PAD if ts.lane is None else ts.lane, ts.n_fts, ts.rate_id,
+                  ts.ctrl] + tail)
+
+
+def ts64_half(ts: TrainingSet, numbers: bool) -> bytes:
+    """Symbols 0-6 at 64 GT/s (Table 4-28). numbers: Configuration / Hot Reset, with Link and Lane numbers;
+    in Recovery these are the equalization bytes (0 here)."""
+    # Training Control codes of Table 4-28: 0001b Hot Reset, 0010b Disable Link
+    tc = 1 if ts.ctrl & 1 else 2 if ts.ctrl & 2 else 0
+    return pam4.ts_half("ts_1b1b", ts_id=C.TS1_ID_1B if ts.kind == 1 else C.TS2_ID_1B,
+                        sym1=(PAD if ts.link is None else ts.link) if numbers else 0,
+                        sym2=(PAD if ts.lane is None else ts.lane) if numbers else 0,
+                        link_speeds=ts.rate_id >> 1 & 0x1F, speed_change=ts.rate_id >> 7, training_ctrl=tc)
+
+
+# ---------------------------------------------------------------------------- receiver
+class HsRx:
+    """One lane, `lane` = its logical number (it selects the scrambler seed)."""
+
+    def __init__(self, rate: int, lane: int, width: int) -> None:
+        self.rate, self.lane = rate, lane
+        self.ref = fast128.Rx32(lane) if rate == R32G else fast128.Rx64(lane)
+        self.buf = bytearray()             # 32 GT/s: one bit per entry; 64 GT/s: one level per entry
+        self.aligned = self.stream = self.sds = False
+        self.flits = 0
+        self.blk = 0
+        self.os_flits = OS_FLITS[rate][width]
+        self.flit_bytes = 256 // width
+        self.ts_invalid = 0
+        self.idle = True
+        # rules for the other side's transmitter (§4.2.5.3), kept per lane since the rate changed
+        self.first_group: int | None = None    # EIEOS back to back before the first TS
+        self._group = 0
+        self.ts_run = self.max_ts_run = 0      # TS without an EIEOS
+        self.ts1_only, self.max_ts1_run = True, 0
+
+    def push(self, bits: int, valid: int) -> list[tuple]:
+        ev: list[tuple] = []
+        if valid == (1 << WORD_BITS) - 1:
+            self._add(ev, bits, WORD_BITS)
+            return ev
+        low = (~valid & valid + 1).bit_length() - 1        # signal at the start of the word, then idle
+        if low:
+            self._add(ev, bits, low)
+        if not self.idle:                                  # Electrical Idle: start over
+            self._end(ev)
+            self.idle = True
+            self.aligned = self.stream = self.sds = False
+            self.buf.clear()
+        if valid >> WORD_BITS - 1:                         # idle, then signal up to the end of the word
+            high = WORD_BITS - (valid ^ (1 << WORD_BITS) - 1).bit_length()
+            self._add(ev, bits >> WORD_BITS - high, high)
+        return ev
+
+    def _add(self, ev: list, bits: int, n: int) -> None:
+        self.idle = False
+        self.buf += fast128.unpack(bits, fast128.BITS if self.rate == R32G else fast128.LEVELS, n)
+        step = self._block32 if self.rate == R32G else self._block64
+        while self._align() and step(ev):
+            pass
+
+    def _end(self, ev: list) -> None:
+        """The signal ended: the last Block is an EIOS, too short for the look-ahead at 32 GT/s."""
+        if self.rate == R32G and self.aligned and len(self.buf) >= 130 and self.buf[0] == 1 and \
+                self.ref.block(self.buf + bytes(64))[0] == "eios":
+            self._os(ev, "EIOS", False)
+
+    def _align(self) -> bool:
+        if self.aligned:
+            return True
+        pat = _EIEOS32 if self.rate == R32G else _EIEOS64
+        p = self.buf.find(pat)
+        if p < 0:
+            del self.buf[:max(0, len(self.buf) - len(pat) + 1)]
+            return False
+        del self.buf[:p]                   # the EIEOS itself is parsed next
+        self.aligned = True
+        return True
+
+    def _lose(self, ev: list, why: str) -> None:
+        ev.append(("ERR", why))
+        self.aligned = self.stream = self.sds = False
+
+    def _slot(self) -> bool:
+        return self.stream and self.flits == self.os_flits and self.blk == 0
+
+    def _data(self, ev: list, d: bytes) -> None:
+        ev.append(("D", d))
+        self.blk += len(d)
+        if self.blk == self.flit_bytes:
+            self.blk = 0
+            self.flits += 1
+
+    def _os(self, ev: list, kind: str, starts: bool) -> None:
+        """An Ordered Set other than a TS. starts: a SKP that starts the Data Stream when it follows an SDS."""
+        if self.stream and not self._slot():
+            self._lose(ev, f"{kind} in the Data Stream outside an Ordered Set slot ({self.flits} flits)")
+            return
+        if kind == "SKP":
+            if starts and self.sds and not self.stream:
+                self.stream = True
+                ev.append(("START",))
+            self.flits = self.blk = 0
+        elif self.stream:
+            self.stream = False
+            ev.append(("END",))
+        self.sds = kind == "SDS"
+        ev.append((kind,))
+        if kind == "EIEOS":
+            self._group += 1
+            self.ts_run, self.ts1_only = 0, True
+        elif kind != "SKP":
+            self._group = 0
+
+    def _ts(self, ev: list, ts: TrainingSet | None) -> None:
+        if self.stream:
+            self._lose(ev, "TS in the Data Stream")
+            return
+        self.sds = False
+        if self.first_group is None:
+            self.first_group = self._group
+        self.ts_run += 1
+        self.max_ts_run = max(self.max_ts_run, self.ts_run)
+        self.ts1_only &= ts is not None and ts.kind == 1
+        if self.ts1_only:
+            self.max_ts1_run = max(self.max_ts1_run, self.ts_run)
+        if ts is None:
+            self.ts_invalid += 1
+        else:
+            ev.append(("TS", ts))
+
+    def _block32(self, ev: list) -> bool:
+        b = self.buf
+        if len(b) < 2 + 8 * 24:            # look-ahead for the longest SKP Ordered Set
+            return False
+        if (b[0], b[1]) == (0, 1) and (not self.stream or self._slot()):
+            self._lose(ev, "Data Block where an Ordered Set is due" if self.stream else "Data Block outside a stream")
+            return True
+        kind, sym, used = self.ref.block(b)
+        del b[:used]
+        if kind == "data":
+            self._data(ev, sym)
+        elif kind in ("ts1", "ts2"):
+            ok = nrz32.ts_valid(sym)
+            self._ts(ev, TrainingSet(1 if kind == "ts1" else 2, num(sym[1]), num(sym[2]), sym[4], sym[5], sym[3])
+                     if ok else None)
+        elif kind in ("eieos", "eios", "sds"):
+            self._os(ev, kind.upper(), False)
+        elif kind in ("skp", "skpc"):
+            self._os(ev, "SKP", kind == "skpc")
+        else:
+            self._lose(ev, kind)
+        return self.aligned or bool(self.buf)
+
+    def _block64(self, ev: list) -> bool:
+        b = self.buf
+        if len(b) < 64:
+            return False
+        if self.stream and not self._slot():
+            self._data(ev, self.ref.data(list(b[:64])))
+            del b[:64]
+            return True
+        lv = list(b[:64])
+        raw = pam4.levels_to_bytes(lv)
+
+        def like(pat: bytes) -> bool:      # 5 of the first 8 bytes (§4.2.3.1.5)
+            return sum(x == y for x, y in zip(raw, pat)) >= 5
+
+        if like(bytes([0xF0, 0x0F] * 4)):  # SKP: 8-byte chunks, one more after SKP_END (§4.2.8.3)
+            end = C.SKP_END_1B.to_bytes(4, "big") * 2
+            for n in range(1, 6):
+                if len(b) < 32 * (n + 2):
+                    return False
+                c = pam4.levels_to_bytes(list(b[32 * n:32 * (n + 1)]))
+                if sum(x == y for x, y in zip(c, end)) >= 5:
+                    self.ref.hold(list(b[:32 * (n + 2)]))
+                    del b[:32 * (n + 2)]
+                    self._os(ev, "SKP", True)
+                    return True
+            self._lose(ev, "SKP without an end")
+            return True
+        del b[:64]
+        if like(pam4.eieos()):
+            self.ref.hold(lv)
+            self.ref.reseed()
+            self._os(ev, "EIEOS", False)
+        elif like(pam4.eios()):
+            self.ref.os_raw(lv)
+            self._os(ev, "EIOS", False)
+        elif like(pam4.sds()):
+            self.ref.os_raw(lv)
+            self._os(ev, "SDS", False)
+        elif self.stream:
+            self._lose(ev, "no Ordered Set in the slot")
+        else:
+            sym, ts0, dcf = self.ref.ts(lv)
+            h = next((h for h in (0, 1) if pam4.ts_half_valid(sym, h, dcf[h])), None)
+            if h is None or ts0:
+                self._ts(ev, None)
+            else:
+                s = sym[8 * h:]
+                tc = s[6] & 15             # Training Control (Table 4-28) as the bits of symbol 5 below 64 GT/s
+                ctrl = (tc == 1) | (tc == 2) << 1 | (tc in (4, 5, 6, 12)) << 2 | (tc in (8, 12)) << 4
+                self._ts(ev, TrainingSet(1 if s[0] == C.TS1_ID_1B else 2, num(s[1]), num(s[2]), s[5] | 1, ctrl))
+        return True
+
+
+# ---------------------------------------------------------------------------- transmitter
+class HsTx:
+    """Transmit side of the Link. `want()` tells at each unit boundary what to send: ("EI",), ("TS", list of
+    TrainingSet per configured lane, numbers in 1b/1b, make_flit) or ("FLIT", make_flit)."""
+
+    def __init__(self, rate: int, lanes: list[int], logical: dict[int, int]) -> None:
+        self.rate, self.lanes, self.logical = rate, lanes, logical
+        self.width = len(lanes)
+        self.tx = {i: (fast128.Tx32 if rate == R32G else fast128.Tx64)(logical[i]) for i in lanes}
+        self.out: dict[int, list[int]] = {i: (t.bits if rate == R32G else t.levels) for i, t in self.tx.items()}
+        self.per_word = WORD_BITS if rate == R32G else WORD_BITS // 2
+        self.idle_words = 0                # words of Electrical Idle still to send
+        self.active = False
+        self.stream = False
+        self.flits = self.ts_count = self.blocks = 0
+        self.eieos_due = False             # send an EIEOSQ before the next TS
+        self.four = False                  # 64 GT/s: an EIEOSQ is four EIEOS (§4.2.5.3)
+        self.control_next = False          # 32 GT/s: Standard and Control SKP alternate in a Data Stream
+        self.ts_sent = self.ts_run = 0     # all TS; TS since the last EIEOS
+
+    def _all(self, fn) -> None:
+        for i in self.lanes:
+            fn(self.tx[i], i)
+
+    def _eieos(self) -> None:
+        for _ in range(2 if self.rate == R32G else 4 if self.four and not self.stream else 1):
+            if self.rate == R32G:
+                self._all(lambda t, i: t.send_eieos())
+            else:
+                self._all(lambda t, i: t.send_eieos(after_data=self.stream))
+            self.blocks += 1
+        self.ts_count, self.eieos_due = 0, False
+        self.ts_run = 0
+
+    def _skp(self, control: bool = False) -> None:
+        self._all(lambda t, i: t.send_skp(control) if self.rate == R32G else t.send_skp())
+        self.blocks = 0
+
+    def _unit(self, want: tuple) -> bool:
+        """Add one unit to the lane buffers; False: Electrical Idle."""
+        kind = want[0]
+        slot = self.stream and self.flits == OS_FLITS[self.rate][self.width]
+        if self.stream and not slot:                       # a Data Stream ends only at a slot
+            return self._flit(want[-1])
+        if kind == "EI":
+            if not self.active:
+                return False
+            self._all(lambda t, i: t.send_eios())
+            self._reset_stream()
+            self.active = False
+            self.idle_words = EI_MIN_WORDS[self.rate]
+            return True
+        if not self.active:
+            self._all(lambda t, i: t.exit_idle())
+            self.active = True
+            self.blocks = 0
+        if kind == "FLIT":
+            if not self.stream:
+                self._all(lambda t, i: t.send_sds())       # 64 GT/s: two of them (§4.2.5.7)
+                self._skp(True)
+                self.stream, self.flits, self.control_next = True, 0, False
+            elif slot:
+                self._skp(self.control_next)
+                self.control_next = not self.control_next
+                self.flits = 0
+            return self._flit(want[-1])
+        # TS1 / TS2
+        if self.stream:                                    # the slot ends the stream (§4.2.3.4.5)
+            self._eieos()
+            self._reset_stream()
+            self._skp()
+        if self.blocks >= SKP_BLOCKS[self.rate]:
+            self._skp()
+        if self.eieos_due or self.ts_count >= 32:
+            self._eieos()
+        for i, ts in want[1].items():
+            if self.rate == R32G:
+                self.tx[i].send_ts(nrz32.ts(ts.kind == 2, ts32_symbols(ts)))
+            else:
+                self.tx[i].send_ts(ts64_half(ts, want[2]))
+        self.blocks += 1
+        self.ts_count += 1
+        self.ts_sent += 1
+        self.ts_run += 1
+        return True
+
+    def _reset_stream(self) -> None:
+        self.stream = False
+        self.flits = 0
+
+    def _flit(self, make_flit) -> bool:
+        f = make_flit()
+        self._all(lambda t, i: t.send_data(f[self.logical[i]::self.width]))
+        self.flits += 1
+        return True
+
+    def word(self, want) -> dict[int, tuple[int, int]]:
+        """The next word of every lane: {lane: (bits, valid)}. want() is called at unit boundaries."""
+        first = self.out[self.lanes[0]]
+        while len(first) < self.per_word:
+            if self.idle_words and not first:
+                self.idle_words -= 1
+                return {i: (0, 0) for i in self.lanes}
+            if self.idle_words or not self._unit(want()):
+                if not first:
+                    return {i: (0, 0) for i in self.lanes}
+                break                                      # the rest of the last unit, then idle
+        full = {}
+        w = 1 if self.rate == R32G else 2
+        for i in self.lanes:
+            s = self.out[i]
+            chunk = s[:self.per_word]
+            del s[:self.per_word]
+            full[i] = (fast128.pack(chunk, w), (1 << w * len(chunk)) - 1)
+        return full
+
+    @property
+    def quiet(self) -> bool:
+        return not self.active and not self.out[self.lanes[0]] and not self.idle_words

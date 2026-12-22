@@ -17,7 +17,8 @@
 // scrambler (not advanced by a SKP, re-seeded after an EIEOS, §4.2.2.4).
 // A TS1 is valid with the right parity bit (Table 4-25) and a TS1 / TS2 with its identifier in symbols
 // 10-13. After recover_i TS are ignored until an EIEOS (§4.2.2.2.1).
-// Deskew outputs: every half Block except SKP; the marker is the first half of the first EIEOS of a pair.
+// Deskew outputs: every half Block except SKP; the marker is the first one after an EIEOS or a group of
+// back-to-back EIEOS, so a Lane that locks on the last EIEOS of a group marks the same word as the others.
 module p6_rx32_lane
   import p6_mac_pkg::*;
   import p6_fields_pkg::*;
@@ -113,7 +114,7 @@ module p6_rx32_lane
   logic [8:0] flits_q;
   logic [4:0] blks_q;
   logic [4:0] skpn_q;                // SKP: symbols taken so far
-  logic sds_q, ign_ts_q, pair_q;     // prior Block: SDS; TS ignored; prior Block: EIEOS
+  logic sds_q, ign_ts_q, mk_q;       // prior Block: SDS; TS ignored; prior Block (but SKP): EIEOS
   logic slot, bad, frame_err, last, ctl;
 
   assign go = aligned_q && lvl_q >= (second_q ? 9'd64 : 9'd66);
@@ -259,7 +260,7 @@ module p6_rx32_lane
       skpn_q    <= '0;
       sds_q     <= 1'b0;
       ign_ts_q  <= 1'b0;
-      pair_q    <= 1'b0;
+      mk_q      <= 1'b0;
       prev_q    <= 1'b1;
       h0_q      <= '0;
     end else begin
@@ -283,7 +284,7 @@ module p6_rx32_lane
         skpn_q   <= second_q ? skpn_q + 5'd8 : 5'd8;
         if (last) begin
           sds_q  <= ut == R_SDS;
-          if (ut != R_SKP) pair_q <= ut == R_EIEOS && !pair_q;
+          if (ut != R_SKP) mk_q <= ut == R_EIEOS;
           if (ut == R_EIEOS) ign_ts_q <= 1'b0;
           if (ut == R_SKP) begin
             flits_q <= '0;
@@ -302,13 +303,14 @@ module p6_rx32_lane
         aligned_q <= 1'b1;
         second_q  <= 1'b0;
         sds_q     <= 1'b0;
-        pair_q    <= 1'b1;
+        mk_q      <= 1'b1;
         ign_ts_q  <= 1'b0;
       end else if (idle_i || lose) begin
         aligned_q <= 1'b0;
         stream_q  <= 1'b0;
         second_q  <= 1'b0;
         sds_q     <= 1'b0;
+        mk_q      <= 1'b0;
       end
       if (idle_i) pv_q <= '0;
       if (recover_i) begin
@@ -329,7 +331,7 @@ module p6_rx32_lane
   assign skp_o         = valid_go && ut == R_SKP && last;
   assign framing_err_o = go && frame_err && !idle_i;
   assign out_valid_o   = valid_go && ut != R_SKP;
-  assign out_marker_o  = ut == R_EIEOS && !second_q && !pair_q;
+  assign out_marker_o  = mk_q && !second_q && ut != R_EIEOS && ut != R_SKP;
   assign out_stamp_o   = head[13:3];
   always_comb begin
     for (int k = 0; k < 8; k++) out_o[k] = '{err: 1'b0, k: ut != R_DATA, d: dec[8*k+:8]};

@@ -2,7 +2,7 @@
 // PCLK: 64 serial bits at 32 GT/s, 32 PAM4 levels at 64 GT/s):
 //   p6_rx32_lane / p6_rx64_lane (x NL) -> p6_rx_deskew -> p6_rx_data -> flits
 // The Lane receivers give Ordered Set events and TS per Lane, and decoded words without the SKP Ordered
-// Sets. Deskew uses the EIEOS (§4.2.5.12: allowed with 128b/130b and 1b/1b). Lane-to-Lane skew is at most
+// Sets. Deskew uses the first word after an EIEOS (§4.2.5.12: allowed with 128b/130b and 1b/1b). Lane-to-Lane skew is at most
 // 5 ns (LRX-SKEW, Table 8-11): 20 symbol times at 32 GT/s, 40 at 64 GT/s. EIEOS markers are at least 512
 // symbol times apart (32 TS, §4.2.5.3), so heads at most 48 apart belong to the same EIEOS.
 // rate64_i, mask_i, logical_i and wlog2_i change only while the Lanes are idle.

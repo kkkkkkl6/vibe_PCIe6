@@ -28,6 +28,9 @@ class PipeMacPort:
         self.detect_res: list[bool] | None = None
 
     # ---- Port interface (called by LinkPartner)
+    def set_rate(self, rate: int) -> None:
+        assert rate == RATE_2G5, "the VIP does not drive PIPE Rate changes as a MAC"
+
     def rx_chunk(self, n: int) -> list[tuple[int, int]]:
         out = []
         m = (1 << n) - 1
@@ -95,6 +98,7 @@ class PipeMacAdapter:
         d.tx_data.value = 0
         d.tx_data_valid.value = 0
         d.rx_standby.value = 0
+        d.pclk_change_ack.value = 0
         await ClockCycles(d.pclk, 4)
         d.reset_n.value = 1
         while True:                                   # PIPE §8.2: wait for PhyStatus to drop

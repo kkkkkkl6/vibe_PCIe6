@@ -61,11 +61,7 @@ class LinkPartnerComp(uvm_component):
         cfg = ConfigDB().get(self, "", "link_cfg")
         ch = ConfigDB().get(self, "", "channel")
         self.partner = LinkPartner(cfg, DirectPort(ch, "b", cfg.num_lanes))
-        ch.add_listener(self._advance)
-
-    def _advance(self, nbits: int) -> None:
-        for _ in range(nbits // 10):
-            self.partner.tick()
+        ch.add_listener(self.partner.advance)
 
 
 class PipeMacComp(uvm_component):

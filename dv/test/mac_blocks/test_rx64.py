@@ -13,6 +13,7 @@ Checked, in order:
   * Data Stream: SDS + SKP start it; every data word decoded; an Ordered Set slot after exactly
     os_flits flits; an EIEOS in a slot ends the stream; data in a slot is a Framing Error that ends it
   * TS ignored after recover_i until the next EIEOS
+  * the deskew marker on the first word after an EIEOS or a group of EIEOS, SKP not counted
 """
 
 from __future__ import annotations
@@ -48,6 +49,12 @@ class Stim:
         self.exp: list[tuple] = []
         self.os_flits, self.flit_words = os_flits, flit_words
         self.marks: list[tuple[int, str]] = []    # (level index, action) for the driver
+        self.mk = False                           # the last unit (SKP not counted) is an EIEOS
+
+    def mark(self):
+        if self.mk:
+            self.exp.append(("marker",))
+        self.mk = False
 
     def _take(self, n0: int) -> list[int]:
         return self.tx.levels[n0:]
@@ -64,8 +71,10 @@ class Stim:
         self.rx.hold(self._take(n0))
         self.rx.reseed()
         self.exp.append(("eieos",))
+        self.mk = True
 
     def ts(self, kind: str, bad_half: int | None = None, ignored: bool = False):
+        self.mark()
         if kind == "ts0":
             half = pam4.ts_half("ts0", ts_id=C.TS0_ID, ec=self.rng.randrange(4), eq1=self.rng.randrange(16),
                                 eq4=self.rng.randrange(16), eq5=self.rng.randrange(4))
@@ -99,6 +108,7 @@ class Stim:
         self.exp.append(("skp",))
 
     def sds(self):
+        self.mark()
         n0 = len(self.tx.levels)
         self.tx.send_sds()
         self.rx.os_raw(self._take(n0))
@@ -137,7 +147,8 @@ def build(cfg) -> tuple[list[int], list[tuple], list[tuple[int, str]], int]:
     for n in (1, 2, 3, 4, 5):
         st.skp(nchunks=n, errors=n % 4)          # 24..56 bytes, up to 3 wrong bytes in the first chunk
         st.ts("ts1")                             # decoded right only if the SKP was parsed right
-    st.eieos()
+    for k in range(4):                           # an EIEOSQ of four (§4.2.5.3), one marker after it
+        st.eieos()
     for k in range(20):
         st.ts("ts0")
     st.eieos()
@@ -212,6 +223,8 @@ async def rx64(dut):
         # recover_i: the LTSSM enters Recovery when the second stream ends (a few words later)
         dut.recover_i.value = int(any(w == r + 2 for r in recover_at))
         await Timer(100, unit="ps")
+        if int(dut.out_valid_o.value) and int(dut.out_marker_o.value):
+            got.append((w, ("marker",)))
         if int(dut.ts_valid_o.value):
             t = int(dut.ts_o.value)
             got.append((w, ("ts", t >> 48, (t & ((1 << 48) - 1)).to_bytes(6, "little"))))
@@ -242,7 +255,7 @@ async def rx64(dut):
                         f"expected {exp[mism - 2:mism + 3] if mism is not None else exp[len(got):len(got) + 3]}")
     assert len(exp_after) >= 4
     kinds = {k[0] for k in exp}
-    assert {"ts", "eieos", "sds", "skp", "data", "framing"} <= kinds
+    assert {"ts", "eieos", "sds", "skp", "data", "framing", "marker"} <= kinds
     dut._log.info("%d events checked (slip %d UIs)", len(exp), slip)
 
 

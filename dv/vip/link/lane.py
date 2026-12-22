@@ -44,6 +44,8 @@ class LaneRx:
         self.locked = False
         self.rd = -1
         self._bad_run = 0
+        self._last = None        # the symbol before (10 bits), None after lock
+        self._stray = None       # position of a comma seen off the symbol boundary
 
     def flip_polarity(self) -> None:
         self.invert = not self.invert
@@ -69,6 +71,9 @@ class LaneRx:
                 if v != 0x3FF:            # Electrical Idle inside the symbol: lock is lost
                     self.locked = False
                     break
+                if self._stray_comma(code):
+                    self.locked = False
+                    break
                 hit = DEC.get((code, self.rd))
                 if hit is None:
                     hit = DEC.get((code, -self.rd))
@@ -87,6 +92,22 @@ class LaneRx:
             else:
                 return out
 
+    def _stray_comma(self, code: int) -> bool:
+        """A comma is only valid at a symbol boundary (§4.2.1.1). True when two in a row are at the same other
+        position: the lock was taken on a false comma. (Such a stream can decode without a code error.)"""
+        last, self._last = self._last, code
+        if code & 0x7F in (COMMA_RDN, COMMA_RDP):
+            self._stray = None
+        elif last is not None:
+            two = last | code << 10
+            for p in range(1, 10):
+                if (two >> p) & 0x7F in (COMMA_RDN, COMMA_RDP):
+                    if self._stray == p:
+                        return True
+                    self._stray = p
+                    break
+        return False
+
     def _find_comma(self) -> bool:
         for p in range(self.nb - 6):
             if (self.vbuf >> p) & 0x7F == 0x7F:
@@ -98,6 +119,7 @@ class LaneRx:
                     self.locked = True
                     self.rd = -1 if w == COMMA_RDN else 1
                     self._bad_run = 0
+                    self._last = self._stray = None
                     return True
         drop = max(self.nb - 6, 0)
         self.buf >>= drop

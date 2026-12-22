@@ -9,12 +9,13 @@ recognizes each unit from its raw symbols, as a Receiver does after Block alignm
     (§4.2.5.1); TS0 only on levels 0 / 3
   * EIEOS before the first TS after eieos_req and after every 32 TS (§4.2.5.3); EIEOS = 8 x 00h,
     8 x FFh, the LFSR re-seeded after it
+  * four back-to-back EIEOS at each of these places while eieos4_i is set, else one (§4.2.5.3)
   * SKP outside a Data Stream 740-750 Blocks after the previous one (§4.2.8.4); Control SKP contents
     with the LFSR payload: type 1b, Data Parity from the receive side, the receiver's own LFSR value
     (Table 4-54, Figure 4-58); F0h payload while TS0 is sent
   * Data Stream: two SDS, a SKP, then flits striped over the logical Lanes, every flit byte equal to
     the flits taken in order; an Ordered Set after exactly the Table 4-21 number of flits; a mode
-    change ends the stream at that slot with an EIEOS and a SKP (§4.2.3.4.5)
+    change ends the stream at that slot with an EIEOS and a SKP (§4.2.3.4.5), also a change during the SDS
   * Electrical Idle only right after an EIOS (Table 4-33, §4.2.5.3), in a Data Stream only at an Ordered
     Set slot, also when the Lane mask is cleared together with the mode, and for at least 20 ns
     (TTX-IDLE-MIN, Table 8-7) even if the mode changes earlier; Lanes outside the Link stay idle
@@ -198,7 +199,7 @@ class LaneChecker:
         self.par = 0
         self.env.event(self, "skp")
         self.buf = []
-        if self.after_sds and inp["mode"] == TX_FLIT:
+        if self.after_sds:
             self.stream, self.flits = True, 0
             self.prev_stream = True
         self.after_sds = False
@@ -258,12 +259,24 @@ class Env:
         self.cyc = 0
         self.prev_kind = ""
         self.skps_sched = 0
+        self.four = False             # an EIEOSQ is four EIEOS
+        self.group = 0                # back-to-back EIEOS before TS
+        self.groups4 = 0
 
     def event(self, lc: LaneChecker, kind: str, mode=None):
         """Schedule checks, on the Lane with logical number 0."""
         if lc.logical != 0:
             return
         self.log.append((kind, self.cyc))
+        if kind == "eieos" and self.prev_kind != "stream_end":
+            self.group += 1
+            if self.group == 1:              # decided when the first one starts
+                self.four = lc.buf[0][2]["mode"] == TX_TS0
+        elif self.group:
+            if self.group != (4 if self.four else 1):
+                self.errors.append(f"cycle {self.cyc}: {self.group} EIEOS back to back (eieos4_i {self.four})")
+            self.groups4 += self.group == 4
+            self.group = 0
         if kind == "ts":
             start = lc.buf[0][0] if lc.buf else self.cyc
             if self.eieos_req_pending and start >= self.eieos_req_cyc:
@@ -314,6 +327,7 @@ async def tx64(dut):
     dut.mode_i.value = TX_EI
     dut.eieos_req_i.value = 0
     dut.ts_cnt_clr_i.value = 0
+    dut.eieos4_i.value = 0
     dut.precode_i.value = 0
     dut.lane_on_i.value = sum(1 << p for p in lanes)
     dut.logical_i.value = sum(env.logical.get(p, 0) << (4 * p) for p in range(NL))
@@ -333,11 +347,15 @@ async def tx64(dut):
                  (TX_TS1, 2000, pre, True), (TX_EI, 30, pre, False), (TX_TS1, 100, pre, True),
                  (TX_FLIT, 200 + env.rng.randrange(1000), pre, False), (TX_EI, 1800, pre, False),
                  # the mode leaves TX_EI early: the EIOS is sent, so 20 ns of Electrical Idle follow
-                 (TX_TS1, 91, pre, True), (TX_EI, 3, pre, False), (TX_TS1, 90, pre, True), (TX_EI, 40, pre, False)]
+                 (TX_TS1, 91, pre, True), (TX_EI, 3, pre, False), (TX_TS1, 90, pre, True), (TX_EI, 40, pre, False),
+                 # the mode leaves TX_FLIT during the SDS pair: the Data Stream still runs to its first slot
+                 (TX_TS1, 91, pre, True), (TX_FLIT, 4, pre, False), (TX_TS1, 1900, pre, False),
+                 (TX_EI, 40, pre, False)]
     for mode, cycles, pre, req in plan:
         for k in range(cycles):
             env.cyc += 1
             if k == 0:
+                dut.eieos4_i.value = int(mode == TX_TS0)
                 env.precode = bool(pre) if mode == TX_EI else env.precode
                 dut.precode_i.value = int(pre)
                 dut.mode_i.value = mode
@@ -377,11 +395,12 @@ async def tx64(dut):
         f"{n} flits rebuilt, {len(env.taken)} taken; first mismatch at " \
         f"{next((i for i in range(n) if env.flits_rx[i] != env.taken[i]), None)}"
     kinds = [k for k, _ in env.log]
-    assert kinds.count("stream_end") == len(cfg["precode"]), kinds.count("stream_end")
-    assert kinds.count("sds") == 2 * len(cfg["precode"])
+    assert kinds.count("stream_end") == 2 * len(cfg["precode"]), kinds.count("stream_end")
+    assert kinds.count("sds") == 3 * len(cfg["precode"])
     assert kinds.count("stream_eios") == len(cfg["precode"]), kinds.count("stream_eios")
-    assert kinds.count("eios") == 4 * len(cfg["precode"]), kinds.count("eios")
+    assert kinds.count("eios") == 5 * len(cfg["precode"]), kinds.count("eios")
     assert env.dc_symbols > 0, "no TS needed a DC Balance symbol"
+    assert env.groups4 >= 10 * len(cfg["precode"]), f"{env.groups4} EIEOSQ of four"
     assert env.skps_sched >= 2, "no SKP was scheduled outside a Data Stream"
     dut._log.info("flits %d, DC Balance TS %d, events %s", n, env.dc_symbols,
                   {k: kinds.count(k) for k in set(kinds)})

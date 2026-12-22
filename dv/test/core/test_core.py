@@ -24,7 +24,6 @@ import random
 import cocotb
 import pytest
 import pyuvm
-from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, RisingEdge
 from pyuvm import ConfigDB, uvm_env, uvm_test
 
@@ -34,13 +33,13 @@ from dv.vip.link.channel import ChannelConfig, LinkChannel
 from dv.vip.link.config import LinkConfig, Role
 from dv.vip.link.flitlink import DL_ACTIVE, FlitLink, FlitLinkConfig
 from dv.vip.pipe.agents import LinkPartnerComp, PipePhyAgent
+from dv.vip.pipe.pclk import start_pclk
 from dv.vip.pipe.pipe_if import PipeIf
 from dv.vip.tl.completer import Memory
 from dv.vip.tl.rc import Request, RcConfig, RootComplex
 from dv.vip.tl.tl import TlConfig, TransactionLayer
 from refmodel import tlp as tlpmod
 
-PCLK_NS = 16
 VENDOR_ID, DEVICE_ID = 0x1234, 0x0006
 BAR_BITS = {0: 20, 2: 12}
 
@@ -164,7 +163,8 @@ class CoreTest(uvm_test):
         self.raise_objection()
         dut = cocotb.top
         c = self.cfg
-        cocotb.start_soon(Clock(dut.pclk, PCLK_NS, unit="ns").start())
+        start_pclk(dut)
+        dut.speed_req.value = 0
         dut.retrain_req.value = 0
         dut.rst_n.value = 0
         await ClockCycles(dut.pclk, 5)

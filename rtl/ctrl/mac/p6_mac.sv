@@ -1,4 +1,4 @@
-// Logical Physical Layer (MAC) at 2.5 GT/s with a PIPE 7.1 SerDes-architecture interface
+// Logical Physical Layer (MAC) at 2.5, 32 and 64 GT/s with a PIPE 7.1 SerDes-architecture interface
 // (docs/design/phy_arch.md §4-5). Trains the Link to L0. In Configuration.Idle and L0 it sends the
 // flits given on tx_flit (from the flit layer, p6_flit_link) and hands received flits up on rx_flit;
 // in Non-Flit Mode it sends Idle data.
@@ -9,7 +9,13 @@
 //                 p6_ltssm ◀──────────── p6_pipe_ctrl (reset, power, receiver detect)
 //                    │ mode, Link / Lane numbers
 //                    ▼
-//   PIPE TX ◀── p6_tx ◀── tx_flit
+//   PIPE TX ◀── p6_tx / p6_tx32 / p6_tx64 ◀── tx_flit
+//
+// 32 and 64 GT/s: the elastic buffer of p6_rx_lane feeds p6_rx_hs (instead of the 2.5 GT/s receive path) and
+// p6_ts_map translates TS1/TS2. The PIPE Rate selects which path is used; the others get Electrical Idle.
+// PCLK comes from outside: the clock generator follows pclk_sel (PCLK Rate codes) and reports pclk_cur.
+// Not built yet (M8): Recovery.Equalization. A speed change is started only if No Equalization Needed was
+// negotiated.
 module p6_mac
   import p6_mac_pkg::*;
 #(
@@ -41,6 +47,10 @@ module p6_mac
     input  logic [NUM_LANES-1:0]     rx_elec_idle,
     input  logic [3*NUM_LANES-1:0]   rx_status,
     input  logic                     pclk_change_ok,
+    output logic                     pclk_change_ack,
+    // PCLK generator
+    output logic [4:0]               pclk_sel,
+    input  logic [4:0]               pclk_cur,
     // flits to / from the flit layer (one flit per FLIT unit; see p6_tx, p6_rx_data)
     input  logic [8*256-1:0]         tx_flit,
     output logic                     tx_flit_take,
@@ -48,6 +58,7 @@ module p6_mac
     output logic                     rx_flit_valid,
     // directed by higher layers / flit layer state
     input  logic                     retrain,        // go to Recovery (REPLAY_NUM rollover, Retrain Link, ...)
+    input  logic                     speed_req,      // go to the highest common rate (level)
     input  logic                     hot_reset_req,  // Downstream Port: Hot Reset
     output logic                     idle_hs,        // pulse: entering Configuration.Idle / Recovery.Idle
     output logic                     hot_reset,      // LTSSM in Hot Reset
@@ -69,13 +80,10 @@ module p6_mac
 
   localparam int unsigned NL = NUM_LANES;
 
-  // verilator lint_off UNUSEDSIGNAL
-  logic unused;
-  logic rate_ok, pclk_change_ack;
+  logic rate_ok, hs, rate64, tx_quiet;
   logic [3:0] want_rate;
-  logic [4:0] pclk_sel;
-  assign unused = ^{pclk_change_ack, pclk_sel};  // used once the 32 and 64 GT/s paths are connected (M8)
-  // verilator lint_on UNUSEDSIGNAL
+  assign hs = rate != RATE_2G5;
+  assign rate64 = rate == RATE_64G;
 
   assign width      = 3'd3;  // 80 bits
   logic rx_stby;
@@ -113,14 +121,14 @@ module p6_mac
       .pclk_change_ok_i (pclk_change_ok),
       .pclk_change_ack_o(pclk_change_ack),
       .pclk_sel_o    (pclk_sel),
-      .pclk_cur_i    (pclk_sel),
+      .pclk_cur_i    (pclk_cur),
       .want_rate_i   (want_rate),
       .rate_ok_o     (rate_ok),
       .phy_status_i  (phy_status),
       .rx_status_i   (rx_status),
       .ready_o       (phy_ready),
       .want_p0_i     (want_p0),
-      .tx_idle_i     (&tx_elec_idle),
+      .tx_idle_i     (tx_quiet),
       .pwr_ok_o      (pwr_ok),
       .det_req_i     (det_req),
       .det_done_o    (det_done),
@@ -131,6 +139,8 @@ module p6_mac
   logic pol_en, pol_clr;
   logic [NL-1:0] ln_idle, ln_ts_valid, ln_wvalid, ln_skp, ln_marker, ln_cerr;
   ts_t [NL-1:0] ln_ts;
+  logic [NL-1:0] ln_locked, raw_valid;
+  logic [NL-1:0][63:0] raw_word;
   sym_t [NL-1:0][7:0] ln_word;
   logic [NL-1:0][6:0] ln_stamp;
 
@@ -144,10 +154,14 @@ module p6_mac
         .rx_idle     (rx_elec_idle[l] || !rx_valid[l]),
         .pol_en_i    (pol_en),
         .pol_clr_i   (pol_clr),
+        .hs_i        (hs),
+        .flush_i     (!rate_ok),
         .idle_o      (ln_idle[l]),
-        .locked_o    (rx_locked[l]),
+        .locked_o    (ln_locked[l]),
         .inverted_o  (rx_inverted[l]),
         .code_err_o  (ln_cerr[l]),
+        .raw_valid_o (raw_valid[l]),
+        .raw_word_o  (raw_word[l]),
         .ts_valid_o  (ln_ts_valid[l]),
         .ts_o        (ln_ts[l]),
         .word_valid_o(ln_wvalid[l]),
@@ -166,6 +180,10 @@ module p6_mac
   logic dk_valid, dk_skp;
   sym_t [NL-1:0][7:0] dk_word;
   logic idle_flit, bad_flit, idle_word, flit_cut;
+  // the 2.5 GT/s path (lo_) and the 32 / 64 GT/s path (hi_)
+  logic lo_dk_ok, lo_misalign, lo_idle_flit, lo_bad_flit, lo_flit_valid, lo_cut;
+  logic hi_dk_ok, hi_misalign, hi_idle_flit, hi_bad_flit, hi_flit_valid, hi_cut;
+  logic [8*256-1:0] lo_flit, hi_flit;
 
   /* verilator lint_off PINCONNECTEMPTY */
   p6_rx_deskew #(
@@ -184,8 +202,8 @@ module p6_mac
       .word_o    (dk_word),
       .skp_o     (dk_skp),
       .marker_o  (),
-      .aligned_o (deskew_ok),
-      .misalign_o(rx_misalign)
+      .aligned_o (lo_dk_ok),
+      .misalign_o(lo_misalign)
   );
 
   logic [8*14-1:0] idle_tail;
@@ -205,22 +223,104 @@ module p6_mac
       .wlog2_i    (wlog2),
       .flit_mode_i(flit_en),
       .idle_tail_i(idle_tail),
-      .idle_flit_o(idle_flit),
-      .bad_flit_o (bad_flit),
+      .idle_flit_o(lo_idle_flit),
+      .bad_flit_o (lo_bad_flit),
       .idle_word_o(idle_word),
-      .flit_o     (rx_flit),
-      .flit_valid_o(rx_flit_valid),
-      .cut_o      (flit_cut),
+      .flit_o     (lo_flit),
+      .flit_valid_o(lo_flit_valid),
+      .cut_o      (lo_cut),
       .data_err_o ()
+  );
+
+  // ---- receive path at 32 and 64 GT/s
+  logic [NL-1:0] hs_locked, hs_ts_valid, hs_eios, hs_ferr;
+  ts32_t [NL-1:0] hs_ts32;
+  ts64_t [NL-1:0] hs_ts64;
+  logic recover, shift_ok;
+  p6_rx_hs #(
+      .NL(NL)
+  ) u_rx_hs (
+      .clk          (pclk),
+      .rst_n        (srst_n),
+      .rate64_i     (rate64),
+      .valid_i      (raw_valid),
+      .word_i       (raw_word),
+      .idle_i       (ln_idle | {NL{!hs}}),
+      .precode_i    ('0),
+      .mask_i       (cfg_mask),
+      .logical_i    (logical),
+      .wlog2_i      (wlog2),
+      .shift_ok_i   (shift_ok),
+      .recover_i    (recover),
+      .clear_i      (deskew_clear),
+      .idle_tail_i  (idle_tail),
+      .aligned_o    (hs_locked),
+      .stream_o     (),
+      .ts_valid_o   (hs_ts_valid),
+      .ts32_o       (hs_ts32),
+      .ts64_o       (hs_ts64),
+      .eieos_o      (),
+      .eios_o       (hs_eios),
+      .framing_err_o(hs_ferr),
+      .deskew_ok_o  (hi_dk_ok),
+      .misalign_o   (hi_misalign),
+      .flit_o       (hi_flit),
+      .flit_valid_o (hi_flit_valid),
+      .idle_flit_o  (hi_idle_flit),
+      .bad_flit_o   (hi_bad_flit),
+      .cut_o        (hi_cut)
   );
   /* verilator lint_on PINCONNECTEMPTY */
 
-  // ---- LTSSM
+  assign deskew_ok     = hs ? hi_dk_ok : lo_dk_ok;
+  assign rx_misalign   = hs ? hi_misalign : lo_misalign;
+  assign idle_flit     = hs ? hi_idle_flit : lo_idle_flit;
+  assign bad_flit      = hs ? hi_bad_flit : lo_bad_flit;
+  assign flit_cut      = hs ? hi_cut : lo_cut;
+  assign rx_flit       = hs ? hi_flit : lo_flit;
+  assign rx_flit_valid = hs ? hi_flit_valid : lo_flit_valid;
+  assign rx_locked     = hs ? hs_locked : ln_locked;
+
+  // ---- TS1 / TS2 of the present rate
   tx_mode_t tx_mode;
   logic [NL-1:0] tx_on, tx_link_pad, tx_lane_pad;
   logic [7:0] tx_link, rate_id, ts_ctrl;
   logic [NL-1:0][7:0] tx_lane;
-  logic ts_sent, ts2_sent, flit_sent, idle_sent;
+  logic [NL-1:0] map_valid, rx_ts_valid;
+  ts_t [NL-1:0] map_ts, rx_ts;
+  logic [NL-1:0][71:0] tx_sym32;
+  logic [NL-1:0][47:0] tx_sym64;
+  logic ts_nums;
+  logic [7:0] link_num;
+  p6_ts_map #(
+      .NL(NL)
+  ) u_ts_map (
+      .rate64_i  (rate64),
+      .nums_i    (ts_nums),
+      .pad_only_i(ltssm_state == ST_RCV_IDLE),
+      .ts2_i     (tx_mode == TX_TS2),
+      .link_pad_i(tx_link_pad),
+      .link_i    (tx_link),
+      .lane_pad_i(tx_lane_pad),
+      .lane_i    (tx_lane),
+      .rate_id_i (rate_id),
+      .ctrl_i    (ts_ctrl),
+      .tx32_o    (tx_sym32),
+      .tx64_o    (tx_sym64),
+      .own_link_i(link_num),
+      .own_lane_i(logical),
+      .rx_valid_i(hs_ts_valid),
+      .rx32_i    (hs_ts32),
+      .rx64_i    (hs_ts64),
+      .ts_valid_o(map_valid),
+      .ts_o      (map_ts)
+  );
+  assign rx_ts_valid = hs ? map_valid : ln_ts_valid;
+  assign rx_ts = hs ? map_ts : ln_ts;
+
+  // ---- LTSSM
+  logic ts_sent, flit_sent, idle_sent;
+  logic eieos_req, eieos4, ts_cnt_clr, noeq;
 
   p6_ltssm #(
       .NL           (NL),
@@ -228,7 +328,8 @@ module p6_mac
       .LINK_NUM     (LINK_NUM),
       .LANE_REVERSAL(LANE_REVERSAL),
       .FLIT_MODE    (FLIT_MODE),
-      .SPEED_CHANGE (1'b0),  // until the 32 and 64 GT/s paths are connected
+      .SPEED_CHANGE (1'b1),
+      .EQ_CTRL      (2'b10),  // No Equalization Needed, until Recovery.Equalization is built
       .FAST_SIM     (FAST_SIM)
   ) u_ltssm (
       .clk           (pclk),
@@ -241,17 +342,18 @@ module p6_mac
       .det_mask_i    (det_mask),
       .want_rate_o   (want_rate),
       .rate_ok_i     (rate_ok),
-      .tx_idle_i     (&tx_elec_idle),
+      .tx_idle_i     (tx_quiet),
       .rx_idle_i     (ln_idle),
-      .rx_eios_i     ('0),
-      .ts_valid_i    (ln_ts_valid),
-      .ts_i          (ln_ts),
+      .rx_eios_i     (hs_eios & {NL{hs}}),
+      .ts_valid_i    (rx_ts_valid),
+      .ts_i          (rx_ts),
       .deskew_ok_i   (deskew_ok),
       .idle_flit_i   (idle_flit),
       .bad_flit_i    (bad_flit),
       .idle_word_i   (idle_word),
+      .frame_err_i   (hs && |(hs_ferr & cfg_mask)),
       .retrain_i     (retrain),
-      .speed_req_i   (1'b0),
+      .speed_req_i   (speed_req && noeq),
       .eq32_done_i   (1'b0),
       .eq64_done_i   (1'b0),
       .hot_reset_req_i(hot_reset_req),
@@ -266,11 +368,19 @@ module p6_mac
       .tx_lane_o     (tx_lane),
       .rate_id_o     (rate_id),
       .ctrl_o        (ts_ctrl),
+      .ts_nums_o     (ts_nums),
+      .eieos_req_o   (eieos_req),
+      .eieos4_o      (eieos4),
+      .ts_cnt_clr_o  (ts_cnt_clr),
+      .recover_o     (recover),
+      .shift_ok_o    (shift_ok),
       .cfg_mask_o    (cfg_mask),
       .logical_o     (logical),
       .wlog2_o       (wlog2),
       .flit_mode_o   (flit_en),
       .link_up_o     (link_up),
+      .link_num_o    (link_num),
+      .noeq_o        (noeq),
       .pol_en_o      (pol_en),
       .pol_clr_o     (pol_clr),
       .deskew_clear_o(deskew_clear),
@@ -280,8 +390,14 @@ module p6_mac
       .to_detect_o   (to_detect)
   );
 
-  // ---- transmit
-  logic tx_valid;
+  // ---- transmit: one transmitter per rate, the ones not in use are kept in Electrical Idle
+  tx_mode_t mode_lo, mode_32, mode_64;
+  logic lo_valid, lo_ts, lo_flit_sent, lo_take, h32_ts, h32_take, h64_ts, h64_take;
+  logic [80*NL-1:0] lo_data, h32_data, h64_data;
+  logic [4*NL-1:0] lo_ei, h32_ei, h64_ei;
+  assign mode_lo = hs ? TX_EI : tx_mode;
+  assign mode_32 = (hs && !rate64) ? tx_mode : TX_EI;
+  assign mode_64 = rate64 ? tx_mode : TX_EI;
   /* verilator lint_off PINCONNECTEMPTY */
   p6_tx #(
       .NL(NL)
@@ -289,7 +405,7 @@ module p6_mac
       .clk            (pclk),
       .rst_n          (srst_n),
       .tick_i         (tick_q),
-      .mode_i         (tx_mode),
+      .mode_i         (mode_lo),
       .lane_on_i      (tx_on),
       .link_pad_i     (tx_link_pad),
       .link_i         (tx_link),
@@ -300,22 +416,92 @@ module p6_mac
       .logical_i      (logical),
       .wlog2_i        (wlog2),
       .flit_i         (tx_flit),
-      .flit_take_o    (tx_flit_take),
-      .tx_data_o      (tx_data),
-      .tx_elec_idle_o (tx_elec_idle),
-      .tx_data_valid_o(tx_valid),
-      .ts_sent_o      (ts_sent),
-      .ts2_sent_o     (ts2_sent),
-      .flit_sent_o    (flit_sent),
+      .flit_take_o    (lo_take),
+      .tx_data_o      (lo_data),
+      .tx_elec_idle_o (lo_ei),
+      .tx_data_valid_o(lo_valid),
+      .ts_sent_o      (lo_ts),
+      .ts2_sent_o     (),
+      .flit_sent_o    (lo_flit_sent),
       .idle_sent_o    (idle_sent)
   );
-  /* verilator lint_on PINCONNECTEMPTY */
-  assign tx_data_valid = {NL{tx_valid}};
 
-  // verilator lint_off UNUSEDSIGNAL
-  logic unused_tx;
-  assign unused_tx = ts2_sent;
-  // verilator lint_on UNUSEDSIGNAL
+  p6_tx32 #(
+      .NL(NL)
+  ) u_tx32 (
+      .clk            (pclk),
+      .rst_n          (srst_n),
+      .mode_i         (mode_32),
+      .lane_on_i      (tx_on),
+      .ts_sym_i       (tx_sym32),
+      .eieos_req_i    (eieos_req),
+      .ts_cnt_clr_i   (ts_cnt_clr),
+      .precode_i      (1'b0),
+      .logical_i      (logical),
+      .wlog2_i        (wlog2),
+      .flit_i         (tx_flit),
+      .flit_take_o    (h32_take),
+      .tx_data_o      (h32_data),
+      .tx_elec_idle_o (h32_ei),
+      .tx_data_valid_o(),
+      .ts_sent_o      (h32_ts),
+      .eieos_sent_o   (),
+      .skp_sent_o     (),
+      .idle_o         (),
+      .stream_o       ()
+  );
+
+  p6_tx64 #(
+      .NL(NL)
+  ) u_tx64 (
+      .clk            (pclk),
+      .rst_n          (srst_n),
+      .mode_i         (mode_64),
+      .lane_on_i      (tx_on),
+      .ts_sym_i       (tx_sym64),
+      .eieos_req_i    (eieos_req),
+      .eieos4_i       (eieos4),
+      .ts_cnt_clr_i   (ts_cnt_clr),
+      .precode_i      (1'b0),
+      .logical_i      (logical),
+      .wlog2_i        (wlog2),
+      .flit_i         (tx_flit),
+      .flit_take_o    (h64_take),
+      .tx_data_o      (h64_data),
+      .tx_elec_idle_o (h64_ei),
+      .tx_data_valid_o(),
+      .ts_sent_o      (h64_ts),
+      .eieos_sent_o   (),
+      .skp_sent_o     (),
+      .stream_o       ()
+  );
+  /* verilator lint_on PINCONNECTEMPTY */
+
+  always_comb begin
+    if (rate64) begin
+      tx_data = h64_data;
+      // 2 bits per Lane count at 64 GT/s; the other two repeat them, so that a PHY still at the old rate
+      // sees Electrical Idle in all 4 bits when Rate changes
+      for (int l = 0; l < int'(NL); l++) tx_elec_idle[4*l+:4] = {2{h64_ei[4*l+:2]}};
+      tx_flit_take = h64_take;
+      flit_sent = h64_take;
+      ts_sent = h64_ts;
+    end else if (hs) begin
+      tx_data = h32_data;
+      tx_elec_idle = h32_ei;
+      tx_flit_take = h32_take;
+      flit_sent = h32_take;
+      ts_sent = h32_ts;
+    end else begin
+      tx_data = lo_data;
+      tx_elec_idle = lo_ei;
+      tx_flit_take = lo_take;
+      flit_sent = lo_flit_sent;
+      ts_sent = lo_ts;
+    end
+    tx_quiet = &tx_elec_idle;
+  end
+  assign tx_data_valid = {NL{lo_valid || hs}};  // always 1 at 32 and 64 GT/s
 
   // ---- status
   assign flit_mode = flit_en;
@@ -324,7 +510,7 @@ module p6_mac
   for (genvar l = 0; l < int'(NL); l++) begin : g_log
     assign lane_logical[4*l+:4] = logical[l];
   end
-  assign rx_code_err = |ln_cerr;
+  assign rx_code_err = hs ? |(hs_ferr & cfg_mask) : |ln_cerr;
   assign rx_flit_cut = flit_cut && link_up;
 
 endmodule

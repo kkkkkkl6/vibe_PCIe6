@@ -30,8 +30,10 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 
 | Component | File | UVM role | Synopsys VIP equivalent | What it does |
 |---|---|---|---|---|
-| `LinkPartner` | `link/partner.py` | Behavioral model | PCIe VIP device (link partner) | A full logical PHY at 2.5 GT/s: LTSSM, TS1/TS2, SKP, lane deskew, polarity, lane reversal, IDLE Flits / Idle data. Root Port (`Role.DOWNSTREAM`) or Endpoint (`Role.UPSTREAM`) |
+| `LinkPartner` | `link/partner.py` | Behavioral model | PCIe VIP device (link partner) | A full logical PHY at 2.5, 32 and 64 GT/s: LTSSM, TS1/TS2, SKP, lane deskew, polarity, lane reversal, IDLE Flits / Idle data. Root Port (`Role.DOWNSTREAM`) or Endpoint (`Role.UPSTREAM`) |
 | `LaneRx`, `LaneParser`, `LaneTx` | `link/lane.py` | — | Serial/PIPE receiver of the VIP | Comma alignment, polarity inversion, 8b/10b decode with disparity check, Ordered Set parsing, descrambling |
+| `HsRx`, `HsTx` | `link/hs.py` | — | 128b/130b and 1b/1b receiver / transmitter of the VIP | Block alignment, Ordered Sets, TS, Data Stream slots, EIEOS / SKP / SDS / EIOS order. Coding by the reference lanes, in the table-driven form of `link/fast128.py` |
+| `start_pclk` | `pipe/pclk.py` | — | Clock agent | PCLK generator: changes the period 3 to 20 cycles after a new `pclk_sel`, then reports it on `pclk_cur` |
 | `LinkChannel` | `link/channel.py` | — | Serial link / interconnect model | Bit streams per lane with skew, polarity, lane reversal, missing lanes, random bit errors |
 | `FlitLink` | `link/flitlink.py` | Behavioral model (plugs into `LinkPartner.flit_link`) | DLL / flit layer of the PCIe VIP | Flit retry (handshake phases, Flit Sequence Numbers, Ack / Standard Nak, TX Retry Buffer, replay on Nak and timeout) and the Data Link Layer (DL states, Feature Exchange, InitFC1/InitFC2). M8: `enter_idle_handshake()` (called by the partner in Configuration.Idle / Recovery.Idle), `recovery_req` on REPLAY_NUM rollover and after 256 flits in the Sequence Number Handshake. Hooks: `tlp_source`, `delivered`, `tx_corrupt` / `rx_corrupt` for error injection. See [link_arch.md](link_arch.md) |
 | `FlitChecker` | `link/flitcheck.py` | Scoreboard / checker | Protocol checker of the PCIe VIP | Checks every flit a device sends: CRC, reserved bits, IDLE Flit contents, sequence numbers against what was sent before, explicit-number runs, Prior Flit bit, Ack / Nak contents, DLLP type for the DL state. An IDLE Flit (Configuration.Idle, Recovery.Idle) breaks the Prior Flit and Explicit runs and restarts the Sequence Number Handshake pattern. Written apart from `FlitLink` |
@@ -46,9 +48,9 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 | `PipePhyAgent` | `pipe/agents.py` | Agent (active / passive) | PIPE agent | Monitor always; PHY driver when active (`is_active` in ConfigDB) |
 | `LinkPartnerComp`, `PipeMacComp` | `pipe/agents.py` | Components | — | pyuvm wrappers of the far and near partners |
 
-**Time base.** One partner tick is one Symbol time (4 ns at 2.5 GT/s). The PIPE PHY model owns line time: every 2 PCLKs it moves 80 bits per lane in each direction and calls `channel.advance(80)`, which runs the far partner for 8 ticks. The PIPE MAC adapter runs the near partner for 8 ticks per TxDataValid.
+**Time base.** One tick is 4 ns (one Symbol time at 2.5 GT/s). Each line rate has its step: 10 bits per lane per tick at 2.5 GT/s, 64 bits per half tick at 32 GT/s, 64 bits per quarter tick at 64 GT/s (`link/rates.py`). The PIPE PHY model owns line time: it moves 80 bits per lane every 2 PCLKs at 2.5 GT/s, 64 bits every PCLK at 32 and 64 GT/s, and calls `channel.advance(ticks)`, which runs the far partner for the same time at its own rate.
 
-## 3. Link partner LTSSM (2.5 GT/s)
+## 3. Link partner LTSSM
 
 | State | Spec | Sends | Leaves when | Status |
 |---|---|---|---|---|
@@ -67,6 +69,7 @@ The VIP is the controller's test partner. It is written in Python (cocotb + pyuv
 | Recovery.RcvrCfg | 4.2.7.4.4 | TS2; Hot Reset bit when a Downstream Port is directed to Hot Reset (Flit Mode) | 8 consecutive TS2 with our numbers, one rate ID, on all configured lanes, 16 TS2 sent after one received, deskew done → Recovery.Idle (notes the Hot Reset bit); 48 ms → Detect | ✅ (M8) |
 | Recovery.Idle | 4.2.7.4.5 | IDLE Flits / Idle data | Hot Reset (directed, TS2 bit in Flit Mode, 2 TS1 with it in Non-Flit Mode); 2 TS1 with Lane PAD → Configuration; L0 like Configuration.Idle; 2 ms → RcvrLock once, then Detect | ✅ (M8) |
 | Hot Reset | 4.2.7.11 | TS1 with the Hot Reset bit; LinkUp = 0 (FlitLink back to DL_Inactive) | Directed: 2 TS1 with the bit → Detect unless still directed; not directed: those TS1 restart the 2 ms timer, 2 ms without → Detect | ✅ (M8) |
+| Recovery.Speed | 4.2.7.4.3 | EIOS, then Electrical Idle | Own transmitters and all receive lanes idle → new rate: highest common rate after a successful negotiation, else the rate at entry to Recovery, else 2.5 GT/s (32 GT/s from 64 GT/s). Then 800 ns (6 µs if not successful) → RcvrLock; 48 ms → Detect | ✅ (M8) |
 
 Polling.Configuration (M8 fix): "eight consecutive TS2 are received" counts once seen in the state, even when the partner already sends the TS1 of Configuration. The RTL had the same race (see [mac_arch.md](mac_arch.md) §3).
 
@@ -85,7 +88,7 @@ Polling.Configuration (M8 fix): "eight consecutive TS2 are received" counts once
 
 | Feature | Spec | Planned |
 |---|---|---|
-| Recovery.Speed, equalization, 1b/1b, 64 GT/s | 4.2.7.4.2–4.2.7.4.3, 4.2.3.1 | M8 (next stages) |
+| Equalization; 5, 8 and 16 GT/s; speed change in Non-Flit Mode | 4.2.7.4.2 | Equalization: M8 (next stage). Others: Tier 2 |
 | Disabled, Loopback, Polling.Compliance, width change through Recovery | 4.2.7.2.2, 4.2.7.9–4.2.7.10 | With the RTL features that need them |
 | Modified TS1/TS2, Alternate Protocols, upconfigure, crosslinks | 4.2.5.1, 4.2.5.2 | Not in v1.0 |
 | Clock offset (ppm) and SKP removal by an elastic buffer | 4.2.8 | With the RTL elastic buffer (M5) |
@@ -100,8 +103,10 @@ Polling.Configuration (M8 fix): "eight consecutive TS2 are received" counts once
 | `skew_ab`, `skew_ba` | Extra delay per wire and direction, in UI | 0 |
 | `invert_ab`, `invert_ba` | D+/D- swapped per wire and direction | off |
 | `ber` | Random bit error rate on every wire | 0 |
-| `base_delay_ui` | Flight time common to all lanes | 40 UI |
+| `base_delay_ui` | Flight time common to all lanes | 40 UI (400 ps each) |
 | `ChannelConfig.random(...)` | Random skew 0–50 UI (20 ns, Table 8-11 LRX-SKEW at 2.5 GT/s) and random polarity | — |
+
+Each end has its own line rate. A wire keeps line time, so delays in ns stay the same at every rate. A receiver at another rate than the bits on the wire sees activity with random contents.
 
 ## 5. PIPE PHY agent
 
@@ -112,7 +117,7 @@ Polling.Configuration (M8 fix): "eight consecutive TS2 are received" counts once
 | Receiver detection | §8.7 | TxDetectRx in P1 → after 6 PCLKs one PhyStatus pulse with RxStatus = 011b on lanes the channel connects |
 | Transmit | Tables 3-1, 6-1 | In P0, TxData sent when TxDataValid = 1; each TxElecIdle bit idles 2 symbols |
 | Receive | §6.2.1, Table 6-8 | RxData every 2 PCLKs with RxCLK; raw bits, not symbol-aligned (the MAC aligns); RxElecIdle when the whole word is idle; RxValid = 1 in P0 |
-| Rate / width | phy_arch.md §4 | Only 2.5 GT/s, 80-bit width, 62.5 MHz PCLK in M4 (anything else is reported) |
+| Rate / width | §8.4.1, phy_arch.md §4 | Rates 0, 4, 5 with PCLK Rates 0, 3, 4, width 80. After a new `Rate`: PclkChangeOk after 5 PCLKs, waits for PclkChangeAck (and checks the PCLK period), PhyStatus 20 PCLKs later. Lines idle and RxValid = 0 meanwhile; until PhyStatus the RxCLK of each Lane comes and goes on its own |
 
 **PIPE monitor checks** (each one is broken on purpose in `dv/test/vip/test_pipe_monitor.py`)
 
@@ -123,7 +128,9 @@ Polling.Configuration (M8 fix): "eight consecutive TS2 are received" counts once
 | PIPE-EI | P0 is left only with TxElecIdle = 1 on every lane | Table 6-5 |
 | PIPE-DET | TxDetectRx only in P1 and held until PhyStatus | §8.7 |
 | PIPE-RXST | RxStatus "receiver detected" only with PhyStatus | §8.7 |
-| PIPE-TXV | TxDataValid toggles every PCLK in P0 (2.5 GT/s, 80 bits) | Table 3-1 |
+| PIPE-TXV | TxDataValid in P0 toggles every PCLK at 2.5 GT/s and stays 1 at 32 and 64 GT/s (80 bits) | Table 3-1 |
+| PIPE-RATE | Rate and PCLK Rate change together to a legal pair, only in Electrical Idle, with RxStandby in P0 and nothing else pending; PowerDown stays during the change | §8.4.1 |
+| PIPE-PCK | PclkChangeAck rises only while PclkChangeOk = 1 and stays until it drops | §8.4.1 |
 
 **Link partner checks** (counters in `LinkPartner.stats`; tests require them to stay 0 in L0)
 
@@ -143,6 +150,7 @@ Polling.Configuration (M8 fix): "eight consecutive TS2 are received" counts once
 | `num_lanes` | Physical lanes of the port | 1 |
 | `flit_mode` | Advertise Flit Mode | on |
 | `link_speeds` | Advertised Supported Link Speeds | up to 64 GT/s |
+| `enh_link` | Enhanced Link Behavior Control sent (Table 4-25) | 10b, No Equalization Needed |
 | `link_number` | Link number a Downstream Port sends | 0 |
 | `lane_reversal` | Lane reversal supported | on |
 | `fast_sim` | Short LTSSM timeouts (Detect.Quiet 2 µs, 2 ms timers 40 µs, ...) | on |
@@ -161,6 +169,8 @@ Polling.Configuration (M8 fix): "eight consecutive TS2 are received" counts once
 | `test_reversal_unsupported_does_not_train`, `test_skew_too_large_is_flagged`, `test_bit_errors_in_l0_are_reported`, `test_detect_no_partner` | `test_link_train.py` | Cases that must fail are seen to fail |
 | `test_pipe_selftrain` | `test_pipe_selftrain.py` | Over PIPE in Verilator: x1, x4, x8, x16; near end as Endpoint or Root Port; PIPE handshakes seen by the monitor, no monitor errors |
 | `test_pipe_monitor` | `test_pipe_monitor.py` | Clean PIPE sequence passes; each PIPE check fires when broken |
+| `test_link_speed` | `test_link_speed.py` | Two partners: 2.5 → 32 and 2.5 → 64 GT/s, started by either end, x1 / x4 / x16; exact LTSSM path, 800 ns of Electrical Idle, error-free IDLE Flits at the full rate, Recovery at the new rate; the EIEOS rules of §4.2.5.3 (first sequence after the change; at most 32 TS1, or 63 TS when a received TS2 restarts the count, between EIEOS); refused without No Equalization Needed; a rate that does not work falls back to 2.5 GT/s |
+| `test_fast128` | `test_fast128.py` | The table-driven lanes equal the reference lanes |
 | `test_flit_link` | `test_flit_link.py` | `FlitLink` against itself: DL_Active, Feature and InitFC values, every Payload Flit once and in order, with FEC-corrected bytes, CRC errors both ways (Nak + replay) and a replay timeout |
 | `test_tl_vip` | `test_tl_vip.py` | Root Complex + TL against the Endpoint model + TL over the full VIP link: enumeration and 1,000 random reads / writes (x4, x16; 300 at x1) with a clean scoreboard; small credits and a slow receiver on both sides (credit stalls, UpdateFC); UR completions; wire order of each TL checked against §2.4.1; directed ordering test with credit-blocked Posted and Non-Posted TLPs |
 | `test_completer` | `test_completer.py` | Completer rules: Byte Count, Lower Address, RCB / MPS splits, data reassembly |

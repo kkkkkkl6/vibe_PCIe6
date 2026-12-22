@@ -12,6 +12,10 @@ M8 cases add an action once L0 is reached: Recovery started by the VIP (TS1 in L
 (retrain input), or a Hot Reset directed by whichever end is the Downstream Port. Both ends must
 pass Recovery.RcvrLock / RcvrCfg / Idle (and Hot Reset, Detect, a new training) and come back to
 L0 with the same checks (§4.2.7.4, §4.2.7.11).
+
+Speed cases: the DUT (speed_req) or the VIP starts a change from 2.5 GT/s to 32 or 64 GT/s with No Equalization
+Needed; the partner advertises up to that rate. Both ends must take the path of §4.2.7.4 once and run error-free
+IDLE Flits at the new rate; then the action, if any, is done at that rate. Lane skew is up to 5 ns (Table 8-11).
 """
 
 from __future__ import annotations
@@ -23,7 +27,6 @@ import random
 import cocotb
 import pytest
 import pyuvm
-from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, RisingEdge
 from pyuvm import ConfigDB, uvm_env, uvm_test
 
@@ -31,10 +34,12 @@ from dv.common.runner import run_cocotb
 from dv.vip.link.channel import ChannelConfig, LinkChannel
 from dv.vip.link.config import LinkConfig, Role
 from dv.vip.link.partner import HOT_RESET, IDLE_FLIT, L0, RCV_CFG, RCV_IDLE, RCV_LOCK
+from dv.vip.link.rates import R2G5, R32G, R64G
 from dv.vip.pipe.agents import LinkPartnerComp, PipePhyAgent
+from dv.vip.pipe.pclk import start_pclk
 from dv.vip.pipe.pipe_if import PipeIf
+from refmodel.fields_gen import LinkSpeeds
 
-PCLK_NS = 16
 MAX_CYCLES = 80_000
 L0_CYCLES = 1_500
 
@@ -42,11 +47,14 @@ L0_CYCLES = 1_500
 STATES = ["Detect.Quiet", "Detect.Active", "Polling.Active", "Polling.Configuration",
           "Configuration.Linkwidth.Start", "Configuration.Linkwidth.Accept", "Configuration.Lanenum.Wait",
           "Configuration.Lanenum.Accept", "Configuration.Complete", "Configuration.Idle", "L0",
-          "Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Idle", "Hot Reset"]
+          "Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Idle", "Hot Reset", "Recovery.Speed"]
 ST_L0 = STATES.index("L0")
 TRAIN_STATES = set(range(ST_L0 + 1))
 RCV_STATES = {STATES.index(s) for s in ("Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Idle")}
 ST_HR = STATES.index("Hot Reset")
+RATE = {32: R32G, 64: R64G}
+UP_PATH = ["Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Speed", "Recovery.RcvrLock", "Recovery.RcvrCfg",
+           "Recovery.Idle", "L0"]
 
 
 class MacEnv(uvm_env):
@@ -55,13 +63,17 @@ class MacEnv(uvm_env):
         rng = random.Random(c["seed"])
         imp = c["impaired"]
         self.channel = LinkChannel(ChannelConfig.random(c["lanes"], c["vip_lanes"], rng, reversal=c["reversal"],
-                                                        polarity=imp, max_skew_ui=50 if imp else 0))
+                                                        polarity=imp,
+                                                        max_skew_ui=(12 if c["speed"] else 50) if imp else 0))
         self.pif = PipeIf(cocotb.top, c["lanes"])
         ConfigDB().set(self, "*", "pipe_if", self.pif)
         ConfigDB().set(self, "*", "channel", self.channel)
         vip_role = Role.UPSTREAM if c["dut_dsp"] else Role.DOWNSTREAM
         ConfigDB().set(self, "vip", "link_cfg", LinkConfig(vip_role, c["vip_lanes"], name="vip",
                                                            flit_mode=c["vip_flit"],
+                                                           enh_link=c["vip_enh"],
+                                                           link_speeds=LinkSpeeds.UPTO_32G if c["speed"] == 32
+                                                           else LinkSpeeds.UPTO_64G,
                                                            lane_reversal=c["vip_reversal"]))
         self.phy_agent = PipePhyAgent("phy_agent", self)
         self.vip = LinkPartnerComp("vip", self)
@@ -97,7 +109,8 @@ class MacTrain(uvm_test):
         self.raise_objection()
         dut = cocotb.top
         self.in_l0_check = False
-        cocotb.start_soon(Clock(dut.pclk, PCLK_NS, unit="ns").start())
+        start_pclk(dut)
+        dut.speed_req.value = 0
         cocotb.start_soon(self._watch())
         dut.rst_n.value = 0
         dut.tx_flit.value = int.from_bytes(IDLE_FLIT, "little")  # MAC alone: send IDLE Flits in L0
@@ -111,13 +124,44 @@ class MacTrain(uvm_test):
                 break
         self.logger.info("DUT %s x%d, VIP %s x%d; DUT path %s", STATES[int(dut.ltssm_state.value)],
                          int(dut.link_width.value), vip.state, vip.width, [STATES[s] for s in self.visited[:14]])
+        self.logger.info("VIP path %s", vip.history)
+        if self.cfg["speed"]:
+            await self._speed(vip)
         act = self.cfg.get("action")
         if act and expect_l0:
             await self._action(act, vip)
+        if act == "burst":
+            await ClockCycles(dut.pclk, 200)
+            assert self.after[0] == "Recovery.RcvrLock" and vip.stats["recoveries"] >= 2, self.after
+            vip.stats.update(l0_errors=0, flits_bad=0)
         self.l0_flits_before = vip.stats["idle_flits_rx"]
         self.in_l0_check = True
         await ClockCycles(dut.pclk, L0_CYCLES)
         self.drop_objection()
+
+    async def _both_l0(self, vip, n0: int):
+        for _ in range(MAX_CYCLES // 100):
+            await ClockCycles(cocotb.top.pclk, 100)
+            if self.visited[-1] == ST_L0 and vip.state == L0 and len(self.visited) > n0:
+                break
+
+    async def _speed(self, vip):
+        dut = cocotb.top
+        n0, v0 = len(self.visited), len(vip.history)
+        if self.cfg["starter"] == "dut":
+            dut.speed_req.value = 1
+        else:
+            vip.change_speed()
+        if not self.cfg["expect_speed"]:
+            await ClockCycles(dut.pclk, 1000)
+            assert len(self.visited) == n0, "a speed change was started without No Equalization Needed"
+            return
+        await self._both_l0(vip, n0)
+        dut.speed_req.value = 0
+        self.eieos = {i: (r.first_group, r.max_ts1_run, r.max_ts_run) for i, r in vip.hs_rx.items()}
+        self.up = [STATES[s] for s in self.visited[n0:]]
+        self.logger.info("speed change: DUT rate %d, path %s; VIP %s", int(dut.rate.value), self.up, vip.history[v0:])
+        self.logger.info("VIP stats %s", vip.stats)
 
     async def _action(self, act: str, vip):
         """M8: Recovery or Hot Reset from L0, then back to L0."""
@@ -142,12 +186,17 @@ class MacTrain(uvm_test):
                 while vip.state != HOT_RESET:
                     await ClockCycles(dut.pclk, 1)
                 vip.set_hot_reset(False)
-        for _ in range(MAX_CYCLES // 100):
-            await ClockCycles(dut.pclk, 100)
-            if int(dut.ltssm_state.value) == ST_L0 and vip.state == L0 and len(self.visited) > n0:
-                break
+        elif act == "burst":
+            # errors towards the DUT only, longer than a Data Stream interval: a Framing Error must start Recovery
+            wires = self.env.channel.wire_ba
+            for w in wires:
+                w.ber = 0.2
+            await ClockCycles(dut.pclk, 1800)
+            for w in wires:
+                w.ber = 0.0
+        await self._both_l0(vip, n0)
         self.after = [STATES[s] for s in self.visited[n0:]]
-        self.logger.info("DUT path after %s: %s", act, self.after)
+        self.logger.info("DUT path after %s: %s; VIP %s, %s", act, self.after, vip.history[-8:], vip.stats)
 
     def check_phase(self):
         c = self.cfg
@@ -164,6 +213,10 @@ class MacTrain(uvm_test):
             assert self.visited.count(0) > 1, "the DUT should have gone back to Detect"
             return
         width = c["expect_width"]
+        act = c.get("action")
+        # Hot Reset ends the speed: the Link trains again at 2.5 GT/s (§4.2.7.1.1)
+        final = RATE[c["speed"]] if c["speed"] and c["expect_speed"] and act != "hot_reset" else R2G5
+        assert int(dut.rate.value) == final == vip.rate, (int(dut.rate.value), vip.rate)
         assert int(dut.ltssm_state.value) == ST_L0 and int(dut.link_up.value) == 1
         assert vip.state == L0, f"VIP in {vip.state}: {vip.warnings}"
         assert int(dut.link_width.value) == width == vip.width
@@ -186,23 +239,35 @@ class MacTrain(uvm_test):
         assert self.dut_bad == 0 and self.dut_misalign == 0, (self.dut_bad, self.dut_misalign)
         if c["vip_flit"]:
             got = vip.stats["idle_flits_rx"] - self.l0_flits_before
-            assert got >= L0_CYCLES * 4 * width // 256 // 2, f"VIP got only {got} IDLE Flits in L0"
+            per_pclk = 4 if final == R2G5 else 8                       # symbols per lane and PCLK
+            assert got >= L0_CYCLES * per_pclk * width // 256 // 2, f"VIP got only {got} IDLE Flits in L0"
+        speed = c["speed"] and c["expect_speed"]
+        if speed:
+            assert self.up == UP_PATH, f"DUT path of the speed change: {self.up}"
+            assert vip.stats["speed_changes"] == 1                          # through Recovery.Speed
+            for i, (group, ts1, run) in self.eieos.items():               # §4.2.5.3
+                assert group == {32: 2, 64: 4}[c["speed"]] and ts1 <= 32 and run <= 63, (i, group, ts1, run)
+            assert (vip.stats["framing_errors"] == 0 or act == "burst") and vip.stats["eios_rx"] >= width, vip.stats
+            assert phy.rate_changes == (2 if act == "hot_reset" else 1)     # and back to 2.5 GT/s in Detect
         # FSM state coverage: every state on the way to L0, and the Recovery / Hot Reset states of the action
         want = set(TRAIN_STATES)
-        act = c.get("action")
+        if speed:
+            want |= RCV_STATES | {STATES.index("Recovery.Speed")}
         if act:
             want |= RCV_STATES
             rcv = ["Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Idle"]
             assert self.after[:3] == rcv, f"DUT path after {act}: {self.after}"
             for t in ((L0, RCV_LOCK), (RCV_LOCK, RCV_CFG), (RCV_CFG, RCV_IDLE)):
                 assert t in vip.transitions, f"VIP transition {t} not taken"
-            if act == "hot_reset":
+            if act == "burst":
+                assert self.after[-1] == "L0", self.after
+            elif act == "hot_reset":
                 want.add(ST_HR)
                 assert self.after[3:5] == ["Hot Reset", "Detect.Quiet"] and self.after[-1] == "L0", self.after
                 assert (RCV_IDLE, HOT_RESET) in vip.transitions and vip.stats["hot_resets"] == 1
             else:
                 assert self.after == rcv + ["L0"], self.after
-                assert vip.stats["recoveries"] == 1
+                assert vip.stats["recoveries"] == 1 + bool(c["speed"])
         assert set(self.visited) == want, \
             f"states not visited: {[STATES[s] for s in want - set(self.visited)]}, " \
             f"unexpected: {[STATES[s] for s in set(self.visited) - want]}"
@@ -212,10 +277,12 @@ class MacTrain(uvm_test):
 
 # ---------------------------------------------------------------------------- pytest
 def _case(lanes, dut_dsp=False, impaired=True, reversal=False, vip_lanes=None, vip_flit=True,
-          dut_reversal=True, vip_reversal=True, expect_l0=True, expect_width=None, action=None):
+          dut_reversal=True, vip_reversal=True, expect_l0=True, expect_width=None, action=None, speed=0,
+          starter="dut", vip_enh=2, expect_speed=True):
     return dict(lanes=lanes, vip_lanes=vip_lanes or lanes, dut_dsp=dut_dsp, impaired=impaired, reversal=reversal,
                 vip_flit=vip_flit, dut_reversal=dut_reversal, vip_reversal=vip_reversal, expect_l0=expect_l0,
-                expect_width=expect_width or min(lanes, vip_lanes or lanes), action=action)
+                expect_width=expect_width or min(lanes, vip_lanes or lanes), action=action, speed=speed,
+                starter=starter, vip_enh=vip_enh, expect_speed=expect_speed)
 
 
 CASES = {
@@ -237,6 +304,20 @@ CASES = {
     "x4_usp_hot_reset": _case(4, action="hot_reset"),
     "x4_dsp_hot_reset": _case(4, dut_dsp=True, action="hot_reset"),
     "x4_usp_hot_reset_nonflit": _case(4, vip_flit=False, action="hot_reset"),
+    # M8: 32 and 64 GT/s without equalization
+    "x1_usp_64g": _case(1, speed=64),
+    "x4_usp_64g_vip": _case(4, speed=64, starter="vip", reversal=True, action="dut_retrain"),
+    "x4_dsp_64g": _case(4, dut_dsp=True, speed=64, action="vip_retrain"),
+    "x16_usp_64g": _case(16, speed=64, reversal=True),
+    "x1_dsp_32g_vip": _case(1, dut_dsp=True, speed=32, starter="vip"),
+    "x4_usp_32g": _case(4, speed=32, reversal=True, action="vip_retrain"),
+    "x16_usp_32g_vip": _case(16, speed=32, starter="vip"),
+    "x4_usp_64g_burst": _case(4, speed=64, action="burst"),
+    "x4_usp_32g_burst": _case(4, speed=32, action="burst"),
+    "x1_usp_noeq_refused": _case(1, speed=64, vip_enh=0, expect_speed=False),
+    "x4_dsp_64g_hot_reset": _case(4, dut_dsp=True, speed=64, action="hot_reset"),
+    "x4_usp_32g_hot_reset": _case(4, speed=32, action="hot_reset"),
+    "x4_usp_64g_hot_reset": _case(4, speed=64, action="hot_reset"),
 }
 
 

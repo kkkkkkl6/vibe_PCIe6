@@ -117,7 +117,7 @@ def test_skew_too_large_is_flagged(extra_ui):
     real hardware would do too). The lanes then disagree on data and the VIP must report it."""
     p = _pair(4, 4, impaired=False)
     for w in p.channel.wire_ab[:2]:
-        w.nb += extra_ui  # extra delay on lanes 0 and 1, added before any data is sent
+        w.segs[0][3] += extra_ui  # extra delay on lanes 0 and 1, added before any data is sent
     p.run(40_000)
     assert any(new == CFG_COMPLETE for _, new in p.b.history)
     assert p.b.stats["lane_misaligned"] > 0

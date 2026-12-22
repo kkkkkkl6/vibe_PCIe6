@@ -24,15 +24,15 @@ class LinkPair:
         return LinkPair(a, b, ch)
 
     def tick(self) -> None:
-        self.a.tick()
-        self.b.tick()
+        self.a.advance(1)
+        self.b.advance(1)
 
     def run_to_l0(self, max_ticks: int = 400_000) -> int:
         """Tick until both ends are in L0. Returns the tick count; raises on timeout."""
         for _ in range(max_ticks):
             self.tick()
             if self.a.state == L0 and self.b.state == L0:
-                return self.a.t
+                return int(self.a.t)
         raise TimeoutError(f"no L0 after {max_ticks} ticks: a={self.a.state} b={self.b.state}\n"
                            f"a warnings: {self.a.warnings[-5:]}\nb warnings: {self.b.warnings[-5:]}")
 

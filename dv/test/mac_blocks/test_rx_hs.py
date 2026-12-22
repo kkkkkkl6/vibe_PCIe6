@@ -14,6 +14,8 @@ in a random order; x1 to x4 on a 4-Lane and x8, x16 on a 16-Lane receiver. Check
   * one Lane loses its stream in the middle of a flit (undefined Sync Header at 32 GT/s): the flit is
     dropped and reported (cut_o), no flit after it comes out, Framing Error on that Lane only
   * EIOS on every configured Lane
+  * one Lane misses the first EIEOS of the first group (as when its Receiver locks late): deskew is right
+    from this group on, no misalign_o before the first flit
 """
 
 from __future__ import annotations
@@ -49,8 +51,8 @@ class Lane:
     def noise(self, symbols):
         self.out += [self.rng.randrange(2 if self.rate == 32 else 4) for _ in range(symbols * self.sym)]
 
-    def eieosq(self):
-        for _ in range(2 if self.rate == 32 else 1):
+    def eieosq(self, n=None):
+        for _ in range(n or (2 if self.rate == 32 else 1)):
             n0 = len(self.out)
             self.tx.send_eieos()
             if self.ref:
@@ -112,9 +114,9 @@ async def rx_hs(dut):
         for ln in lanes:
             f(ln)
 
-    def train():
-        for _ in range(3):
-            all_(Lane.eieosq)
+    def train(first=None):
+        for j in range(3):
+            all_(lambda ln: ln.eieosq(first if j == 0 else None))
             for k in range(32):
                 all_(lambda ln: ln.ts(k))
 
@@ -133,7 +135,10 @@ async def rx_hs(dut):
                 idle += f == IDLE_FLIT
 
     n_os = OS_FLITS[rate][width]
-    train()
+    late = lanes[rng.randrange(width)]                     # hit in its first EIEOS (32 GT/s: 2, 64 GT/s: 4)
+    p = len(late.out)
+    train(first=2 if rate == 32 else 4)
+    late.out[p + 20] ^= 1
     start()
     for k in range(3):
         flits(n_os)
@@ -185,6 +190,7 @@ async def rx_hs(dut):
 
     got: list[bytes] = []
     ev = dict(idle=0, bad=0, cut=0, mis=0)
+    early_mis = []
     framing, eios, ts_n = [0] * NL, [0] * NL, [0] * NL
 
     async def watch():
@@ -192,6 +198,8 @@ async def rx_hs(dut):
             await RisingEdge(dut.clk)
             await Timer(1, unit="ps")
             if int(dut.flit_valid_o.value):
+                if not got:
+                    early_mis.append(ev["mis"])
                 got.append(int(dut.flit_o.value).to_bytes(256, "little"))
             for k, s in (("idle", "idle_flit_o"), ("bad", "bad_flit_o"), ("cut", "cut_o"), ("mis", "misalign_o")):
                 ev[k] += int(getattr(dut, s).value)
@@ -224,6 +232,7 @@ async def rx_hs(dut):
         i = next((i for i, (a, b) in enumerate(zip(got, sent)) if a != b), min(len(got), len(sent)))
         raise AssertionError(f"{len(got)} flits out, {len(sent)} sent; first difference at {i}, skew {skew}, {ev}")
     assert int(dut.deskew_ok_o.value) == 1
+    assert early_mis == [0], "deskew was wrong at first"
     assert ev["idle"] == idle and ev["bad"] == len(sent) - idle, f"{ev}, {idle} IDLE Flits sent"
     exp_ts = [ln.n_ts for ln in lanes] + [0] * (NL - width)
     assert ts_n == exp_ts and min(exp_ts[:width]) > 100, f"TS received per Lane: {ts_n}, expected {exp_ts}"

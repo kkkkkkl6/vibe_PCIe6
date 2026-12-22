@@ -99,12 +99,12 @@ The spec PDF and the files attached to it are copyrighted and stay out of git (`
 
 ## 6. Continuous integration
 
-Every push runs `.github/workflows/ci.yml` on GitHub Actions (Ubuntu 24.04), as two jobs in parallel (each installs the pinned toolchain from the cache, `scripts/setup_oss_tools.sh`):
+Every push runs `.github/workflows/ci.yml` on GitHub Actions (Ubuntu 24.04), as parallel jobs (each installs the pinned toolchain from the cache, `scripts/setup_oss_tools.sh`):
 
 | Job | Steps |
 |---|---|
 | `check` | `make gen-check` (generated files up to date), `make lint`, `make test` (spec-vector tests skipped), `make formal` |
-| `synthesis` | `make syn` |
+| `synthesis` (three parallel jobs) | `make syn PART=blocks`, `PART=link`, `PART=core`: together every unit of `make syn` |
 
 On failure, `build/` is uploaded as a CI artifact (logs, waveforms if enabled).
 

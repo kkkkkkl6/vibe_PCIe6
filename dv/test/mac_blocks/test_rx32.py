@@ -14,7 +14,7 @@ The expected events are written down while the stream is built. Checked, in orde
     slot, an Ordered Set outside a slot, an undefined Sync Header, an unknown Ordered Set in a slot
   * TS ignored after recover_i until the next EIEOS
   * aligned_o low in Electrical Idle; stream_o low right after an EIEOS, an EIOS or a Framing Error
-  * deskew outputs: nothing for a SKP, the marker only on the first EIEOS of a pair, its stamp equal to
+  * deskew outputs: nothing for a SKP, the marker only on the first Block after an EIEOS or a pair, its stamp equal to
     the bit position of that Block divided by 8 (modulo 2^11)
 """
 
@@ -45,7 +45,7 @@ class Stim:
         self.tx.bits = [self.rng.randrange(2) for _ in range(300 + cfg["offset"])]
         self.exp: list[tuple] = []
         self.marks: list[tuple[int, str]] = []
-        self.pair = False              # the Block before is an EIEOS that is not the second of a pair
+        self.mk = False                # the last Block (SKP not counted) is an EIEOS
         self.found = False             # the receiver is aligned
 
     @property
@@ -57,12 +57,15 @@ class Stim:
 
     def eieos(self):
         """Not aligned: found by the search, which reports the EIEOS but not its deskew word."""
-        if self.found and not self.pair:
-            self.exp.append(("marker", (self.pos // 8) % 2048))
         self.tx.send_eieos()
         self.exp.append(("eieos",))
-        self.pair = not self.found or not self.pair
-        self.found = True
+        self.mk = self.found = True
+
+    def mark(self):
+        """A Block other than EIEOS and SKP starts here."""
+        if self.mk and self.found:
+            self.exp.append(("marker", (self.pos // 8) % 2048))
+        self.mk = False
 
     def eieosq(self):
         self.eieos()
@@ -70,6 +73,7 @@ class Stim:
 
     def ts(self, ts2=False, error=None, seen=True):
         body = nrz32.ts(ts2, self.rng.randbytes(9))
+        self.mark()
         p = self.pos
         if error == "ident":
             body = body[:11] + bytes([body[11] ^ 0x10]) + body[12:]
@@ -83,23 +87,21 @@ class Stim:
             self.found = False
         if seen and self.found and error is None:
             self.exp.append(("ts", int(ts2), body[1:10]))
-        self.pair = False
 
     def skp(self, control=False, n=3):
         self.tx.send_skp(control, n)
         self.exp.append(("skp",))
 
     def sds(self):
+        self.mark()
         self.tx.send_sds()
         self.exp.append(("sds",))
-        self.pair = False
 
     def data(self, blocks: int):
         for _ in range(blocks):
             d = self.rng.randbytes(16)
             self.tx.send_data(d)
             self.exp += [("data", d[:8]), ("data", d[8:])]
-        self.pair = False
 
     def start_stream(self):
         self.sds()
@@ -200,7 +202,7 @@ def build(cfg) -> Stim:
     st.marks.append((st.pos, "idle"))
     st.tx.bits += [0] * (64 * 6)
     st.marks.append((st.pos, "active"))
-    st.found = st.pair = False
+    st.found = st.mk = False
     st.tx.bits += [rng.randrange(2) for _ in range(rng.randrange(64))]
     st.eieos()                          # the second EIEOS of the pair is lost: one alone is enough
     for _ in range(4):

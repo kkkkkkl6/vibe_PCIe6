@@ -171,6 +171,10 @@ module p6_tx32
   // ---- the flit being sent, shifted down one word (8 x width bytes) per half Block
   logic [8*256-1:0] flit_sr_q, flit_cur;
   assign flit_cur = (start && unit == U_FLIT) ? flit_i : flit_sr_q;
+  // the bytes of one word are among the lowest 8 x NL of the flit: byte (symbol k, logical Lane) = k x width + Lane
+  localparam int unsigned IW = 3 + $clog2(NL);
+  logic [64*NL-1:0] flit_beat;
+  assign flit_beat = flit_cur[64*NL-1:0];
   assign flit_take_o = take && start && unit == U_FLIT;
 
   // ---- per Lane
@@ -234,7 +238,7 @@ module p6_tx32
           else sym = {lfsr[7:0], lfsr[15:8], after_data_d ? par_q : ~lfsr[22], lfsr[22:16], SKP_END, {4{SKP_32G}}};
         end
         U_FLIT: begin
-          for (int k = 0; k < 8; k++) sym[8*k+:8] = flit_cur[8*(k*(1 << wlog2_i) + int'(logical_i[l]))+:8];
+          for (int k = 0; k < 8; k++) sym[8*k+:8] = flit_beat[8*IW'((k << wlog2_i) + int'(logical_i[l]))+:8];
           scr = '1;
         end
         default: sym = {8{EIOS_128B}};      // EIOS (not used in EI)
@@ -361,7 +365,7 @@ module p6_tx32
         blocks_q     <= blocks_d;
         ts_cnt_q     <= ts_cnt_d;
         after_data_q <= after_data_d;
-        flit_sr_q    <= flit_cur >> (64 << wlog2_i);
+        for (int w = 0; w <= $clog2(NL); w++) if (wlog2_i == 3'(w)) flit_sr_q <= flit_cur >> (64 << w);
       end else begin                            // pulses that arrive while the Block logic waits
         eieos_pend_q <= eieos_pend_q || eieos_req_i;
         if (ts_cnt_clr_i) ts_cnt_q <= '0;

@@ -2,6 +2,7 @@
 -f rtl/ctrl/common/common.f
 -f rtl/ctrl/flit/flit.f
 -f rtl/ctrl/mac/mac.f
+rtl/ctrl/common/p6_fields_pkg.sv
 rtl/ctrl/mac/p6_mac_pkg.sv
 rtl/ctrl/mac/p6_rx_align.sv
 rtl/ctrl/mac/p6_rx_symalign.sv
@@ -15,6 +16,10 @@ rtl/ctrl/mac/p6_pam4_enc.sv
 rtl/ctrl/mac/p6_tx64.sv
 rtl/ctrl/mac/p6_pam4_dec.sv
 rtl/ctrl/mac/p6_rx64_lane.sv
+rtl/ctrl/mac/p6_tx32.sv
+rtl/ctrl/mac/p6_rx32_lane.sv
+rtl/ctrl/mac/p6_rx_hs.sv
+rtl/ctrl/mac/p6_ts_map.sv
 rtl/ctrl/mac/p6_pipe_ctrl.sv
 rtl/ctrl/mac/p6_ltssm.sv
 rtl/ctrl/mac/p6_mac.sv
