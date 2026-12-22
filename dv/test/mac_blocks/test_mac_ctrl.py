@@ -4,7 +4,8 @@
                 disparity check, Ordered Set parser, descrambler; dv/vip/link/lane.py) and compared
                 with what the transmitter was told to send: TS1/TS2 fields (§4.2.5.1), SKP Ordered
                 Sets every 1180-1538 Symbol times (§4.2.8.4), Electrical Idle on unused lanes, every
-                flit byte in the right lane order (§4.2.3), Idle data (§4.2.1.2)
+                flit byte in the right lane order (§4.2.3), Idle data (§4.2.1.2); Electrical Idle entered
+                only through an EIOS, from every mode, for 20 ns or more (§4.2.5.3, Table 8-7)
   p6_pipe_ctrl  PIPE handshakes against a PHY responder with random delays (PIPE §8.2, §8.3, §8.7)
   p6_ltssm      scripted partner: the full path to L0 with the transmitter settings expected in each
                 state, every timeout path with its exact length (§4.2.7, FAST_SIM timers), partial
@@ -200,9 +201,23 @@ async def pipe_ctrl_random(dut):
     dut.rx_status_i.value = 0
     dut.want_p0_i.value = 0
     dut.det_req_i.value = 0
+    dut.tx_idle_i.value = 1
     dut.rst_n.value = 0
     stats = dict(power=0, detect=0)
     state = dict(pd=2, pend=False, det=False, det_mask=0, want=0, reqs=0, done=0, cyc=0, reset_low=0)
+
+    txi = dict(last=1)                       # tx_idle_i seen by the last clock edge
+
+    async def transmitters():
+        """Electrical Idle comes and goes at random: P0 may be left only while it lasts."""
+        while True:
+            await FallingEdge(dut.clk)
+            v = int(rng.random() < 0.1)
+            dut.tx_idle_i.value = v
+            await RisingEdge(dut.clk)
+            txi["last"] = v
+
+    cocotb.start_soon(transmitters())
 
     async def phy():
         """PIPE PHY side: PhyStatus after reset, after each PowerDown change, after receiver detect."""
@@ -222,6 +237,7 @@ async def pipe_ctrl_random(dut):
                 continue
             pd = int(dut.power_down_o.value)
             if pd != state["pd"]:
+                assert pd == 0 or txi["last"], "P0 left while a transmitter was not in Electrical Idle"
                 assert not state["pend"], "PowerDown changed while a change was pending"
                 assert not int(dut.tx_detect_rx_o.value), "PowerDown changed during receiver detection"
                 state["pend"], state["pd"] = True, pd
@@ -718,10 +734,77 @@ async def ltssm_recovery(dut):
     env.kill()
 
 
+@cocotb.test()
+async def tx_eios(dut):
+    """Electrical Idle is entered through one EIOS (Table 4-31) and four idle symbol times, on the Lanes
+    that were sending, also when lane_on_i is cleared together with the mode; it lasts at least 20 ns
+    (TTX-IDLE-MIN, Table 8-7), also when the mode leaves TX_EI at once."""
+    rng = random.Random(cocotb.RANDOM_SEED)
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    for s in ("tick_i", "mode_i", "lane_on_i", "link_i", "lane_num_i", "rate_id_i", "ctrl_i", "wlog2_i", "flit_i"):
+        getattr(dut, s).value = 0
+    dut.link_pad_i.value = dut.lane_pad_i.value = 0xF
+    dut.logical_i.value = 0x3210
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 3)
+    dut.rst_n.value = 1
+    words: list[tuple[int, int]] = []         # (data, TxElecIdle) of every word
+
+    async def run(mode, on, ticks):
+        for _ in range(ticks):
+            for t in (1, 0):
+                await FallingEdge(dut.clk)
+                if int(dut.tx_data_valid_o.value):
+                    words.append((int(dut.tx_data_o.value), int(dut.tx_elec_idle_o.value)))
+                dut.tick_i.value = t
+                dut.mode_i.value, dut.lane_on_i.value = mode, on
+
+    entries = 0
+    for mode in (TX_TS1, TX_TS2, TX_IDLE, TX_FLIT) * 6:
+        on, w = rng.choice(((0xF, 4), (0x3, 2), (0x1, 1)))
+        dut.wlog2_i.value = w.bit_length() - 1
+        dut.flit_i.value = rng.getrandbits(2048)
+        await run(TX_EI, 0, 60)               # the case before is over
+        words.clear()
+        await run(mode, on, 40 + rng.randrange(40))
+        await run(TX_EI, 0, 60)
+        await run(mode, on, 40 + rng.randrange(40))
+        blip = 40                             # leave TX_EI again as soon as the EIOS is out
+        while blip:
+            await run(TX_EI, 0, 1)
+            blip -= 1
+            if words[-1][1] & 0xF == 0xC or int(dut.tx_elec_idle_o.value) & 0xF == 0xC:
+                break
+        await run(mode, on, 20)
+        for l in range(NL):
+            ei = [(e >> (4 * l)) & 0xF for _, e in words]
+            if not on >> l & 1:
+                assert set(ei) == {0xF}, f"lane {l} is not on, TxElecIdle {set(ei)}"
+                continue
+            starts = [i for i in range(1, len(ei)) if ei[i] and not ei[i - 1]]
+            assert len(starts) == 2, f"mode {mode} lane {l}: {len(starts)} idle periods"
+            for i in starts:
+                assert ei[i] == 0xC and ei[i + 1] == 0xF, f"mode {mode} lane {l}: TxElecIdle {ei[i:i + 3]}"
+                rx, ps = LaneRx(), LaneParser()
+                ev = []
+                for d, e in words[max(0, i - 6):i + 2]:
+                    valid = sum(((1 << 20) - 1) << (20 * k) for k in range(4) if not (e >> (4 * l) + k) & 1)
+                    for s in rx.push((d >> (80 * l)) & M80, valid, 80):
+                        ev += ps.feed(s, 0)
+                assert ev[-1] == ("EIOS",), f"mode {mode} lane {l}: {ev[-3:]} before Electrical Idle"
+                entries += 1
+    assert entries > 40
+
+
 # =============================================================================== pytest
 def test_tx():
     run_cocotb(filelist="dv/test/mac_blocks/tx.f", toplevel="p6_tx", parameters={"NL": NL},
                test_module="dv.test.mac_blocks.test_mac_ctrl", testcase="tx_decode", expect_tests=1)
+
+
+def test_tx_eios():
+    run_cocotb(filelist="dv/test/mac_blocks/tx.f", toplevel="p6_tx", parameters={"NL": NL}, build_name="p6_tx_eios",
+               test_module="dv.test.mac_blocks.test_mac_ctrl", testcase="tx_eios", expect_tests=1)
 
 
 def test_pipe_ctrl():

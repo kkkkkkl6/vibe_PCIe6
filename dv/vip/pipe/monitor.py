@@ -4,6 +4,7 @@ events as transactions and checks the PIPE rules the controller and PHY must fol
 Checks (each has a test in dv/test/vip/test_pipe_monitor.py that breaks it on purpose):
   PIPE-RST   PhyStatus must deassert within RESET_TIMEOUT PCLKs after Reset# deasserts   (PIPE §8.2)
   PIPE-PD    PowerDown must not change again before the PhyStatus of the last change     (PIPE §8.3)
+  PIPE-EI    P0 is left only with TxElecIdle = 1 on every lane                      (PIPE Table 6-5)
   PIPE-DET   TxDetectRx only in P1, held until PhyStatus                                (PIPE §8.7)
   PIPE-RXST  RxStatus = "receiver detected" only together with PhyStatus                (PIPE §8.7)
   PIPE-TXV   TxDataValid every other PCLK in P0 at 2.5 GT/s (80-bit width)              (PIPE Table 3-1)
@@ -90,6 +91,9 @@ class PipeMonitor:
                 if pd_pending:
                     self._emit("error", f"PIPE-PD: PowerDown changed to {power_down} before PhyStatus of the "
                                         "previous change")
+                ei_all = (1 << (4 * self.n)) - 1
+                if pd == PD_CODE["P0"] and int(d.tx_elec_idle.value) != ei_all:
+                    self._emit("error", "PIPE-EI: PowerDown left P0 while a transmitter was not in Electrical Idle")
                 pd_pending = True
                 self._emit("power_req", PD_NAME.get(power_down, power_down))
                 pd = power_down

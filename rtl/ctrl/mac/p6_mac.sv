@@ -109,6 +109,7 @@ module p6_mac
       .rx_status_i   (rx_status),
       .ready_o       (phy_ready),
       .want_p0_i     (want_p0),
+      .tx_idle_i     (&tx_elec_idle),
       .pwr_ok_o      (pwr_ok),
       .det_req_i     (det_req),
       .det_done_o    (det_done),

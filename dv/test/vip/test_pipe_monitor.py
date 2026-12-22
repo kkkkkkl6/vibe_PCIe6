@@ -18,8 +18,9 @@ async def _setup(dut):
     """Clock, all inputs at rest, monitor running, Reset# released, PhyStatus dropped (in P1)."""
     cocotb.start_soon(Clock(dut.pclk, 16, unit="ns").start())
     for name in ("tx_detect_rx", "tx_data", "tx_data_valid", "rx_standby", "rx_data", "rx_clk", "rx_valid",
-                 "rx_elec_idle", "rx_status", "pclk_change_ok", "rate", "pclk_rate", "tx_elec_idle"):
+                 "rx_elec_idle", "rx_status", "pclk_change_ok", "rate", "pclk_rate"):
         getattr(dut, name).value = 0
+    dut.tx_elec_idle.value = 0xF         # Electrical Idle, as it must be in P1
     dut.width.value = 3
     dut.power_down.value = P1
     dut.reset_n.value = 0
@@ -108,6 +109,17 @@ async def pd_change_before_phystatus(dut):
 
 
 @cocotb.test()
+async def p0_left_while_sending(dut):
+    mon = await _setup(dut)
+    await _power(dut, P0)
+    dut.tx_elec_idle.value = 0xE       # two symbols are still sent
+    await ClockCycles(dut.pclk, 2)
+    dut.power_down.value = P1
+    await ClockCycles(dut.pclk, 3)
+    assert _has(mon, "PIPE-EI"), mon.errors
+
+
+@cocotb.test()
 async def detect_outside_p1(dut):
     mon = await _setup(dut)
     await _power(dut, P0)
@@ -145,4 +157,4 @@ async def txdatavalid_stuck(dut):
 def test_pipe_monitor():
     run_cocotb(filelist="dv/test/vip/tb.f", toplevel="tb_vip_pipe",
                test_module="dv.test.vip.test_pipe_monitor", parameters={"NUM_LANES": 1},
-               build_name="tb_vip_pipe_x1", expect_tests=7)
+               build_name="tb_vip_pipe_x1", expect_tests=8)

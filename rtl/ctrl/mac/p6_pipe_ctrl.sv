@@ -1,6 +1,7 @@
 // PIPE command handshakes on the MAC side (PIPE 7.1 §8.2, §8.3, §8.7; phy_arch.md §7).
 //   Reset: Reset# low for RESET_CYCLES with PowerDown = P1, then wait for PhyStatus to drop.
-//   Power: the LTSSM asks for P0 or P1; PowerDown changes, done at the next PhyStatus pulse.
+//   Power: the LTSSM asks for P0 or P1; PowerDown changes, done at the next PhyStatus pulse. P0 is left
+//          only when every transmitter is in Electrical Idle (the unit in progress and its EIOS are out).
 //   Receiver detection: in P1, TxDetectRx high until PhyStatus; RxStatus = 011b means detected.
 module p6_pipe_ctrl #(
     parameter int unsigned NL = 4,
@@ -17,6 +18,7 @@ module p6_pipe_ctrl #(
     // to the LTSSM
     output logic            ready_o,      // PHY out of reset
     input  logic            want_p0_i,    // 1: P0, 0: P1
+    input  logic            tx_idle_i,    // TxElecIdle is all 1 on every Lane
     output logic            pwr_ok_o,     // PowerDown matches want_p0_i and no change is pending
     input  logic            det_req_i,    // pulse: start receiver detection (in P1)
     output logic            det_done_o,   // pulse
@@ -74,7 +76,7 @@ module p6_pipe_ctrl #(
               det_done_o     <= 1'b1;
               for (int l = 0; l < int'(NL); l++) det_mask_o[l] <= rx_status_i[3*l+:3] == 3'b011;
             end
-          end else if (want_p0_i != is_p0_q) begin
+          end else if (want_p0_i != is_p0_q && (want_p0_i || tx_idle_i)) begin
             power_down_o <= want_p0_i ? PD_P0 : PD_P1;
             pd_pend_q    <= 1'b1;
           end else if (det_pend_q && !is_p0_q) begin
@@ -96,11 +98,12 @@ module p6_pipe_ctrl #(
   always_ff @(posedge clk) f_past <= 1'b1;
   always_comb if (!f_past) assume (!rst_n);
   logic [3:0] f_pd;
-  logic f_pend, f_rst;
+  logic f_pend, f_rst, f_txi;
   always_ff @(posedge clk) begin
     f_pd   <= power_down_o;
     f_pend <= pd_pend_q;
     f_rst  <= rst_n;
+    f_txi  <= tx_idle_i;
   end
   always_comb begin
     if (rst_n) begin
@@ -119,7 +122,10 @@ module p6_pipe_ctrl #(
       if (det_done_o) assert (!det_active_q && st_q == S_RUN);
     end
     // PowerDown changes only when no change is pending (PIPE §8.3)
-    if (rst_n && f_past && f_rst && power_down_o != f_pd) assert (!f_pend && pd_pend_q);
+    if (rst_n && f_past && f_rst && power_down_o != f_pd) begin
+      assert (!f_pend && pd_pend_q);
+      if (power_down_o == PD_P1) assert (f_txi);  // P0 is left only in Electrical Idle
+    end
   end
 `endif
 

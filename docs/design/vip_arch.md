@@ -120,6 +120,7 @@ Polling.Configuration (M8 fix): "eight consecutive TS2 are received" counts once
 |---|---|---|
 | PIPE-RST | PhyStatus deasserts within 1000 PCLKs after Reset# | §8.2 |
 | PIPE-PD | PowerDown does not change again before the PhyStatus of the last change | §8.3 |
+| PIPE-EI | P0 is left only with TxElecIdle = 1 on every lane | Table 6-5 |
 | PIPE-DET | TxDetectRx only in P1 and held until PhyStatus | §8.7 |
 | PIPE-RXST | RxStatus "receiver detected" only with PhyStatus | §8.7 |
 | PIPE-TXV | TxDataValid toggles every PCLK in P0 (2.5 GT/s, 80 bits) | Table 3-1 |

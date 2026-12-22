@@ -1,7 +1,8 @@
 // Transmit path at 2.5 GT/s: 8 symbols per lane per word, one word every other PCLK (tick_i),
 // TxDataValid high on the PCLK after each tick (PIPE Table 3-1, 80-bit width).
 // Units, chosen at unit boundaries from mode_i and sent whole:
-//   EI    1 word, Electrical Idle (TxElecIdle = 1111)
+//   EI    1 word (32 ns, more than TTX-IDLE-MIN), Electrical Idle (TxElecIdle = 1111), entered through an EIOS
+//   EIOS  1 word: COM IDL IDL IDL (Table 4-31), then 4 symbol times idle (TxElecIdle = 1100), §4.2.5.3
 //   SKP   1 word: two SKP Ordered Sets back to back (COM SKP SKP SKP x2), every SKP_INTERVAL
 //         symbol times (§4.2.8.4). Two keep the word boundary; back-to-back SKP OS are allowed.
 //   TS    2 words: TS1 or TS2 with per-lane Link / Lane numbers (§4.2.5.1)
@@ -45,7 +46,8 @@ module p6_tx
     U_SKP  = 3'd1,
     U_TS   = 3'd2,
     U_FLIT = 3'd3,
-    U_IDLE = 3'd4
+    U_IDLE = 3'd4,
+    U_EIOS = 3'd5
   } unit_t;
 
   unit_t unit_q, unit;
@@ -81,8 +83,8 @@ module p6_tx
       link = link_i;
       lpad = lane_pad_i;
       lnum = lane_num_i;
-      if (mode_i == TX_EI) begin
-        unit = U_EI;
+      if (mode_i == TX_EI || unit_q == U_EIOS) begin  // always Electrical Idle after an EIOS
+        unit = (unit_q == U_EI || unit_q == U_EIOS) ? U_EI : U_EIOS;
         ulen = 6'd1;
       end else if (32'(since_skp_q) >= SKP_INTERVAL) begin
         unit = U_SKP;
@@ -97,6 +99,9 @@ module p6_tx
         unit = U_IDLE;
         ulen = 6'd1;
       end
+      // the Lanes that were sending go on up to and with the EIOS, also when lane_on_i is cleared
+      // together with the mode
+      if (mode_i == TX_EI || unit_q == U_EIOS) on = on_q;
     end
   end
 
@@ -150,6 +155,13 @@ module p6_tx
         end
       end
       U_IDLE: ks_scr = '1;
+      U_EIOS: begin
+        ks_init = 8'b0000_0001;
+        for (int l = 0; l < int'(NL); l++) begin
+          bytes[l] = {32'h0, K_IDL, K_IDL, K_IDL, K_COM};
+          kflag[l] = 8'b0000_1111;
+        end
+      end
       default: ;
     endcase
   end
@@ -238,7 +250,8 @@ module p6_tx
         if (unit == U_EI) since_skp_q <= '0;
         else if (unit == U_SKP) since_skp_q <= '0;
         else if (since_skp_q < 11'd2040) since_skp_q <= since_skp_q + 11'd8;
-        for (int l = 0; l < int'(NL); l++) tx_elec_idle_o[4*l+:4] <= (unit == U_EI || !on[l]) ? 4'hF : 4'h0;
+        for (int l = 0; l < int'(NL); l++)
+        tx_elec_idle_o[4*l+:4] <= (unit == U_EI || !on[l]) ? 4'hF : (unit == U_EIOS ? 4'hC : 4'h0);
         if (start) begin
           ts_sent_o   <= unit == U_TS;
           ts2_sent_o  <= unit == U_TS && mode == TX_TS2;
@@ -258,15 +271,23 @@ module p6_tx
   always_comb assume (wlog2_i <= 3'd4);
   always_comb begin
     if (rst_n) begin
+      assert (unit_q <= U_EIOS);
       assert (6'(widx_q) < ulen_q);
       assert (ulen_q >= 6'd1 && ulen_q <= 6'd32);
       if (unit_q == U_FLIT) assert (ulen_q inside {6'd2, 6'd4, 6'd8, 6'd16, 6'd32});
-      if (unit_q inside {U_EI, U_SKP, U_IDLE}) assert (ulen_q == 6'd1);
+      if (unit_q inside {U_EI, U_SKP, U_IDLE, U_EIOS}) assert (ulen_q == 6'd1);
       if (unit_q == U_TS) assert (ulen_q == 6'd2);
       assert (since_skp_q[2:0] == 3'd0);  // counts in steps of 8 symbols
       assert (since_skp_q <= 11'd2040);
       // a flit is taken only when a FLIT unit starts
       if (flit_take_o) assert (start && unit == U_FLIT && tick_i);
+    end
+  end
+  // Electrical Idle only after an EIOS, and always after one (§4.2.5.3)
+  always_ff @(posedge clk) begin
+    if (f_past && rst_n && $past(rst_n)) begin
+      if (unit_q == U_EI) assert ($past(unit_q) inside {U_EI, U_EIOS});
+      if ($past(unit_q) == U_EIOS) assert (unit_q inside {U_EIOS, U_EI});
     end
   end
 `endif

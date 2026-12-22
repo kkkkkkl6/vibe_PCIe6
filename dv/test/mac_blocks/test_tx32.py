@@ -15,7 +15,7 @@ TS symbols) are known without looking inside the design. Checked:
   * Data Stream: one SDS, a Control SKP, then flits over the logical Lanes equal to the flits taken; an
     Ordered Set after exactly the Table 4-21 number of flits, Standard and Control SKP in turn; the
     stream ends at that slot with an EIEOSQ and a Standard SKP (§4.2.3.4.5)
-  * Electrical Idle only after an EIOS, at a slot when a Data Stream runs; TxElecIdle[k] covers symbols
+  * Electrical Idle only after an EIOS (also when the Lane mask is cleared together with the mode), at a slot when a Data Stream runs; TxElecIdle[k] covers symbols
     2k and 2k+1 and rises from the most significant bit down (PIPE Table 6-5, 8.20); idle Lanes stay idle
 """
 
@@ -211,6 +211,8 @@ async def tx32(dut):
             elif rng.random() < 0.01:                    # strong bias, so that the balance runs away
                 ts_sym = [bytes([rng.choice((0x00, 0xFF))] * 9) for _ in range(NL)]
             dut.mode_i.value = mode
+            # the LTSSM clears the Lane mask together with the mode on the way to Detect
+            dut.lane_on_i.value = 0 if mode == TX_EI else sum(1 << p for p in lanes)
             dut.precode_i.value = int(pre)
             dut.eieos_req_i.value = int(r)
             dut.ts_sym_i.value = sum(int.from_bytes(ts_sym[p], "little") << (72 * p) for p in range(NL))

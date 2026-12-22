@@ -173,6 +173,9 @@ module p6_tx32
         ts_cnt_d = ts_cnt_d + 6'd1;
       end
       if (unit == U_EIEOS) ts_cnt_d = '0;
+      // the Lanes that were sending go on up to and with the EIOS, also when lane_on_i is cleared
+      // together with the mode
+      if (mode_i == TX_EI || unit_q == U_EIOS) on = on_q;
     end
   end
 

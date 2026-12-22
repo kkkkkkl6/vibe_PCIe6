@@ -180,7 +180,8 @@ Field tables for TS1/TS2 (`ts_1b1b`, `ts1_1b_eq`, `ts2_1b_eq`) and TS0 (`ts0`) a
 
 | Unit | Words | When |
 |---|---|---|
-| EI | 1 | Electrical Idle (TxElecIdle = 11); resets the running DC Balance and re-seeds the LFSR |
+| EI | 1 | Electrical Idle (TxElecIdle = 11), kept for at least 20 ns after an EIOS (TTX-IDLE-MIN, Table 8-7); resets the running DC Balance and the Data Parity and re-seeds the LFSR |
+| EIOS | 2 | Before Electrical Idle (Table 4-33, §4.2.5.3); in a Data Stream only at an Ordered Set slot |
 | TS1 / TS2 / TS0 | 2 | Symbol 0 = identifier, symbols 1–6 per Lane from the LTSSM, Symbol 7/15 = parity or DC Balance symbol, decided once at the start of the TS |
 | EIEOS | 2 | Before the first TS after `eieos_req_i`, after every 32 TS (§4.2.5.3), and at the Ordered Set slot that ends a Data Stream; the LFSR is re-seeded after it |
 | SDS ×2 | 4 | Start of a Data Stream (`mode = FLIT`) |
@@ -240,10 +241,11 @@ The receive path finds and checks everything, but is not yet connected into `p6_
 | `p6_tx32` proof (`dv/formal/p6_tx32.sby`, k-induction; one Lane, scrambler black-boxed) | Gearbox never holds more than one word; unit lengths; at most 32 TS between EIEOSQ; SKP counter bounded; slot after the Table 4-21 number of flits; flits only inside a Data Stream; Electrical Idle only after an EIOS, and always after one |
 | `test_rx32` (`dv/test/mac_blocks/test_rx32.py`) | A reference stream at bit offsets 0, 1, 37 and 63 with word gaps; every event compared in order: TS (wrong parity and wrong identifier dropped), SKPs of all lengths, Data Streams, each kind of Framing Error, slips of 2 to 63 bits, Electrical Idle, deskew marker and stamp. x16 and x4 settings with precoding, x1 without |
 
+**Electrical Idle entry, all rates.** `p6_tx`, `p6_tx32` and `p6_tx64` send one EIOS (§4.2.5.3) on the Lanes that were sending, then stay in Electrical Idle for at least 20 ns, even when the mode or the Lane mask changes meanwhile. `p6_pipe_ctrl` leaves P0 only when TxElecIdle is 1 on every Lane (PIPE Table 6-5: Electrical Idle is required in P1; monitor check PIPE-EI). Checked by `test_tx_eios` (2.5 GT/s), `test_tx32` and `test_tx64`, and proven in `p6_mac_ctrl`, `p6_tx32` and `p6_tx64`. This includes the way to Detect: only Lanes on which no Receiver was detected may skip the EIOS (§4.2.7.1.2).
+
 | Open item | State |
 |---|---|
 | Connection into `p6_mac` | Neither path is connected yet; comes with the speed change |
 | Lane-to-Lane deskew at 32 GT/s | The receive Lane gives the marker and stamp; `p6_rx_deskew` is not yet tested with them |
 | Lane Margining | Not built: a Control SKP always carries No Command, and received margin fields are not reported |
 | Received Data Parity | Not checked by the receive Lane |
-| EIOS at 2.5 and 64 GT/s | `p6_tx` and `p6_tx64` enter Electrical Idle without the EIOS that §4.2.5.3 requires; to be fixed with the speed change |

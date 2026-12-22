@@ -1,7 +1,10 @@
 // Transmit path at 64 GT/s (1b/1b encoding, PAM4): one word of 8 symbols per Lane every PCLK
 // (1 GHz, 80-bit PIPE width, 8 bits used per 10-bit slice; TxDataValid always 1).
 // Units (whole 16-byte Blocks, chosen at unit boundaries):
-//   EI     1 word of Electrical Idle (TxElecIdle = 11 for both 4-symbol halves)
+//   EI     Electrical Idle (TxElecIdle = 11 for both 4-symbol halves), entered through one EIOS and kept
+//          for at least 20 ns (TTX-IDLE-MIN, Table 8-7)
+//   EIOS   2 words, 0Fh F0h x 8 (Table 4-33), before Electrical Idle (§4.2.5.3); in a Data Stream only at
+//          an Ordered Set slot (§4.2.3.4.5)
 //   TS     2 words: TS1 / TS2 / TS0, symbols 0-7 sent twice (§4.2.5.1, Tables 4-28, 4-29). Symbol 0
 //          is the identifier, symbols 1-6 come from ts_sym_i per Lane, symbol 7/15 is the XOR of
 //          symbols 0-6, or a DC Balance symbol 00h / FFh (unscrambled) when the running DC Balance at
@@ -52,8 +55,11 @@ module p6_tx64
     U_EIEOS = 3'd2,
     U_SDS   = 3'd3,
     U_SKP   = 3'd4,
-    U_FLIT  = 3'd5
+    U_FLIT  = 3'd5,
+    U_EIOS  = 3'd6
   } unit_t;
+
+  localparam logic [5:0] EI_MIN = 6'd20;  // words of 1 ns in Electrical Idle after an EIOS
 
   // Table 4-21, common clock / SRNS, 1b/1b: flits between Ordered Sets in a Data Stream
   function automatic logic [9:0] os_flits(input logic [2:0] wl);
@@ -105,11 +111,15 @@ module p6_tx64
       // Blocks since the last SKP: the unit that ends now (EI does not count, §4.2.8.4)
       if (unit_q == U_SKP || unit_q == U_EI) blocks_d = '0;
       else if (!stream_q && blocks_d != '1) blocks_d = blocks_d + 11'(ulen_q >> 1);
-      if (mode_i == TX_EI) begin
-        unit = U_EI;
-        ulen = 6'd1;
+      if (unit_q == U_EIOS) begin
+        unit = U_EI;             // always Electrical Idle after an EIOS (§4.2.5.3)
+        ulen = EI_MIN;
+      end else if (mode_i == TX_EI && (!stream_q || flits_q == os_flits(wlog2_i))) begin
+        unit = unit_q == U_EI ? U_EI : U_EIOS;
+        ulen = unit_q == U_EI ? 6'd1 : 6'd2;
         stream_d = 1'b0;
         skp_pend_d = 1'b0;
+        flits_d = '0;
       end else if (stream_q && flits_q == os_flits(wlog2_i)) begin
         // Ordered Set slot of the Data Stream: SKP, or an EIEOS that ends the stream (and a SKP after)
         flits_d = '0;
@@ -154,6 +164,9 @@ module p6_tx64
         ts_cnt_d = ts_cnt_d + 6'd1;
       end
       if (unit == U_EIEOS) ts_cnt_d = '0;
+      // the Lanes that were sending go on up to and with the EIOS, also when lane_on_i is cleared
+      // together with the mode
+      if (mode_i == TX_EI || unit_q == U_EIOS) on = on_q;
     end
   end
 
@@ -226,6 +239,7 @@ module p6_tx64
           init[l] = (widx == 0) ? 8'h00 : 8'h80;   // re-seed after the last symbol
         end
         U_SDS: sym[l] = {2{32'hC6C6C6B1}};
+        U_EIOS: sym[l] = {4{16'hF00F}};
         U_SKP: begin
           adv[l] = '0;
           if (widx < 3) sym[l] = {2{32'h0FF00FF0}};               // F0h 0Fh F0h 0Fh
@@ -329,8 +343,9 @@ module p6_tx64
       was_stream_q <= was_stream_d;
       flit_sr_q    <= flit_cur >> (64 << wlog2_i);
       for (int l = 0; l < int'(NL); l++) begin
-        // Data Parity: even parity of the scrambled Data Block bits, from the last SDS / SKP
-        if (unit == U_SKP && widx == 4 || unit == U_SDS) par_q[l] <= 1'b0;
+        // Data Parity: even parity of the scrambled Data Block bits, from the last SDS / SKP; cleared in
+        // Electrical Idle, so also in Recovery.Speed (§4.2.8.2)
+        if (unit == U_SKP && widx == 4 || unit == U_SDS || unit == U_EI) par_q[l] <= 1'b0;
         else if (unit == U_FLIT) par_q[l] <= par_q[l] ^ (^scr_out[l]);
         // running DC Balance of TS0 / TS1 / TS2, saturating at +/-511; reset on Electrical Idle and
         // by an EIEOS that follows a Data Stream
@@ -357,19 +372,20 @@ module p6_tx64
 
   always_comb begin
     if (rst_n) begin
-      assert (unit_q <= U_FLIT);
+      assert (unit_q <= U_EIOS);
       assert (6'(widx_q) < ulen_q);
       // unit lengths (whole 16-byte Blocks, SKP 40 bytes, a flit 256 / width bytes per Lane)
       case (unit_q)
-        U_EI:    assert (ulen_q == 6'd1);
-        U_TS, U_EIEOS: assert (ulen_q == 6'd2);
+        U_EI:    assert (ulen_q == 6'd1 || ulen_q == EI_MIN);
+        U_TS, U_EIEOS, U_EIOS: assert (ulen_q == 6'd2);
         U_SDS:   assert (ulen_q == 6'd4);
         U_SKP:   assert (ulen_q == 6'd5);
         default: assert (ulen_q == 6'd32 >> f_wl);
       endcase
-      // at most 32 TS between EIEOS (§4.2.5.3); a SKP at least every SKP_BLOCKS Blocks (+ the SDS pair)
+      // at most 32 TS between EIEOS (§4.2.5.3); a SKP at least every SKP_BLOCKS Blocks (+ the SDS pair and an EIOS)
       assert (ts_cnt_q <= 6'd32);
-      assert (32'(blocks_q) <= SKP_BLOCKS + 2);
+      assert (32'(blocks_q) <= SKP_BLOCKS + 3);
+      if (unit_q == U_EIOS) assert (32'(blocks_q) <= SKP_BLOCKS + 2);
       // helper invariants: a TS / EIEOS starts only below the SKP limit, an SDS at most at it; the
       // counter stays 0 in a Data Stream; a pending SKP follows the SDS pair or the EIEOS that ended one
       if (unit_q == U_TS || unit_q == U_EIEOS) assert (32'(blocks_q) < SKP_BLOCKS);
@@ -385,6 +401,13 @@ module p6_tx64
       if (flit_take_o) assert (stream_q && start);
       // Electrical Idle ends any Data Stream
       if (unit_q == U_EI) assert (!stream_q);
+    end
+  end
+  // Electrical Idle only after an EIOS, and always after one (§4.2.5.3)
+  always_ff @(posedge clk) begin
+    if (f_past && rst_n && $past(rst_n)) begin
+      if (unit_q == U_EI) assert ($past(unit_q) inside {U_EI, U_EIOS});
+      if ($past(unit_q) == U_EIOS) assert (unit_q inside {U_EIOS, U_EI});
     end
   end
 `endif

@@ -15,7 +15,9 @@ recognizes each unit from its raw symbols, as a Receiver does after Block alignm
   * Data Stream: two SDS, a SKP, then flits striped over the logical Lanes, every flit byte equal to
     the flits taken in order; an Ordered Set after exactly the Table 4-21 number of flits; a mode
     change ends the stream at that slot with an EIEOS and a SKP (§4.2.3.4.5)
-  * Electrical Idle words have TxElecIdle set; Lanes outside the Link stay idle
+  * Electrical Idle only right after an EIOS (Table 4-33, §4.2.5.3), in a Data Stream only at an Ordered
+    Set slot, also when the Lane mask is cleared together with the mode, and for at least 20 ns
+    (TTX-IDLE-MIN, Table 8-7) even if the mode changes earlier; Lanes outside the Link stay idle
 Runs: x4 with a random logical Lane order (precoding off, then on), x2 on Lanes 1-2.
 """
 
@@ -47,11 +49,14 @@ class LaneChecker:
     def __init__(self, env, phys: int, logical: int):
         self.env, self.phys, self.logical = env, phys, logical
         self.errors = env.errors
+        self.active = False           # not in Electrical Idle
+        self.idle_n = 1000            # words in Electrical Idle
         self.reset_idle()
 
     def reset_idle(self):
         self.rx = pam4.LaneRx(self.logical, self.env.precode)
         self.buf: list[tuple[int, list[int], dict]] = []   # (cycle, 32 levels, inputs) of this unit
+        self.eios = False             # the last unit was an EIOS
         self.dc = 0
         self.par = 0
         self.stream = False
@@ -68,10 +73,20 @@ class LaneChecker:
         if idle:
             if self.buf:
                 self.err(f"Electrical Idle in the middle of a unit ({len(self.buf)} words)")
+            if self.active and not self.eios:
+                self.errors.append(f"lane {self.phys} cycle {cyc}: Electrical Idle without an EIOS")
+            self.idle_n = 1 if self.active else self.idle_n + 1
+            self.active = False
             self.reset_idle()
             if self.logical == 0:
                 self.env.blocks = 0          # time in Electrical Idle does not count (§4.2.8.4)
             return
+        if self.eios:
+            self.errors.append(f"lane {self.phys} cycle {cyc}: an EIOS is not followed by Electrical Idle")
+            self.eios = False
+        if not self.active and self.idle_n < 20:
+            self.errors.append(f"lane {self.phys} cycle {cyc}: only {self.idle_n} ns of Electrical Idle")
+        self.active = True
         self.buf.append((cyc, levels, inp))
         raw = pam4.levels_to_bytes([x for _, lv, _ in self.buf for x in lv])
         n = len(self.buf)
@@ -89,6 +104,8 @@ class LaneChecker:
             return
         if raw[:16] == pam4.eieos():
             self._eieos()
+        elif raw[:16] == pam4.eios():
+            self._eios()
         elif raw[0] in TS_ID.values():
             self._ts(raw)
         elif raw[0] == C.SDS_1B_ID:
@@ -160,6 +177,11 @@ class LaneChecker:
         self.env.event(self, "eieos")
         self.buf = []
 
+    def _eios(self):
+        self.eios = True
+        self.env.event(self, "eios")
+        self.buf = []
+
     def _skp(self, raw: bytes):
         if raw[:32] != pam4.skp(0)[:32]:
             self.err(f"bad SKP body {raw[:32].hex()}")
@@ -202,6 +224,10 @@ class LaneChecker:
                 self.prev_stream = True
                 self._eieos()
                 self.env.event(self, "stream_end")
+            elif raw[:16] == pam4.eios():
+                self.stream = False
+                self._eios()
+                self.env.event(self, "stream_eios")
             else:
                 self.err(f"Ordered Set slot after {self.flits} flits holds {raw.hex()}")
                 self.buf = []
@@ -304,7 +330,10 @@ async def tx64(dut):
     for pre in cfg["precode"]:
         plan += [(TX_EI, 20, pre, False), (TX_TS1, 3000, pre, True), (TX_TS2, 400, pre, False),
                  (TX_TS0, 2500, pre, True), (TX_TS1, 200, pre, True), (TX_FLIT, cfg["stream_words"], pre, False),
-                 (TX_TS1, 2000, pre, True), (TX_EI, 10, pre, False)]
+                 (TX_TS1, 2000, pre, True), (TX_EI, 30, pre, False), (TX_TS1, 100, pre, True),
+                 (TX_FLIT, 200 + env.rng.randrange(1000), pre, False), (TX_EI, 1800, pre, False),
+                 # the mode leaves TX_EI early: the EIOS is sent, so 20 ns of Electrical Idle follow
+                 (TX_TS1, 91, pre, True), (TX_EI, 3, pre, False), (TX_TS1, 90, pre, True), (TX_EI, 40, pre, False)]
     for mode, cycles, pre, req in plan:
         for k in range(cycles):
             env.cyc += 1
@@ -312,6 +341,8 @@ async def tx64(dut):
                 env.precode = bool(pre) if mode == TX_EI else env.precode
                 dut.precode_i.value = int(pre)
                 dut.mode_i.value = mode
+                # the LTSSM clears the Lane mask together with the mode on the way to Detect
+                dut.lane_on_i.value = 0 if mode == TX_EI else sum(1 << p for p in lanes)
                 if req:
                     dut.eieos_req_i.value = 1
                     env.eieos_req_pending = True
@@ -347,7 +378,9 @@ async def tx64(dut):
         f"{next((i for i in range(n) if env.flits_rx[i] != env.taken[i]), None)}"
     kinds = [k for k, _ in env.log]
     assert kinds.count("stream_end") == len(cfg["precode"]), kinds.count("stream_end")
-    assert kinds.count("sds") == len(cfg["precode"])
+    assert kinds.count("sds") == 2 * len(cfg["precode"])
+    assert kinds.count("stream_eios") == len(cfg["precode"]), kinds.count("stream_eios")
+    assert kinds.count("eios") == 4 * len(cfg["precode"]), kinds.count("eios")
     assert env.dc_symbols > 0, "no TS needed a DC Balance symbol"
     assert env.skps_sched >= 2, "no SKP was scheduled outside a Data Stream"
     dut._log.info("flits %d, DC Balance TS %d, events %s", n, env.dc_symbols,
