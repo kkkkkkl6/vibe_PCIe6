@@ -74,6 +74,7 @@ class LinkConfig:
     eq_reject: tuple[int, ...] = ()          # presets this transmitter does not support
     eq_answer_ticks: int = 2_000             # longest wait for the answer to a request
     eq_seed: int = 1
+    l0p: bool = True                         # advertise the L0p Capability (TS2 of Configuration.Complete)
     link_number: int = 0                     # Downstream Port only
     lane_reversal: bool = True               # optional lane reversal supported (§4.2.5.11)
     fast_sim: bool = True

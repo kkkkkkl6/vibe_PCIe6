@@ -31,6 +31,7 @@ from refmodel.fc import SharedRx
 from refmodel.tlp import size_dw
 
 OWN = 0x0100
+G = dict(cap=True)         # Segment Captured in this run
 SEG = 0xA7                 # our Segment: in every completion with OHC-A5 (§2.2.9.2)
 
 
@@ -60,7 +61,15 @@ def _small_tlp(rng: random.Random, i: int) -> tuple[dict, bytes, bytes]:
         return h, b"", tlpmod.mem_read(addr, 1, OWN, tag).to_bytes()
     rid, bc, la = rng.randrange(1 << 16), rng.randint(1, 4096), rng.randrange(0, 128, 4)
     h = dict(kind=K_CPL, len=0, tag=tag, req_id=rid, byte_count=bc, lower_addr=la, cpl_status=0)
-    return h, b"", tlpmod.completion(OWN, rid, tag, bc, la, cpl_seg=SEG).to_bytes()
+    sh, exp = _cseg(rng)
+    return dict(h, **sh), b"", tlpmod.completion(OWN, rid, tag, bc, la, **exp).to_bytes()
+
+
+def _cseg(rng: random.Random) -> tuple[dict, dict]:
+    """Requester Segment of the request, for the header and for the expected completion (§2.2.9.2)."""
+    s = rng.choice([None, None, SEG, 0, 0x3C])
+    exp = dict(cpl_seg=SEG if G["cap"] else 0, captured=G["cap"], dest_seg=s)
+    return ({} if s is None else dict(seg_v=1, seg=s)), exp
 
 
 def _app_tlp(rng: random.Random, i: int) -> tuple[dict, bytes, bytes]:
@@ -90,7 +99,8 @@ def _app_tlp(rng: random.Random, i: int) -> tuple[dict, bytes, bytes]:
     tc, attr = rng.randrange(8), rng.randrange(8)
     h = dict(kind=K_CPLD if n else K_CPL, tc=tc, attr=attr, len=n, tag=tag, req_id=rid, byte_count=bc,
              lower_addr=la, cpl_status=st)
-    return h, data, tlpmod.completion(OWN, rid, tag, bc, la, data, st, tc, attr, SEG).to_bytes()
+    sh, exp = _cseg(rng)
+    return dict(h, **sh), data, tlpmod.completion(OWN, rid, tag, bc, la, data, st, tc, attr, **exp).to_bytes()
 
 
 def _check_packing(area: bytes, rem: int, errs: list) -> int:
@@ -127,6 +137,7 @@ def _check_packing(area: bytes, rem: int, errs: list) -> int:
 async def tl_tx_random(dut):
     d = _Ports(dut)
     seed = int(os.environ.get("TX_SEED", "5"))
+    G["cap"] = os.environ.get("TX_CAP", "1") == "1"
     dut._log.info("seed %d (rerun with SEED=n)", seed)
     rng = random.Random(seed)
     n_app = int(os.environ.get("N_TLPS", "800"))
@@ -142,7 +153,7 @@ async def tl_tx_random(dut):
         getattr(d, s).value = 0
     d.dl_up.value = 1
     d.own_id.value = OWN
-    d.own_seg.value = SEG
+    d.own_seg.value = 0x100 | SEG if G["cap"] else 0
     d.bme.value = 1
     d.rd_free.value = 1
     await ClockCycles(dut.clk, 3)
@@ -196,8 +207,10 @@ async def tl_tx_random(dut):
         rid, tag = rng.randrange(1 << 16), rng.randrange(1 << 14)
         h = dict(kind=K_CPLD if data is not None else K_CPL, len=ndw if data is not None else 0, tag=tag, req_id=rid,
                  byte_count=4, cpl_status=st, lower_addr=la)
+        sh, seg = _cseg(rng)
+        h.update(sh)
         exp = tlpmod.completion(OWN, rid, tag, 4, la, (data or 0).to_bytes(4 * ndw, "little") if data is not None else b"",
-                                status=st, cpl_seg=SEG).to_bytes()
+                                status=st, **seg).to_bytes()
         if data is None and rng.random() < 0.3:             # the completion of a MRdLk is a CplLk (§6.5.2)
             h["tlp_type"] = 0x0B
             exp = b"\x0b" + exp[1:]
@@ -209,7 +222,7 @@ async def tl_tx_random(dut):
             code = rng.choice([0x30, 0x31, 0x33, 0x20])
             route = 4 if code == 0x20 else 0
             cps.append((dict(kind=K_MSG, tlp_type=0x30 | route, tag=code), 0,
-                        tlpmod.message(code, route=route, requester_id=OWN).to_bytes()))
+                        tlpmod.message(code, route=route, requester_id=OWN, req_seg=SEG if G["cap"] else None).to_bytes()))
         else:
             a, v = rng.choice([rng.getrandbits(32), rng.getrandbits(64) | 1 << 40]) & ~3, rng.getrandbits(32)
             cps.append((dict(kind=K_MWR, addr=a, len=1, first_be=0xF, last_be=0), v,
@@ -326,6 +339,7 @@ async def tl_tx_random(dut):
             if take:
                 d.tx_tlp_ready.value = 1
                 rem = _check_packing(area, rem, errs)
+                assert len(errs) < 20, errs[:5]          # the stream makes no sense any more: stop here
                 for t in ext.feed(area):
                     got.append(t)
                     k = fc_class(t)
@@ -394,5 +408,5 @@ def test_tl_tx(k):
     seed = int(os.environ.get("SEED", "0")) * 10 + k
     run_cocotb(filelist="rtl/ctrl/tl/tl.f", toplevel="p6_tl_tx", test_module="dv.test.tl.test_tl_tx",
                build_name="p6_tl_tx", expect_tests=1, defines={"P6_CHECKS": 1}, build_args=["--assert"],
-               extra_env={"TX_SEED": str(seed), "TX_RESET": str(int(k == 4)),
+               extra_env={"TX_SEED": str(seed), "TX_CAP": str(int(k != 2)), "TX_RESET": str(int(k == 4)),
                                                  "TX_SMALL": str(int(k == 5))})

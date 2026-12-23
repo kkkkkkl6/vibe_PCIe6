@@ -18,7 +18,7 @@ from dv.vip.tl.completer import Memory, read_completions, read_span, write_reque
 TL_HDR = [  # (name, width), most significant first
     ("kind", 3), ("tlp_type", 8), ("tc", 3), ("attr", 3), ("len", 10), ("addr", 64), ("first_be", 4),
     ("last_be", 4), ("tag", 14), ("ep", 1), ("req_id", 16), ("cpl_id", 16), ("cpl_status", 3),
-    ("byte_count", 13), ("lower_addr", 7), ("bar", 3),
+    ("byte_count", 13), ("lower_addr", 7), ("bar", 3), ("seg_v", 1), ("seg", 8),
 ]
 K_MRD, K_MWR, K_CPL, K_CPLD, K_CFGRD, K_CFGWR, K_MSG, K_OTHER = range(8)
 BEAT_DW = 16
@@ -104,7 +104,8 @@ class AppMemory:
             for c in read_completions(self.mem[h["bar"]], off, n, h["first_be"], h["last_be"], mps=mps,
                                       rcb=64, rng=self.rng):
                 ch = dict(kind=K_CPLD, tc=h["tc"], attr=h["attr"], len=len(c["data"]) // 4, tag=h["tag"],
-                          req_id=h["req_id"], byte_count=c["byte_count"] or 4096, lower_addr=c["lower_addr"])
+                          req_id=h["req_id"], byte_count=c["byte_count"] or 4096, lower_addr=c["lower_addr"],
+                          seg_v=h["seg_v"], seg=h["seg"])
                 self.tx_q.append((ch, c["data"]))
         elif h["kind"] in (K_CPL, K_CPLD):
             self.stats["cpl_rx"] += 1

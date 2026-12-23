@@ -230,8 +230,7 @@ async def rx32(dut):
     dut.idle_i.value = 0
     dut.precode_i.value = int(cfg["precode"])
     dut.seed_i.value = Lfsr128b(cfg["lane"]).seed
-    dut.os_flits_i.value = cfg["os_flits"]
-    dut.flit_blks_i.value = cfg["flit_blks"]
+    dut.slot_blks_i.value = cfg["os_flits"] * cfg["flit_blks"]
     dut.recover_i.value = 0
     await FallingEdge(dut.clk)
     dut.rst_n.value = 1

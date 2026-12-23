@@ -257,6 +257,7 @@ package p6_cfg_regs_pkg;
     typedef struct {
         ro_hw_w3__in_t initial_width;
         ro_hw__in_t segment_captured;
+        ro_hw__in_t remote_l0p;
     } p6_cfg_regs__dev3_sts__in_t;
 
     typedef struct {
@@ -369,6 +370,7 @@ package p6_cfg_regs_pkg;
         rw_f__out_t rcb;
         rw_f__out_t common_clock;
         rw_f__out_t extended_synch;
+        rw_f__out_t hw_auto_width_dis;
     } p6_cfg_regs__linkctl__out_t;
 
     typedef struct {

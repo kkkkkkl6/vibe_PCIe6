@@ -31,6 +31,7 @@ module p6_pm
     input  logic        normal_i,        // Normal Flit Exchange and DL_Active
     input  logic        tl_pend_i,       // a TLP waits anywhere in front of the flit layer
     input  logic        retry_empty_i,   // every Payload Flit is acknowledged
+    input  logic        busy_i,          // a width change (L0p) is in progress
     input  logic        credits_ok_i,    // credits for the largest TLP of every type
     input  logic        rx_dllp_valid_i,
     input  logic [7:0]  rx_dllp_i,       // DLLP type
@@ -89,7 +90,7 @@ module p6_pm
   logic [16:0] pme_t_q;         // µs since PM_PME was sent
   logic hold_pme;
 
-  assign quiet = in_l0_i && normal_i && !tl_pend_i && retry_empty_i && !msg_valid_o;
+  assign quiet = in_l0_i && normal_i && !tl_pend_i && retry_empty_i && !msg_valid_o && !busy_i;
   assign hold_pme = pme_en_i && pme_sts_i && !off_q;
 
   logic is_ack, refused;
@@ -136,7 +137,7 @@ module p6_pm
           if (must_q && refused) begin       // the answer was still on its way when Recovery started
             nak_q <= 4'd11;
             st_q  <= S_ACT;
-          end else if (!must_q && (tl_pend_i || !in_l0_i)) st_q <= S_ACT;      // nothing was asked for yet
+          end else if (!must_q && (tl_pend_i || !in_l0_i || busy_i)) st_q <= S_ACT;      // nothing was asked for yet
           else if (in_l0_i && normal_i && retry_empty_i && credits_ok_i) st_q <= S_REQ;
         end
         S_REQ: begin

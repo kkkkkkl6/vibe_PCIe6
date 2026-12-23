@@ -121,11 +121,13 @@ def mem_write(addr: int, data: bytes, requester_id: int = 0, tag: int = 0, tc: i
 
 
 def mem_read(addr: int, length_dw: int, requester_id: int = 0, tag: int = 0, tc: int = 0, attr: int = 0,
-             first_be: int | None = None, last_be: int | None = None) -> Tlp:
-    """MRd32 or MRd64. length_dw 1..1024."""
+             first_be: int | None = None, last_be: int | None = None, req_seg: int | None = None) -> Tlp:
+    """MRd32 or MRd64. length_dw 1..1024. req_seg: Requester Segment, in OHC-C."""
     if not 1 <= length_dw <= 1024:
         raise ValueError("length_dw must be 1..1024")
     ohc, ohc_bytes = _mem_ohc(length_dw, first_be, last_be)
+    if req_seg is not None:
+        ohc, ohc_bytes = ohc | 0b00100, ohc_bytes + _ohc_c(req_seg)
     common = dict(requester_id=requester_id, tag=tag)
     if addr >> 32:
         hdr = _bytes("tlp_mem64", dict(_dw0(0x20, length_dw, ohc, tc, attr), **common,
@@ -133,6 +135,11 @@ def mem_read(addr: int, length_dw: int, requester_id: int = 0, tag: int = 0, tc:
     else:
         hdr = _bytes("tlp_mem32", dict(_dw0(0x03, length_dw, ohc, tc, attr), **common, addr=addr >> 2))
     return Tlp(hdr, ohc_bytes)
+
+
+def _ohc_c(segment: int) -> bytes:
+    """OHC-C of a TLP that is not an IDE TLP: Requester Segment, RSV = 1, Sub-Stream 0111b (§2.2.1.2, Segment Rules)."""
+    return _bytes("ohc_c", dict(req_seg=segment, rsv=1, sub_stream=0b0111))
 
 
 def _mem_ohc(ndw: int, first_be: int | None, last_be: int | None) -> tuple[int, bytes]:
@@ -164,25 +171,28 @@ def cfg_write(dest_bdf: int, reg_num: int, data: bytes, requester_id: int = 0, t
 
 
 def completion(completer_id: int, requester_id: int, tag: int, byte_count: int, lower_addr: int = 0,
-               data: bytes = b"", status: int = 0, tc: int = 0, attr: int = 0, cpl_seg: int = 0) -> Tlp:
-    """Cpl (no data) or CplD. OHC-A5 is added when the status is not SC or LA[1:0] is not 0."""
+               data: bytes = b"", status: int = 0, tc: int = 0, attr: int = 0, cpl_seg: int = 0,
+               dest_seg: int | None = None, captured: bool = True) -> Tlp:
+    """Cpl (no data) or CplD. OHC-A5 is added when the status is not SC or LA[1:0] is not 0, or when the request had a
+    Requester Segment (dest_seg) other than the one captured (cpl_seg)."""
     if len(data) % 4:
         raise ValueError("payload must be whole DW")
     ndw = len(data) // 4
-    need_a5 = status != 0 or (lower_addr & 3) != 0
+    need_a5 = status != 0 or (lower_addr & 3) != 0 or (dest_seg is not None and captured and dest_seg != cpl_seg)
     ohc = 0b00001 if need_a5 else 0
     hdr = _bytes("tlp_cpl", dict(_dw0(0x4A if data else 0x0A, ndw, ohc, tc, attr), completer_id=completer_id,
                                  lower_addr=(lower_addr >> 2) & 0x1F, tag=tag, dest_bdf=requester_id,
                                  byte_count=byte_count & 0xFFF))
-    ohc_bytes = _bytes("ohc_a5", dict(lower_addr_lo=lower_addr & 3, cpl_status=status, cpl_seg=cpl_seg)) if need_a5 else b""
+    ohc_bytes = _bytes("ohc_a5", dict(lower_addr_lo=lower_addr & 3, cpl_status=status, cpl_seg=cpl_seg,
+                                       dsv=int(dest_seg is not None), dest_seg=dest_seg or 0)) if need_a5 else b""
     return Tlp(hdr, ohc_bytes, bytes(data))
 
 
 def message(msg_code: int, route: int = 0b100, requester_id: int = 0, data: bytes = b"",
-            dw2: int = 0, dw3: int = 0, tc: int = 0) -> Tlp:
-    """Msg / MsgD. route is r[2:0] (000 to RC, 010 by ID, 011 broadcast, 100 local, ...)."""
+            dw2: int = 0, dw3: int = 0, tc: int = 0, req_seg: int | None = None) -> Tlp:
+    """Msg / MsgD. route is r[2:0] (000 to RC, 010 by ID, 011 broadcast, 100 local, ...). req_seg: in OHC-C."""
     ndw = len(data) // 4
     tlp_type = (0x70 if data else 0x30) | (route & 7)
-    hdr = _bytes("tlp_msg", dict(_dw0(tlp_type, ndw, 0, tc), requester_id=requester_id, msg_code=msg_code,
+    hdr = _bytes("tlp_msg", dict(_dw0(tlp_type, ndw, 0 if req_seg is None else 0b00100, tc), requester_id=requester_id, msg_code=msg_code,
                                  msg_dw2=dw2, msg_dw3=dw3))
-    return Tlp(hdr, b"", bytes(data))
+    return Tlp(hdr, b"" if req_seg is None else _ohc_c(req_seg), bytes(data))

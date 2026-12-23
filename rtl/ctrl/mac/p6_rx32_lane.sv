@@ -10,8 +10,8 @@
 // then 64). A SKP Ordered Set is 8, 12, 16, 20 or 24 symbols long (§4.2.8.2): its SKP_END / SKP_END_CTL
 // is looked for at symbols 4, 8, 12, 16 and 20, and its last part may be only 4 symbols.
 // Outside a Data Stream symbol 0 gives the kind of Ordered Set (EIOS: symbols 0-3, §4.2.5.3); an SDS
-// followed by a Control SKP starts a Data Stream (§4.2.3.4.5). In a Data Stream: Data Blocks for
-// os_flits_i flits, then an Ordered Set slot (Table 4-21): a SKP (the stream goes on), an EIEOS or an EIOS
+// followed by a Control SKP starts a Data Stream (§4.2.3.4.5). In a Data Stream:
+// slot_blks_i Data Blocks, then an Ordered Set slot (Table 4-21): a SKP (the stream goes on), an EIEOS or an EIOS
 // (it ends). Anything else is a Framing Error (§4.2.2.3.4): framing_err_o, and the stream ends.
 // Decoding: precoding undone (Figure 4-20, previous bit 1b at each Block boundary), then the per-Lane
 // scrambler (not advanced by a SKP, re-seeded after an EIEOS, §4.2.2.4).
@@ -30,8 +30,7 @@ module p6_rx32_lane
     input  logic        idle_i,
     input  logic        precode_i,
     input  logic [22:0] seed_i,
-    input  logic [8:0]  os_flits_i,   // flits between Ordered Sets (Table 4-21)
-    input  logic [4:0]  flit_blks_i,  // Blocks per flit per Lane (16 / width)
+    input  logic [8:0]  slot_blks_i,  // Data Blocks between two Ordered Set slots (Table 4-21)
     input  logic        recover_i,    // pulse: the LTSSM entered Recovery
     // status and events
     output logic        aligned_o,
@@ -47,6 +46,8 @@ module p6_rx32_lane
     output logic        out_valid_o,
     output sym_t  [7:0] out_o,
     output logic        out_marker_o,
+    output logic        out_first_o,  // first word of the Data Stream after a SKP Ordered Set
+    output logic        out_eios_o,   // this word is part of an EIOS
     output logic [10:0] out_stamp_o   // arrival time in symbol times
 );
 
@@ -111,8 +112,8 @@ module p6_rx32_lane
   logic go;                          // a half Block is taken this clock
   logic [1:0] hdr;
   logic [63:0] raw;                  // its symbols
-  logic [8:0] flits_q;
-  logic [4:0] blks_q;
+  logic [8:0] blks_q;                // Data Blocks since the last Ordered Set of the Data Stream
+  logic first_q;
   logic [4:0] skpn_q;                // SKP: symbols taken so far
   logic sds_q, ign_ts_q, mk_q;       // prior Block: SDS; TS ignored; prior Block (but SKP): EIEOS
   logic slot, bad, frame_err, last, ctl;
@@ -120,7 +121,7 @@ module p6_rx32_lane
   assign go = aligned_q && lvl_q >= (second_q ? 9'd64 : 9'd66);
   assign hdr = buf_q[1:0];
   assign raw = second_q ? buf_q[63:0] : buf_q[65:2];
-  assign slot = stream_q && flits_q == os_flits_i;
+  assign slot = stream_q && blks_q == slot_blks_i;
 
   function automatic logic is_end(input logic [7:0] b);
     is_end = b == SKP_END || b == SKP_END_CTL;
@@ -255,8 +256,8 @@ module p6_rx32_lane
       stream_q  <= 1'b0;
       second_q  <= 1'b0;
       ut_q      <= R_TS;
-      flits_q   <= '0;
       blks_q    <= '0;
+      first_q   <= 1'b0;
       skpn_q    <= '0;
       sds_q     <= 1'b0;
       ign_ts_q  <= 1'b0;
@@ -287,15 +288,13 @@ module p6_rx32_lane
           if (ut != R_SKP) mk_q <= ut == R_EIEOS;
           if (ut == R_EIEOS) ign_ts_q <= 1'b0;
           if (ut == R_SKP) begin
-            flits_q <= '0;
             blks_q  <= '0;
+            first_q <= 1'b1;
             if (sds_q && ctl) stream_q <= 1'b1;
           end
-          if (ut == R_DATA) begin
-            blks_q <= (blks_q == flit_blks_i - 5'd1) ? '0 : blks_q + 5'd1;
-            if (blks_q == flit_blks_i - 5'd1) flits_q <= flits_q + 9'd1;
-          end
+          if (ut == R_DATA) blks_q <= blks_q + 9'd1;
         end
+        if (ut == R_DATA) first_q <= 1'b0;
         if (!second_q && slot && ut != R_SKP) stream_q <= 1'b0;
       end
       if (go && frame_err) stream_q <= 1'b0;
@@ -332,6 +331,8 @@ module p6_rx32_lane
   assign framing_err_o = go && frame_err && !idle_i;
   assign out_valid_o   = valid_go && ut != R_SKP;
   assign out_marker_o  = mk_q && !second_q && ut != R_EIEOS && ut != R_SKP;
+  assign out_first_o   = first_q && ut == R_DATA;
+  assign out_eios_o    = ut == R_EIOS;
   assign out_stamp_o   = head[13:3];
   always_comb begin
     for (int k = 0; k < 8; k++) out_o[k] = '{err: 1'b0, k: ut != R_DATA, d: dec[8*k+:8]};

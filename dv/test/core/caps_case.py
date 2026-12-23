@@ -42,7 +42,7 @@ class CapsCase:
                 else:                                       # the last preset the VIP asked this transmitter for
                     want = eq.last_preset[(rate, t.env.channel.b_lane(l))] << 4
                 assert got == want, f"Lane {l}, rate {rate}: Equalization Control {got:02x}, expected {want:02x}"
-        assert rd[0x224] == 6 and rd[0x22C] == WENC[nl] | 1 << 3, f"Device 3: {rd[0x224]:08x} {rd[0x22C]:08x}"
+        assert rd[0x224] == 0x2E and rd[0x22C] == WENC[nl] | 3 << 3, f"Device 3: {rd[0x224]:08x} {rd[0x22C]:08x}"
         assert rd[0x234] == 0 and rd[0x238 + 4 * (nl - 1)] == 0x9C38 and (nl == 16 or rd[0x238 + 4 * nl] == 0)
 
         def start():

@@ -413,6 +413,10 @@ module p6_cfg_regs (
                 logic next;
                 logic load_next;
             } extended_synch;
+            struct {
+                logic next;
+                logic load_next;
+            } hw_auto_width_dis;
         } linkctl;
         struct {
             struct {
@@ -894,6 +898,9 @@ module p6_cfg_regs (
             struct {
                 logic value;
             } extended_synch;
+            struct {
+                logic value;
+            } hw_auto_width_dis;
         } linkctl;
         struct {
             struct {
@@ -2079,6 +2086,29 @@ module p6_cfg_regs (
         end
     end
     assign hwif_out.linkctl.extended_synch.value = field_storage.linkctl.extended_synch.value;
+    // Field: p6_cfg_regs.linkctl.hw_auto_width_dis
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.linkctl.hw_auto_width_dis.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.linkctl && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.linkctl.hw_auto_width_dis.value & ~decoded_wr_biten[9:9]) | (decoded_wr_data[9:9] & decoded_wr_biten[9:9]);
+            load_next_c = '1;
+        end
+        field_combo.linkctl.hw_auto_width_dis.next = next_c;
+        field_combo.linkctl.hw_auto_width_dis.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.linkctl.hw_auto_width_dis.value <= 1'h0;
+        end else begin
+            if(field_combo.linkctl.hw_auto_width_dis.load_next) begin
+                field_storage.linkctl.hw_auto_width_dis.value <= field_combo.linkctl.hw_auto_width_dis.next;
+            end
+        end
+    end
+    assign hwif_out.linkctl.hw_auto_width_dis.value = field_storage.linkctl.hw_auto_width_dis.value;
     // Field: p6_cfg_regs.devctl2.cpl_timeout_dis
     always_comb begin
         automatic logic [0:0] next_c;
@@ -3979,6 +4009,7 @@ module p6_cfg_regs (
             readback_data_var[3] = field_storage.linkctl.rcb.value;
             readback_data_var[6] = field_storage.linkctl.common_clock.value;
             readback_data_var[7] = field_storage.linkctl.extended_synch.value;
+            readback_data_var[9] = field_storage.linkctl.hw_auto_width_dis.value;
             readback_data_var[19:16] = hwif_in.linkctl.current_link_speed.next;
             readback_data_var[25:20] = hwif_in.linkctl.negotiated_link_width.next;
             readback_data_var[27] = 1'h0;
@@ -4227,7 +4258,9 @@ module p6_cfg_regs (
         if(rd_mux_addr == 12'h224) begin
             readback_data_var[1] = 1'h1;
             readback_data_var[2] = 1'h1;
-            readback_data_var[9:3] = 7'h0;
+            readback_data_var[3] = 1'h1;
+            readback_data_var[6:4] = 3'h2;
+            readback_data_var[9:7] = 3'h0;
         end
         if(rd_mux_addr == 12'h228) begin
             readback_data_var[2] = field_storage.dev3_ctl.tag14_requester_en.value;
@@ -4237,7 +4270,7 @@ module p6_cfg_regs (
         if(rd_mux_addr == 12'h22c) begin
             readback_data_var[2:0] = hwif_in.dev3_sts.initial_width.next;
             readback_data_var[3] = hwif_in.dev3_sts.segment_captured.next;
-            readback_data_var[4] = 1'h0;
+            readback_data_var[4] = hwif_in.dev3_sts.remote_l0p.next;
         end
         if(rd_mux_addr == 12'h230) begin
             readback_data_var[15:0] = 16'h27;

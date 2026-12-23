@@ -4,16 +4,91 @@
 
 Normative sentences (must / shall / required / not permitted) extracted from PCIe 6.0 chapters 2-10. Priorities come from `dv/reqs/priority_map.yaml`.
 
-| Priority | Requirements | With a test |
-|---|---|---|
-| P0 | 1206 | 95 |
-| P1 | 626 | 16 |
-| P2 | 358 | 0 |
-| P3 | 183 | 0 |
-| later | 1489 | 0 |
-| PHY | 185 | 0 |
-| out | 328 | 0 |
-| **Total** | **4375** | **111** |
+| Priority | Requirements | Tested | True by construction | Not for this design | Gap | Open |
+|---|---|---|---|---|---|---|
+| P0 | 1206 | 480 | 23 | 646 | 57 | 0 |
+| P1 | 626 | 217 | 12 | 355 | 42 | 0 |
+| P2 | 358 | 108 | 4 | 246 | 0 | 0 |
+| P3 | 183 | 0 | 0 | 0 | 0 | 183 |
+| later | 1489 | 8 | 0 | 0 | 0 | 1481 |
+| PHY | 185 | 0 | 0 | 0 | 0 | 185 |
+| out | 328 | 2 | 0 | 0 | 0 | 326 |
+| **Total** | **4375** | **815** | **39** | **1247** | **99** | **2175** |
+
+## Gaps (P0 to P2)
+
+| Reason | Requirements |
+|---|---|
+| Loopback Follower is not built | 36 |
+| Polling.Compliance and the compliance patterns are not built | 19 |
+| Equalization redo is not built | 17 |
+| Data Parity of received Control SKP Ordered Sets is not checked | 9 |
+| Lanes that leave a configured Link inside Recovery / Configuration (LinkUp = 1) are not covered by a test | 9 |
+| Received Flit_Marker (nullified or poisoned TLPs) is not acted on | 3 |
+| Lane Error Status reads 0 | 2 |
+| The Disabled state is not built | 2 |
+| Autonomous Change is never set | 1 |
+| Flit Mode Disable is not built: this port always needs Flit Mode | 1 |
+
+## Not for this design (P0 to P2)
+
+| Reason | Requirements |
+|---|---|
+| Root Complex, Root Port or host system only | 144 |
+| Switch, Root Complex or routing element only | 118 |
+| Rule for software or firmware | 92 |
+| SR-IOV: no Virtual Functions (Tier 2) | 89 |
+| Single Function device | 72 |
+| Downstream Port feature; this design is an Endpoint | 68 |
+| L1 PM Substates and CLKREQ# are not supported (optional) | 58 |
+| Analog PHY (Chapter 8); see the PHY track | 44 |
+| Duty of the application behind the interface (integration guide) | 41 |
+| 5, 8 and 16 GT/s are not supported (Tier 2) | 36 |
+| Explanation, heading or table legend; the rule itself is in other rows | 33 |
+| Non-Flit Mode framing or rules; the Link runs in Flit Mode only | 32 |
+| Rule for the system, board or component vendor, not for the controller | 29 |
+| DPC: Downstream Port only | 25 |
+| Slot and hot-plug registers: Downstream Port only | 22 |
+| Loopback Lead is optional and not built | 21 |
+| A permission, not a duty | 19 |
+| Bridge only | 19 |
+| Retimer only | 19 |
+| Function Level Reset is not supported (optional, capability bit 0) | 18 |
+| L0s is not supported; Flit Mode uses L0p | 18 |
+| One Virtual Channel (VC0); more are optional | 17 |
+| AtomicOps are not supported (optional) | 16 |
+| No Expansion ROM (optional) | 16 |
+| No auxiliary power: D3Cold wake-up, Beacon and WAKE# are not supported (optional) | 16 |
+| Modified TS1/TS2 and Alternate Protocols are not supported (optional) | 15 |
+| No Vendor_Defined, PTM or LN messages are sent (optional) | 15 |
+| D1 and D2 are not supported (optional) | 10 |
+| Flit Error Injection capability is optional and not built | 10 |
+| The application chooses the Tags (integration guide) | 10 |
+| Crosslinks are not supported (optional) | 9 |
+| IDE is not supported (optional) | 8 |
+| No TLP prefixes are sent; End-End prefixes do not exist in Flit Mode | 8 |
+| Power Management Data Register, Power Budgeting: optional, not built | 8 |
+| TPH and OHC-E are not supported (optional) | 7 |
+| Clock Power Management, OBFF and LTR are not supported (optional) | 6 |
+| No I/O Space | 6 |
+| No Route by ID messages, ATS or PRI are sent | 6 |
+| Merged credits are not used (optional) | 5 |
+| SRIS is not supported (optional, capability bits 0) | 5 |
+| Mixed_MPS_Supported = 0 | 4 |
+| Optional check, not built | 4 |
+| Phantom and Shadow Functions are not supported | 4 |
+| RRS is never returned: DRS is supported and the Function is ready after DL_Up | 4 |
+| DMWr is not supported (optional) | 3 |
+| Link Bandwidth Notification: Downstream Port only | 3 |
+| PTM is not supported (optional) | 3 |
+| ACS, SFI and access control: optional, not built | 2 |
+| Multiple Header Recording is optional and not built | 2 |
+| Reduced swing and de-emphasis selection belong to the PHY and to 5 GT/s | 2 |
+| Upconfigure is a Non-Flit Mode feature; Flit Mode uses L0p | 2 |
+| BIST is not supported (optional) | 1 |
+| Device Serial Number capability is not built (optional) | 1 |
+| Emergency Power Reduction is not supported (optional) | 1 |
+| PASID is not supported (optional) | 1 |
 
 ## Per chapter
 

@@ -72,6 +72,23 @@ module p6_mac
     input  logic                     hot_reset_req,  // Downstream Port: Hot Reset
     input  logic [1:0]               low_req,        // {L2, L1}: both ends agreed to enter it
     input  logic                     low_wake,       // leave L1
+    // L0p (p6_l0p): DLLPs, requests of higher layers, status
+    input  logic                     l0p_en,
+    input  logic                     l0p_nak_dn,
+    input  logic                     l0p_hold,
+    input  logic                     l0p_req,
+    input  logic [2:0]               l0p_req_wl,
+    input  logic                     l0p_req_prio,
+    output logic                     l0p_ack,
+    output logic                     l0p_ok,
+    output logic                     l0p_busy,
+    output logic                     l0p_capable,
+    input  logic                     rx_dllp_valid,
+    input  logic [31:0]              rx_dllp,
+    input  logic                     dllp_take,
+    output logic                     l0p_dllp_ov,
+    output logic [31:0]              l0p_dllp,
+    output logic [NUM_LANES-1:0]     lanes_active,   // Lanes that carry the received Data Stream
     output logic                     idle_hs,        // pulse: entering Configuration.Idle / Recovery.Idle
     output logic                     hot_reset,      // LTSSM in Hot Reset
     output logic                     eq_block,       // Downstream Port: equalization is still to be done, no DLLP
@@ -92,6 +109,7 @@ module p6_mac
     output logic                     rx_link_err,    // pulse: Framing Error in L0 (Receiver Error, Table 4-48)
     output logic                     rx_misalign,
     // configuration space
+    input  logic                     ext_synch,
     input  logic                     eq_byp_dis,     // 32.0 GT/s Control Register
     input  logic                     eq_noeq_dis,
     output p6_link_regs_pkg::link_sts_t link_sts,
@@ -234,6 +252,18 @@ module p6_mac
       .stamp_i   (ln_stamp),
       .skp_i     (ln_skp),
       .marker_i  (ln_marker),
+      .logical_i (logical),
+      .wlog2_i   (wlog2),
+      .first_i   ('0),
+      .eios_i    ('0),
+      .sds_i     ('0),
+      .dn_ok_i   (1'b0),
+      .dn_wl_i   ('0),
+      .up_ok_i   (1'b0),
+      .up_wl_i   ('0),
+      .act_o     (),
+      .wl_o      (),
+      .l0p_err_o (),
       .valid_o   (dk_valid),
       .word_o    (dk_word),
       .skp_o     (dk_skp),
@@ -275,6 +305,12 @@ module p6_mac
   ts32_t [NL-1:0] hs_ts32;
   ts64_t [NL-1:0] hs_ts64;
   logic recover, shift_ok;
+  // L0p
+  logic rx_dn, rx_up, l0p_err, l0p_tmo, tx_dn, tx_side, side_ts2, side_done, side_e4, side_sent;
+  logic h32_side_sent, h64_side_sent;
+  logic [2:0] rx_dn_wl, rx_up_wl, rx_wl, tx_wl, l0p_wl, h32_wl, h64_wl;
+  logic [NL-1:0] rx_act, act, eios_ign;
+  assign act = hs ? rx_act & cfg_mask : cfg_mask;
   p6_rx_hs #(
       .NL(NL)
   ) u_rx_hs (
@@ -292,6 +328,13 @@ module p6_mac
       .recover_i    (recover),
       .clear_i      (deskew_clear),
       .idle_tail_i  (idle_tail),
+      .dn_ok_i      (rx_dn),
+      .dn_wl_i      (rx_dn_wl),
+      .up_ok_i      (rx_up),
+      .up_wl_i      (rx_up_wl),
+      .act_o        (rx_act),
+      .wl_o         (rx_wl),
+      .l0p_err_o    (l0p_err),
       .aligned_o    (hs_locked),
       .stream_o     (),
       .ts_valid_o   (hs_ts_valid),
@@ -339,7 +382,7 @@ module p6_mac
       .rate64_i  (rate64),
       .nums_i    (ts_nums),
       .pad_only_i(ltssm_state == ST_RCV_IDLE),
-      .ts2_i     (tx_mode == TX_TS2),
+      .ts2_i     (tx_mode == TX_TS2 || (ltssm_state == ST_L0 && side_ts2)),
       .ts0_i     (eq_ts0),
       .eq_ts_i   (eq_ts2),
       .req_eq_i  (eq_req),
@@ -375,7 +418,8 @@ module p6_mac
   assign ts_cnt_clr = lt_cnt_clr || eq_cnt_clr;
   assign eq_used = byp;
 
-  assign frame_err = hs && |(hs_ferr & cfg_mask);
+  assign frame_err = hs && (|(hs_ferr & (ltssm_state == ST_L0 ? act : cfg_mask)) || (l0p_err && ltssm_state == ST_L0));
+  // Receiver Error in L0 (Table 4-48). Not for 8b/10b errors: in Flit Mode the Symbol goes to the FEC (§4.2.1.1.3)
   assign rx_link_err = frame_err && ltssm_state == ST_L0;
   assign eq_request = {2{eq_req}} & {rate64, hs && !rate64};
   p6_ltssm #(
@@ -403,6 +447,9 @@ module p6_mac
       .rx_eios_i     (hs ? hs_eios : ln_eios),
       .ei_raw_i      (ei_raw),
       .low_i         (low_req),
+      .rx_act_i      (act),
+      .eios_ign_i    (eios_ign),
+      .l0p_cap_o     (l0p_capable),
       .wake_i        (low_wake),
       .ts_valid_i    (rx_ts_valid),
       .ts_i          (rx_ts),
@@ -411,7 +458,7 @@ module p6_mac
       .bad_flit_i    (bad_flit),
       .idle_word_i   (idle_word),
       .frame_err_i   (frame_err),
-      .retrain_i     (retrain),
+      .retrain_i     (retrain || l0p_tmo),
       .speed_req_i   (speed_req && (noeq || byp)),
       .eq_done_i     (eq_done),
       .eq_fail_i     (eq_fail),
@@ -424,6 +471,7 @@ module p6_mac
       .eq_take_pre_o (eq_take_pre),
       .eq_take_prec_o(eq_take_prec),
       .eq_ts2_o      (eq_ts2),
+      .ext_synch_i   (ext_synch),
       .byp_dis_i     (eq_byp_dis),
       .noeq_dis_i    (eq_noeq_dis),
       .enh_o         (link_sts.enh_ctrl),
@@ -463,6 +511,62 @@ module p6_mac
       .idle_hs_o     (idle_hs),
       .to_detect_o   (to_detect)
   );
+
+  // ---- L0p
+  assign tx_wl = !hs ? wlog2 : rate64 ? h64_wl : h32_wl;
+  assign side_sent = rate64 ? h64_side_sent : h32_side_sent;
+  always_comb begin
+    for (int l = 0; l < int'(NL); l++)
+      eios_ign[l] = hs && (!act[l] || (rx_dn && 32'(logical[l]) >= (1 << rx_dn_wl)));
+  end
+  p6_l0p #(
+      .NL      (NL),
+      .IS_DSP  (IS_DSP),
+      .FAST_SIM(FAST_SIM)
+  ) u_l0p (
+      .clk            (pclk),
+      .rst_n          (srst_n),
+      .tb_i           (tb),
+      .in_l0_i        (ltssm_state == ST_L0),
+      .hs_i           (hs),
+      .capable_i      (l0p_capable),
+      .hold_i         (l0p_hold),
+      .mask_i         (cfg_mask),
+      .logical_i      (logical),
+      .cfg_wl_i       (wlog2),
+      .tx_wl_i        (tx_wl),
+      .rx_wl_i        (rx_wl),
+      .link_i         (link_num),
+      .en_i           (l0p_en),
+      .nak_dn_i       (l0p_nak_dn),
+      .req_i          (l0p_req),
+      .req_wl_i       (l0p_req_wl),
+      .req_prio_i     (l0p_req_prio),
+      .ack_o          (l0p_ack),
+      .ok_o           (l0p_ok),
+      .busy_o         (l0p_busy),
+      .rx_dllp_valid_i(rx_dllp_valid),
+      .rx_dllp_i      (rx_dllp),
+      .dllp_take_i    (dllp_take && l0p_dllp_ov),
+      .dllp_ov_o      (l0p_dllp_ov),
+      .dllp_o         (l0p_dllp),
+      .rx_idle_i      (ln_idle),
+      .ts_valid_i     (rx_ts_valid),
+      .ts_i           (rx_ts),
+      .rx_dn_o        (rx_dn),
+      .rx_dn_wl_o     (rx_dn_wl),
+      .rx_up_o        (rx_up),
+      .rx_up_wl_o     (rx_up_wl),
+      .tx_dn_o        (tx_dn),
+      .tx_side_o      (tx_side),
+      .tx_wl_o        (l0p_wl),
+      .side_ts2_o     (side_ts2),
+      .side_done_o    (side_done),
+      .side_eieos4_o  (side_e4),
+      .side_ts2_sent_i(side_sent),
+      .tmo_o          (l0p_tmo)
+  );
+  assign lanes_active = act;
 
   // ---- equalization and PHY registers
   /* verilator lint_off PINCONNECTEMPTY */
@@ -571,6 +675,14 @@ module p6_mac
       .precode_i      (tx_precode),
       .logical_i      (logical),
       .wlog2_i        (wlog2),
+      .dn_i           (tx_dn),
+      .dn_wl_i        (l0p_wl),
+      .side_i         (tx_side),
+      .side_wl_i      (l0p_wl),
+      .side_ts2_i     (side_ts2),
+      .side_done_i    (side_done),
+      .side_ts2_sent_o(h32_side_sent),
+      .wl_o           (h32_wl),
       .flit_i         (tx_flit),
       .flit_take_o    (h32_take),
       .tx_data_o      (h32_data),
@@ -597,6 +709,15 @@ module p6_mac
       .precode_i      (tx_precode),
       .logical_i      (logical),
       .wlog2_i        (wlog2),
+      .dn_i           (tx_dn),
+      .dn_wl_i        (l0p_wl),
+      .side_i         (tx_side),
+      .side_wl_i      (l0p_wl),
+      .side_ts2_i     (side_ts2),
+      .side_done_i    (side_done),
+      .side_eieos4_i  (side_e4),
+      .side_ts2_sent_o(h64_side_sent),
+      .wl_o           (h64_wl),
       .flit_i         (tx_flit),
       .flit_take_o    (h64_take),
       .tx_data_o      (h64_data),
@@ -638,7 +759,7 @@ module p6_mac
   // ---- status
   assign flit_mode = flit_en;
   assign lanes_configured = cfg_mask;
-  assign link_width = 5'(1 << wlog2) & {5{|cfg_mask}};
+  assign link_width = 5'(1 << (hs ? rx_wl : wlog2)) & {5{|cfg_mask}};
   for (genvar l = 0; l < int'(NL); l++) begin : g_log
     assign lane_logical[4*l+:4] = logical[l];
   end

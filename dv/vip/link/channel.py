@@ -31,7 +31,7 @@ from .rates import BIT_UNITS, R2G5, R64G, TICK_UNITS
 
 
 class _Wire:
-    __slots__ = ("segs", "credit", "spare", "invert", "ber", "underflows", "bit_errors", "fber", "burst",
+    __slots__ = ("flip_once", "segs", "credit", "spare", "invert", "ber", "underflows", "bit_errors", "fber", "burst",
                  "gap", "err", "bursts")
 
     def __init__(self, delay_ui: int, invert: bool, ber: float) -> None:
@@ -41,6 +41,7 @@ class _Wire:
         self.spare = 0         # the same, less than one bit (or PAM4 level): kept for the next rate change
         self.invert = invert
         self.ber = ber
+        self.flip_once = False          # tests: flip one bit of the next word
         self.underflows = 0
         self.bit_errors = 0
         self.fber = 0.0
@@ -90,6 +91,10 @@ class _Wire:
     def push(self, bits: int, valid: int, n: int, rng: random.Random, rate: int = R2G5) -> None:
         if self.invert:
             bits ^= valid
+        if self.flip_once and valid:
+            self.flip_once = False
+            bits ^= 1 << rng.choice([k for k in range(n) if valid >> k & 1])
+            self.bit_errors += 1
         if self.ber:
             for k in range(n):
                 if rng.random() < self.ber and valid >> k & 1:

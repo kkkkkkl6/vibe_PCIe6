@@ -73,7 +73,7 @@ A stamp of whole words (the first design) could not tell these apart. A lane tha
 | Configuration.Idle | 4.2.7.3.6 | IDLE Flits or Idle data | 2 IDLE Flits received and 4 sent after the first (Flit Mode); 8 Idle symbols received and 16 sent (Non-Flit) |
 | L0 | 4.2.7.5 | IDLE Flits / Idle data with SKPs | TS1 / TS2 on a configured lane, directed (`retrain`: REPLAY_NUM rollover, Sequence Number Handshake timeout, Retrain Link; `hot_reset_req` on a Downstream Port), or Electrical Idle detected on all configured lanes for 128 µs (permitted by 4.2.7.5), or an EIOS that was not agreed → Recovery.RcvrLock. `low_req`: EIOS sent and received → L1 or L2 ([pm_arch.md](pm_arch.md)) |
 | L1, L2 | 4.2.7.7, 4.2.7.8 | Electrical Idle (PowerDown = P1) | L1: `low_wake` or an exit from Electrical Idle → Recovery.RcvrLock. L2: an exit → Detect |
-| Recovery.RcvrLock | 4.2.7.4.1 | TS1 with the configured Link and Lane numbers | 8 consecutive TS1/TS2 with our numbers and speed_change = 0 on all configured lanes → RcvrCfg. 24 ms: Configuration (a TS with our numbers arrived) or Detect |
+| Recovery.RcvrLock | 4.2.7.4.1 | TS1 with the configured Link and Lane numbers | 8 consecutive TS1/TS2 with our numbers and speed_change = 0 on all configured lanes → RcvrCfg (with Extended Synch set, not before 1024 TS1 were sent). 24 ms: Configuration (a TS with our numbers arrived) or Detect |
 | Recovery.RcvrCfg | 4.2.7.4.4 | TS2, same numbers; Hot Reset bit set by a Downstream Port directed to Hot Reset (Flit Mode) | 8 consecutive TS2 with our numbers, same rate ID, speed_change = 0 on all configured lanes, 16 TS2 sent after one received, deskew done (2.5 GT/s only) → Recovery.Idle. 48 ms → Detect |
 | Recovery.Idle | 4.2.7.4.5 | IDLE Flits / Idle data | Hot Reset if directed (Downstream Port), if the 8 TS2 of RcvrCfg had the Hot Reset bit (Upstream Port, Flit Mode), or on 2 TS1 with it (Upstream Port, Non-Flit Mode). 2 TS1 with Lane PAD → Configuration. Same L0 rule as Configuration.Idle. 2 ms → RcvrLock once, then Detect |
 | Hot Reset | 4.2.7.11 | TS1 with the Hot Reset bit and the configured numbers; LinkUp = 0 | Directed (Downstream Port): 2 TS1 with the Hot Reset bit → Detect (unless still directed). Not directed: such TS1 restart the 2 ms timer; 2 ms without them → Detect |
@@ -111,8 +111,7 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 | Feature | Spec | Milestone |
 |---|---|---|
 | Equalization redo, 8 and 16 GT/s equalization, Phases 2 and 3 skipped by a Downstream Port | 4.2.4, 4.2.7.4.2 | See section 10, gaps |
-| Disabled, Loopback, Polling.Compliance; Recovery.RcvrCfg → Configuration (partner-initiated width change in Flit Mode); directed Configuration / Disabled / Loopback from Recovery.Idle | 4.2.7.2.2, 4.2.7.4.4, 4.2.7.9–4.2.7.10 | Later. A partner that starts a width change makes this side time out in Recovery.RcvrCfg (48 ms) and train again from Detect |
-| L0p | 4.2.6.7 | M10 |
+| Disabled, Loopback (every Port must be able to be a Loopback Follower, 4.2.6.11), Polling.Compliance; Recovery.RcvrCfg → Configuration (partner-initiated width change in Flit Mode); directed Configuration / Disabled / Loopback from Recovery.Idle | 4.2.7.2.2, 4.2.7.4.4, 4.2.7.9–4.2.7.10 | Later. A partner that starts a width change makes this side time out in Recovery.RcvrCfg (48 ms) and train again from Detect |
 | L0s | 4.2.7.6 | Not planned (Flit Mode uses L0p) |
 | Clock offset (SRNS/SRIS ppm): SKP add/remove in the elastic buffer | 4.2.8 | When the channel model gets ppm |
 | Crosslinks, upconfigure, Modified TS1/TS2 | 4.2.5.1, 4.2.7.3 | Not in v1.0 |
@@ -140,6 +139,8 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 | `link_sts` | Equalization status, precoding and received presets for the 32.0 and 64.0 GT/s registers ([err_arch.md](err_arch.md) §8) |
 | `rx_link_err` | Pulse: Framing Error in L0 (Receiver Error) |
 | `hot_reset`, `idle_hs` | LTSSM in Hot Reset; pulse when Configuration.Idle or Recovery.Idle is entered (to the flit layer) |
+
+L0p (`l0p_*`, `lanes_active`, `link_width` = present width) is described in [pm_arch.md](pm_arch.md) §6.
 
 Inputs `retrain` (go to Recovery from L0), `speed_req` (level: go to the highest common rate) and `hot_reset_req` (Downstream Port: start and hold a Hot Reset) are the "directed" requests of §4.2.7.5 and §4.2.7.11. `eq_byp_dis` and `eq_noeq_dis` are the disable bits of the 32.0 GT/s Control Register (§7.7.6.3).
 

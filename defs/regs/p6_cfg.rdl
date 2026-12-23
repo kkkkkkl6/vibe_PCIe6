@@ -223,6 +223,7 @@ addrmap p6_cfg_regs {
         rw_f  rcb[3:3];
         rw_f  common_clock[6:6];
         rw_f  extended_synch[7:7];
+        rw_f  hw_auto_width_dis[9:9];
         ro_hw current_link_speed[19:16];
         ro_hw negotiated_link_width[25:20];
         ro_0  link_training[27:27];
@@ -489,7 +490,9 @@ addrmap p6_cfg_regs {
         name = "Device Capabilities 3";
         field { sw = r; hw = na; reset = 1; } tag14_completer[1:1];
         field { sw = r; hw = na; reset = 1; } tag14_requester[2:2];
-        ro_0  l0p[9:3];                                       // L0p: M10
+        field { sw = r; hw = na; reset = 1; } rx_l0p[3:3];              // at 32 and 64 GT/s
+        field { sw = r; hw = na; reset = 2; } l0p_exit_latency[6:4];    // 2 to 4 us
+        ro_0  retimer_l0p_exit_latency[9:7];
     } dev3_cap @ 0x224;
     reg {
         name = "Device Control 3";
@@ -501,7 +504,7 @@ addrmap p6_cfg_regs {
         name = "Device Status 3";
         ro_hw initial_width[2:0];
         ro_hw segment_captured[3:3];
-        ro_0  remote_l0p[4:4];
+        ro_hw remote_l0p[4:4];
     } dev3_sts @ 0x22C;
 
     // ------------------------------------------------------------------ Lane Margining at the Receiver (230h)

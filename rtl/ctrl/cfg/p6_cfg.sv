@@ -47,6 +47,12 @@ module p6_cfg
     output logic        eq_byp_dis_o,    // Equalization Bypass / No Equalization Needed Disable
     output logic        eq_noeq_dis_o,
     input  logic        tx_pending_i,    // Transactions Pending
+    output logic        ext_synch_o,     // Extended Synch
+    output logic        l0p_en_o,        // L0p Enable
+    output logic        width_dis_o,     // Hardware Autonomous Width Disable
+    output logic        l0p_req_o,       // pulse: Target Link Width was written
+    output logic [2:0]  l0p_wl_o,        // ... its value (0-4: x1-x16)
+    input  logic        remote_l0p_i,
     input  logic        pme_set_i,       // a wake-up event: sets PME_Status
     output logic        pme_sts_o,
     output logic        pme_en_o,
@@ -63,7 +69,7 @@ module p6_cfg
     input  logic [9:0]  spl_i,
     // control outputs
     output logic [15:0] own_id_o,        // Bus / Device / Function
-    output logic [7:0]  own_seg_o,       // Segment (00h until captured)
+    output logic [8:0]  own_seg_o,       // Segment (00h until captured)
     output logic        mse_o,
     output logic        bme_o,
     output logic [2:0]  mps_o,           // Max_Payload_Size encoding
@@ -239,6 +245,7 @@ module p6_cfg
     for (int d = 0; d < 8; d++) hwif_in.fl_lane[d].lanes.next = {flog_i.lane[2*d+1], flog_i.lane[2*d]};
     hwif_in.dev3_sts.initial_width.next = iw_q;
     hwif_in.dev3_sts.segment_captured.next = dsv_q;
+    hwif_in.dev3_sts.remote_l0p.next = remote_l0p_i;
     // Device Status and Status (§7.5.3.5, §7.5.1.1.4)
     hwif_in.devctl.cor_err_det.hwset = err_set_i.det_cor;
     hwif_in.devctl.nonfatal_err_det.hwset = err_set_i.det_nonfatal;
@@ -294,7 +301,7 @@ module p6_cfg
   assign mrrs_o       = hwif_out.devctl.max_read_req_size.value;
   assign bar0_base_o  = {hwif_out.bar1.base.value, hwif_out.bar0.base.value, 4'd0} & {32'hFFFF_FFFF, MASK0};
   assign bar2_base_o  = {hwif_out.bar2.base.value, 4'd0} & MASK2;
-  assign own_seg_o    = seg_q;
+  assign own_seg_o    = {dsv_q, seg_q};
   assign eq_byp_dis_o  = hwif_out.pl32_ctl.bypass_disable.value;
   assign eq_noeq_dis_o = hwif_out.pl32_ctl.noeq_disable.value;
   // Flit Logging: write-1 bits whose state is in p6_flit_log
@@ -324,6 +331,11 @@ module p6_cfg
   assign pme_en_o     = hwif_out.pmcsr.pme_en.value;
   assign pme_sts_o    = hwif_out.pmcsr.pme_status.value;
   assign aspm_l1_o    = hwif_out.linkctl.aspm_control.value[1];
+  assign l0p_en_o     = hwif_out.dev3_ctl.l0p_en.value;
+  assign width_dis_o  = hwif_out.linkctl.hw_auto_width_dis.value;
+  assign l0p_req_o    = issue && req_wr_i && req_reg_i == 10'h08A && req_be_i[0] && req_wdata_i[6:4] <= 3'd4;
+  assign l0p_wl_o     = req_wdata_i[6:4];
+  assign ext_synch_o  = hwif_out.linkctl.extended_synch.value;
   assign cto_dis_o    = hwif_out.devctl2.cpl_timeout_dis.value;
   assign ext_tag_en_o = hwif_out.devctl.ext_tag_en.value;
   assign tag10_en_o   = hwif_out.devctl2.tag10_requester_en.value;

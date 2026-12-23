@@ -97,6 +97,7 @@ class LinkPartner:
                           flits_tx=0, lane_misaligned=0, flit_cut=0, l0_errors=0, deskews=0, recoveries=0,
                           hot_resets=0, speed_changes=0, eq_runs=0, framing_errors=0, streams_rx=0, eios_rx=0)
         self.on_state: list[Callable[[str, str], None]] = []
+        self.l0p = None         # optional L0p controller (l0p.py): Link width changes in L0
         self.pm = None          # optional power manager (pm.py): agrees to enter L1 or L2
         self.flit_link = None   # optional FlitLink (flit retry + Data Link Layer); None: IDLE Flits only
         self.retrain_req = False     # directed: go to Recovery from L0
@@ -161,7 +162,10 @@ class LinkPartner:
         self.rx_idle = [True] * n
         self.rx_eios = False
         self.frame_err = False
-        self.streams: dict[int, bytearray] = {}
+        self.l0p_capable = False           # both ends set the L0p Capability bit (§4.2.7.3.5)
+        self.rx_act: list[int] = []        # lanes that carry the received Data Stream, by logical number
+        self.segs: dict[int, deque] = {}   # per lane: bytes between two slots, and what else a slot held
+        self.joining: set[int] = set()     # L0p: activated lanes whose stream has started
 
     def _goto(self, new: str) -> None:
         old = self.state
@@ -250,6 +254,8 @@ class LinkPartner:
             if self.flit_link is not None:
                 self.flit_link.set_link(False, False)
         self.going_low, self.low_armed = None, False
+        if old == L0 and self.l0p is not None:
+            self.l0p.reset()
         if new not in (RCV_LOCK, RCV_EQ):
             self.eq.after_eq = False
         if new != RCV_EQ:
@@ -341,12 +347,13 @@ class LinkPartner:
         self.rate = rate
         self.port.set_rate(rate)
         self.hs_rx, self.hs_tx = {}, None
-        self.streams = {i: bytearray() for i in self.cfg_lanes}
+        self._all_lanes()
         self.flit_buf = bytearray()
         if rate != R2G5:
             eq = self.eq
             self.hs_rx = {i: HsRx(rate, self.logical[i], self.width, eq.rx_precode[rate]) for i in self.cfg_lanes}
             self.hs_tx = HsTx(rate, self.cfg_lanes, self.logical, eq.tx_precode[rate])
+            self.hs_tx.side_ts = self._side_ts
             eq.enter_rate(rate, self.cfg_lanes)
             return
         self.t = -(-self.t // 1)
@@ -356,10 +363,22 @@ class LinkPartner:
             self.fifo[i].clear()
         self.unit_kind, self.unit_cols, self.unit_len, self.upos = "EI", [None] * self.n, 1, 1
 
+    def _all_lanes(self) -> None:
+        """The received Data Stream uses, or will use, the configured width."""
+        self.rx_act = sorted(self.cfg_lanes, key=lambda i: self.logical[i])
+        self.segs = {i: deque() for i in self.cfg_lanes}
+        self.joining.clear()
+        for rx in self.hs_rx.values():
+            rx.set_width(self.width)
+
+    def _side_ts(self, lanes: list[int], ts2: bool) -> dict[int, TrainingSet]:
+        """L0p: the TS for lanes being activated, as in Recovery (§4.2.6.7)."""
+        return {i: TrainingSet(2 if ts2 else 1, self.link_num, self.logical[i], self.my_rate_id, 0) for i in lanes}
+
     def _relock(self) -> None:
         """The receivers start again after Electrical Idle, at the same rate."""
         self.flit_buf = bytearray()
-        self.streams = {i: bytearray() for i in self.cfg_lanes}
+        self._all_lanes()
         if self.rate != R2G5:
             pre = self.eq.rx_precode[self.rate]
             self.hs_rx = {i: HsRx(self.rate, self.logical[i], self.width, pre) for i in self.cfg_lanes}
@@ -384,6 +403,8 @@ class LinkPartner:
             for ev in rx.push(bits, valid):
                 self._hs_event(i, ev)
         self._hs_flits()
+        if self.l0p is not None and self.state == L0:
+            self.l0p.step()
         self._l0_requests()
         tx = self.hs_tx
         if tx.four and (all(self.ei_exit[i] for i in self.cfg_lanes) or
@@ -406,7 +427,8 @@ class LinkPartner:
     def _hs_event(self, i: int, ev: tuple) -> None:
         kind = ev[0]
         if kind == "D":
-            self.streams[i] += ev[1]
+            if self.segs[i] and isinstance(self.segs[i][-1], bytearray):
+                self.segs[i][-1] += ev[1]
             return
         self.dirty = True
         if kind == "TS":
@@ -423,16 +445,29 @@ class LinkPartner:
                 self.hs_tx.restart_count()            # §4.2.5.3: so that 16 TS2 follow without an EIEOS
             self._rx_ts(i, ts, None)
         elif kind == "START":
-            self.streams[i].clear()
+            if self.state == L0 and self.l0p is not None and i not in self.rx_act:
+                self.joining.add(i)
+            elif len(self.rx_act) < self.width:
+                self._all_lanes()                  # a new Data Stream after Recovery: the configured width
+            self.segs[i].clear()
             self.stats["streams_rx"] += 1
+        elif kind == "SKP":
+            if self.hs_rx[i].stream:
+                self.segs[i].append(bytearray())
+        elif kind == "EIEOS":
+            if self.segs[i]:
+                self.segs[i].append("EIEOS")
         elif kind == "EIOS":
-            self.rx_eios = True
+            if self.segs[i]:
+                self.segs[i].append("EIOS")
+            if not (self.state == L0 and self.l0p is not None and self.l0p.expects_eios(i)):
+                self.rx_eios = True
             self.stats["eios_rx"] += 1
         elif kind == "ERR":                        # Framing Error (§4.2.2.3.4, §4.2.3.2)
             self.log.info("t=%s lane %d: %s", self.t, i, ev[1])
             self.stats["framing_errors"] += 1
-            self.streams[i].clear()
-            if self.state == L0:
+            self.segs[i].clear()
+            if self.state == L0 and not (self.l0p is not None and self.l0p.is_side(i)):
                 self.stats["l0_errors"] += 1
                 self.frame_err = True
 
@@ -447,14 +482,69 @@ class LinkPartner:
             self.hs_tx.restart_count()
 
     def _hs_flits(self) -> None:
-        k = flitmodel.FLIT_BYTES // self.width
-        while all(len(self.streams[i]) >= k for i in self.cfg_lanes):
-            f = bytearray(flitmodel.FLIT_BYTES)
-            for i in self.cfg_lanes:
-                f[self.logical[i]::self.width] = self.streams[i][:k]
-                del self.streams[i][:k]
-            self.dirty = True
-            self._rx_flit(bytes(f))
+        segs = self.segs
+        while True:
+            act, w = self.rx_act, len(self.rx_act)
+            k = flitmodel.FLIT_BYTES // max(w, 1)
+            if not w or not all(segs[i] for i in act):
+                return
+            if all(len(segs[i][0]) >= k for i in act if isinstance(segs[i][0], bytearray)) and \
+                    all(isinstance(segs[i][0], bytearray) for i in act):
+                f = bytearray(flitmodel.FLIT_BYTES)
+                for i in act:
+                    f[self.logical[i]::w] = segs[i][0][:k]
+                    del segs[i][0][:k]
+                self.dirty = True
+                self._rx_flit(bytes(f))
+                continue
+            # a slot: every lane has reached it
+            if not all(len(segs[i]) > 1 for i in act) or not self._slot(act):
+                return
+
+    def _slot(self, act: list[int]) -> bool:
+        """All lanes of the stream are at an Ordered Set slot; L0p changes the width here. False: nothing more to do yet."""
+        segs = self.segs
+        side = [i for i in self.cfg_lanes if i not in act]
+        up = self.l0p is not None and self.l0p.state == "UP" and self.state == L0
+        want = [i for i in side if self.logical[i] < self.l0p.target] if up else []
+        if want and any(self.hs_rx[i].sds or i in self.joining for i in want):
+            if not all(i in self.joining and segs[i] for i in want):
+                return False                       # skew: the SDS says that they join here
+            if any(segs[i][0] for i in act):
+                self._l0p_fail("a flit was cut at the slot")
+                return False
+        else:
+            want = []
+        if any(segs[i][0] for i in act):
+            self.stats["flit_cut"] += 1
+        for i in act:
+            segs[i].popleft()
+        gone = [i for i in act if segs[i][0] == "EIOS"]
+        if gone and len(gone) == len(act) or any(segs[i][0] == "EIEOS" for i in act):
+            for i in act:                          # the Data Stream is over
+                segs[i].clear()
+            return False
+        if gone:
+            if self.l0p is None or not self.l0p.rx_down(gone):
+                self._l0p_fail(f"EIOS on lanes {gone} without an agreement")
+                return False
+            for i in gone:
+                segs[i].clear()
+        elif not want:
+            return True
+        else:
+            self.l0p.rx_join(want)
+        self.rx_act = [i for i in act if i not in gone] + sorted(want, key=lambda i: self.logical[i])
+        self.joining.clear()
+        for i in self.rx_act:
+            self.hs_rx[i].set_width(len(self.rx_act))
+        return True
+
+    def _l0p_fail(self, why: str) -> None:
+        self._warn(why)
+        self.frame_err = True                      # §4.2.6.7: the LTSSM must enter Recovery
+        for s in self.segs.values():
+            s.clear()
 
     def _hs_want(self) -> tuple:
         """What HsTx sends next (hs.HsTx)."""
@@ -492,7 +582,7 @@ class LinkPartner:
     def _set_flit_link(self) -> None:
         eq = self.eq                               # §4.2.4: who may send DLLPs when equalization is used
         ok = not eq.bypass or (eq.next_rate() is None if eq.dsp else eq.dllp_seen)
-        fl, w = self.flit_link, max(self.width, 1)
+        fl, w = self.flit_link, max(len(self.hs_tx.act) if self.hs_tx is not None else self.width, 1)
         fl.rate64 = self.rate == R64G
         fl.flit_ns = {R2G5: 1024.0, R32G: 65.0, R64G: 32.0}[self.rate] / w     # 256 bytes, 10b / 130b / 1b/1b
         fl.set_link(self.link_up, self.state == L0, ok)
@@ -542,9 +632,11 @@ class LinkPartner:
         self.rx_any_ts = True
         if ts.kind == 2:
             self.rx_ts2 = True
+            if self.state == L0 and self.l0p is not None and i in self.l0p.ts2_rx:
+                self.l0p.ts2_rx[i] += 1
             if ts.rate_id >> 7 and self.state == RCV_CFG and i in self.logical:
                 self.sc_rx.add(i)
-        if self.state == L0 and i in self.logical:
+        if self.state == L0 and i in self.logical and not (self.l0p is not None and self.l0p.is_side(i)):
             self.l0_ts_rx = True
 
     def _rx_symbol_time(self) -> None:
@@ -890,6 +982,8 @@ class LinkPartner:
             ids = {ts.rate_id for i in lanes for ts in islice(reversed(self.hist[i]), 8)}
             if len(ids) == 1:
                 self.partner_rate_id = ids.pop()
+                if not self.link_up:
+                    self.l0p_capable = self.flit_mode_enabled and self.cfg.l0p and bool(self.partner_rate_id >> 6 & 1)
                 if not self.link_up:              # §4.2.7.3.6: No Equalization Needed sent and received
                     self.eq.partner_top = top_rate(self.partner_rate_id >> 1 & 0x1F)
                     self.eq.negotiate(self._enh_link(), {ts.ctrl >> 6 for i in lanes for ts in
@@ -1233,6 +1327,8 @@ class LinkPartner:
     def _tx_rate_id(self) -> int:
         """TS symbol 4: speed_change = directed_speed_change in Recovery.RcvrLock and RcvrCfg."""
         rid = self.my_rate_id
+        if self.state == CFG_COMPLETE and not self.link_up and self.cfg.l0p:
+            rid |= 0x40                            # L0p Capability (§4.2.7.3.5)
         if self.state in _RCV_STATES and self.eq.speeds() != self.cfg.link_speeds:
             rid = rate_id(self.cfg.flit_mode, self.eq.speeds())
         return rid | (0x80 if self.dsc and self.state in (RCV_LOCK, RCV_CFG) else 0)

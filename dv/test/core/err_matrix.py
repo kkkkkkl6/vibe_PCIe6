@@ -7,7 +7,7 @@ Root Complex must receive exactly the message the model asks for, from the Endpo
 
 from __future__ import annotations
 
-from cocotb.triggers import ClockCycles
+from cocotb.triggers import ClockCycles, RisingEdge
 
 from dv.vip.tl.rc import CPL_SC, CPL_UR, Request
 from refmodel import fields
@@ -265,7 +265,32 @@ class ErrMatrix:
         await self.t._run_seq(self._compare(m, f"{name}, {setting}"), 400_000)
         self.results.setdefault(name, []).append(self.expect)
 
+    async def _symbol_error(self) -> None:
+        """One flipped bit on a Lane at 2.5 GT/s in L0: in Flit Mode the bad Symbol goes to the FEC, which corrects it; it
+        is a reported Receiver Error in Non-Flit Mode only (§4.2.1.1.3). No status, no Message, no Recovery."""
+        t, rc = self.t, self.rc
+        await t._run_seq(self._program(Aer(cor_mask=0x31C0, cere=True)), 400_000)
+        rc.messages.clear()
+        wires = t.env.channel.wire_ba[:4]
+        n, rec = sum(w.bit_errors for w in wires), t.env.vip.partner.stats["recoveries"]
+        cerr = 0
+        for w in wires * 4:                     # not every flipped bit gives a Symbol that is in neither column
+            w.flip_once = True
+            for _ in range(400):
+                await RisingEdge(t.dut.pclk)
+                cerr += int(t.dut.u_link.u_mac.rx_code_err.value)
+        assert sum(w.bit_errors for w in wires) == n + 16 and cerr >= 3, cerr
+        got = []
+
+        def seq():
+            got.append((yield rc.cfg_rd(0x110)).dw)
+            got.append((yield rc.cfg_rd(0x58)).dw >> 16 & 0xF)
+        await t._run_seq(seq(), 400_000)
+        assert got == [0, 0] and not rc.messages and t.env.vip.partner.stats["recoveries"] == rec, (got, rc.messages)
+
     async def run(self, part: str) -> None:
+        if part == "link":
+            await self._symbol_error()
         for name, spec in self.tlp_errors().items() if part == "tlp" else ():
             for sname, s in SETTINGS.items():
                 bit = spec[1] if isinstance(spec[0], bytes) else spec[2]

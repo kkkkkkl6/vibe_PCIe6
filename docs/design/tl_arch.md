@@ -62,12 +62,12 @@ All signals are on PCLK. A TLP is one or more beats; the header is valid with th
 |---|---|---|
 | `app_tx_valid`, `app_tx_ready` | 1, 1 | Beat handshake |
 | `app_tx_sop`, `app_tx_eop` | 1, 1 | First / last beat of a TLP. A TLP with no data is one beat with both set |
-| `app_tx_hdr` | `tl_hdr_t` (172 bits) | Decoded header; read on every beat, used from the `sop` beat |
+| `app_tx_hdr` | `tl_hdr_t` (181 bits) | Decoded header; read on every beat, used from the `sop` beat |
 | `app_tx_data` | 512 | Payload, payload DW 0 in bits [31:0] of the first beat |
 | `app_cpl_tmo`, `app_cpl_tmo_tag` | 1, 14 | Pulse: the read with this Tag got no completion in time; the Tag is free again |
 | `app_irq` | `NUM_IRQ` | Interrupt sources, levels ([err_arch.md](err_arch.md) §7) |
 
-`tl_hdr_t` fields: `kind` (MRd, MWr, Cpl, CplD; RX also CfgRd, CfgWr, Msg, Other), `tlp_type` (RX), `tc`, `attr`, `len` (DW, 0 = 1024), `addr[63:0]` (the core uses the 32-bit format below 4 GB), `first_be`, `last_be`, `tag[13:0]`, `ep`, `req_id`, `cpl_id`, `cpl_status`, `byte_count[12:0]`, `lower_addr[6:0]`, `bar` (RX). The core fills in its own Requester / Completer ID from the captured Bus and Device Number and adds OHC only when needed. Requests wait while Bus Master Enable is Clear.
+`tl_hdr_t` fields: `kind` (MRd, MWr, Cpl, CplD; RX also CfgRd, CfgWr, Msg, Other), `tlp_type` (RX), `tc`, `attr`, `len` (DW, 0 = 1024), `addr[63:0]` (the core uses the 32-bit format below 4 GB), `first_be`, `last_be`, `tag[13:0]`, `ep`, `req_id`, `cpl_id`, `cpl_status`, `byte_count[12:0]`, `lower_addr[6:0]`, `bar` (RX), `seg_v` and `seg[7:0]` (Requester Segment of a received read: copy them into its completions, like the Tag). The core fills in its own Requester / Completer ID from the captured Bus and Device Number and adds OHC only when needed. Requests wait while Bus Master Enable is Clear.
 
 **RX (core → application)**
 
@@ -85,7 +85,7 @@ All signals are on PCLK. A TLP is one or more beats; the header is valid with th
 
 | Step | What happens |
 |---|---|
-| Header encode | `tl_hdr_t` → Header Base (3 or 4 DW) + OHC. OHC-A1 only when the byte enables differ from the implied ones (§2.2.5.2), OHC-A5 for completions when the status is not SC or Lower Address[1:0] ≠ 0 |
+| Header encode | `tl_hdr_t` → Header Base (3 or 4 DW) + OHC. OHC-A1 only when the byte enables differ from the implied ones (§2.2.5.2), OHC-A5 for completions when the status is not SC, Lower Address[1:0] ≠ 0, or the request came from another Segment (§2.2.1.2); OHC-C with the Requester Segment in Messages |
 | Queues | P, NP and Cpl: header entries (encoded DW, sizes, data credits, ordering stamp) and payload beats, stored whole before they can be chosen. Core completions (header + 1 DW) have their own queue |
 | Ordering (§2.4.1, VC0, no RO/IDO use) | Each NP and Cpl entry carries the number of Posted TLPs queued before it and goes only when that many were sent, so it never passes an older Posted request. Posted TLPs may pass blocked NP and Cpl |
 | Arbiter | `p6_tl_arb`, round robin among heads allowed by ordering and by the credit gate; application and core completions take turns inside the Completion class |
@@ -179,6 +179,5 @@ The TL block tests and the core tests are built with `P6_CHECKS` defined and `--
 |---|---|
 | Merged credits (Table 3-2 rows 5–8) and dedicated credits not used | P2; flagged on `ev_fc_err` |
 | TX packs one TLP segment, at most 16 DW, per clock, and the application interface is 16 DW wide. x16 at 64 GT/s needs 30 DW per clock, so about half of the flit is NOPs | Kept at 16 DW for now (project decision); full rate needs a wider application interface. Receive keeps up with the line |
-| Receive rings are flip-flops (`p6_core` about 1.3M cells) | SRAM macros at sign-off (M11) |
-| Target Link Speed has no effect on the LTSSM | M10 |
+| Receive rings are flip-flops (`p6_core` about 1.3M cells) | SRAM macros when a target library is chosen |
 | `p6_tl_tx` and `p6_tl_rx` as a whole are not formally proven | Large packer / parser datapaths: dense random simulation with the §7.1 assertions instead (DoD §5) |

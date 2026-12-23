@@ -1,0 +1,18 @@
+# L0p controller (p6_l0p, 2 Lanes, FAST_SIM timers): Lanes are turned off or on only after both ends agreed, never both at
+# the same time, widths within the configured one, nothing in progress outside L0. Full proof by k-induction.
+[options]
+mode prove
+depth 4
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL -G NL=2 -G FAST_SIM=1 p6_fields_pkg.sv p6_mac_pkg.sv p6_l0p.sv --top p6_l0p
+prep -top p6_l0p
+
+[files]
+../../rtl/ctrl/common/p6_fields_pkg.sv
+../../rtl/ctrl/mac/p6_mac_pkg.sv
+../../rtl/ctrl/mac/p6_l0p.sv

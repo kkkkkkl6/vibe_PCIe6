@@ -209,8 +209,7 @@ async def rx64(dut):
     dut.idle_i.value = 0
     dut.precode_i.value = int(cfg["precode"])
     dut.seed_i.value = Lfsr128b(cfg["lane"]).seed
-    dut.os_flits_i.value = cfg["os_flits"]
-    dut.flit_words_i.value = cfg["flit_words"]
+    dut.slot_words_i.value = cfg["os_flits"] * cfg["flit_words"]
     dut.shift_ok_i.value = 1
     dut.recover_i.value = 0
     await FallingEdge(dut.clk)

@@ -15,7 +15,7 @@ How a feature goes from the spec to checked RTL, where every kind of file lives,
 | `dv/vip/` | Verification IP used by the tests: link partner, link channel, PIPE agents | Python (cocotb, pyuvm) |
 | `dv/formal/` | Formal proof setups (`.sby`) and wrappers | SymbiYosys config, SV |
 | `dv/common/` | Test helpers: `runner.py` builds and runs a cocotb test from pytest; `spec.py` finds the local spec | Python |
-| `dv/reqs/` | Requirement list from the spec (IDs and priorities) | CSV, YAML |
+| `dv/reqs/` | Requirement list from the spec: ID, priority and the decision for each one (tested, with the files; true by construction; not for this design; gap) | CSV, YAML |
 | `scripts/` | Generators, spec extraction, tool setup, formal helpers | Python, Bash |
 | `docs/` | Plan, flow, design documents (`docs/design/`), generated reference (`docs/gen/`) | Markdown |
 | `build/` | Everything the tools write (not in git): `sim/<name>/`, `formal/`, `syn/` | — |
@@ -106,7 +106,7 @@ Every push runs `.github/workflows/ci.yml` on GitHub Actions (Ubuntu 24.04), as 
 
 | Job | Steps |
 |---|---|
-| `check` | `make gen-check` (generated files up to date), `make lint`, `make formal` |
+| `check` | `make gen-check` (generated files up to date; every P0 to P2 requirement has a decision), `make lint`, `make formal` |
 | `tests` (four parallel jobs) | `make test` (spec-vector tests skipped) in four parts: `dv/test/mac`, `dv/test/vip`, `dv/test/link` + `dv/test/core`, and everything else |
 | `synthesis` (three parallel jobs) | `make syn PART=blocks`, `PART=link`, `PART=core`: together every unit of `make syn` |
 

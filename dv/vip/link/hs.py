@@ -26,6 +26,7 @@ from .rates import R32G, R64G
 WORD_BITS = 64
 OS_FLITS = {R32G: {16: 374, 8: 187, 4: 93, 2: 46, 1: 23},
             R64G: {16: 748, 8: 374, 4: 187, 2: 93, 1: 46}}      # Table 4-21, common clock
+SLOT_BYTES = {r: {w: n * 256 // w for w, n in t.items()} for r, t in OS_FLITS.items()}     # of each lane
 SKP_BLOCKS = {R32G: 372, R64G: 746}        # 370-375 Blocks at 32 GT/s, 740-750 at 64 GT/s (§4.2.8.4)
 PAD = 0xF7
 EI_MIN_WORDS = {R32G: 10, R64G: 20}        # 20 ns, TTX-IDLE-MIN (Table 8-7)
@@ -75,10 +76,8 @@ class HsRx:
         self.ref = (fast128.Rx32 if rate == R32G else fast128.Rx64)(lane, precode)
         self.buf = bytearray()             # 32 GT/s: one bit per entry; 64 GT/s: one level per entry
         self.aligned = self.stream = self.sds = False
-        self.flits = 0
-        self.blk = 0
-        self.os_flits = OS_FLITS[rate][width]
-        self.flit_bytes = 256 // width
+        self.count = 0                     # bytes since the last Ordered Set of the Data Stream
+        self.set_width(width)
         self.ts_invalid = 0
         self.idle = True
         # rules for the other side's transmitter (§4.2.5.3), kept per lane since the rate changed
@@ -88,6 +87,10 @@ class HsRx:
         self.ts1_only, self.max_ts1_run = True, 0
         self.free = self.want_free = False     # we ask for no EIEOS (Reset EIEOS Interval Count)
         self.max_free_run = 0
+
+    def set_width(self, width: int) -> None:
+        """Link width, for the distance of the Ordered Set slots (L0p changes it in L0)."""
+        self.slot_bytes = SLOT_BYTES[self.rate][width]
 
     def push(self, bits: int, valid: int) -> list[tuple]:
         ev: list[tuple] = []
@@ -137,25 +140,22 @@ class HsRx:
         self.aligned = self.stream = self.sds = False
 
     def _slot(self) -> bool:
-        return self.stream and self.flits == self.os_flits and self.blk == 0
+        return self.stream and self.count >= self.slot_bytes
 
     def _data(self, ev: list, d: bytes) -> None:
         ev.append(("D", d))
-        self.blk += len(d)
-        if self.blk == self.flit_bytes:
-            self.blk = 0
-            self.flits += 1
+        self.count += len(d)
 
     def _os(self, ev: list, kind: str, starts: bool) -> None:
         """An Ordered Set other than a TS. starts: a SKP that starts the Data Stream when it follows an SDS."""
         if self.stream and not self._slot():
-            self._lose(ev, f"{kind} in the Data Stream outside an Ordered Set slot ({self.flits} flits)")
+            self._lose(ev, f"{kind} in the Data Stream outside an Ordered Set slot ({self.count} bytes)")
             return
         if kind == "SKP":
             if starts and self.sds and not self.stream:
                 self.stream = True
                 ev.append(("START",))
-            self.flits = self.blk = 0
+            self.count = 0
         elif self.stream:
             self.stream = False
             ev.append(("END",))
@@ -294,14 +294,67 @@ class HsTx:
         self.control_next = False          # 32 GT/s: Standard and Control SKP alternate in a Data Stream
         self.ts_sent = self.ts_run = 0     # all TS; TS since the last EIEOS
         self.ts0 = False                   # TS0 are being sent: another SKP payload (Table 4-54)
+        # L0p: lanes in use, by logical number; the ones being activated ("side") run beside the Data Stream
+        self.order = sorted(lanes, key=lambda i: logical[i])
+        self.act = list(self.order)
+        self.down: int | None = None       # smaller width, from the next slot on
+        self.side_ts = None                # -> {lane: TrainingSet} for the side lanes
+        self._side_off()
+
+    def _side_off(self) -> None:
+        self.side: list[int] = []
+        self.side_blk = 0                  # Blocks sent on them since the last slot
+        self.side_sync = False             # they start with the first flit after a slot
+        self.side_cnt = 0
+        self.side_eieos = self.side_four = True
+        self.side_ts2 = self.side_done = self.side_sds = False
+        self.side_ts2_sent = 0
+        self.lead: dict[int, int] = {}
+
+    def start_side(self, lanes: list[int]) -> None:
+        self._side_off()
+        self.side = list(lanes)
+
+    def _fill_side(self) -> None:
+        """Blocks on the side lanes up to where the active lanes are now. SKPs go on all lanes at the same time, an EIEOSQ
+        is not started if a slot would cut it, and the SDS ends right before a slot (§4.2.6.7)."""
+        w = len(self.act)
+        total = SLOT_BYTES[self.rate][w] // 16
+        have = self.flits * 16 // w
+        sds = 1 if self.rate == R32G else 2
+        while self.side_blk < have:
+            left = total - self.side_blk
+            grp = 2 if self.rate == R32G else 4 if self.side_four else 1
+            if self.side_sds:
+                raise AssertionError("SDS not at the end")
+            if self.side_done and left == sds:
+                for i in self.side:
+                    self.tx[i].send_sds()
+                self.side_sds = True
+                n = sds
+            elif (self.side_eieos or self.side_cnt >= 32) and left >= grp and not (self.side_done and left <= grp + sds):
+                for i in self.side:
+                    for _ in range(grp):
+                        self.tx[i].send_eieos()
+                self.side_eieos, self.side_cnt, n = False, 0, grp
+            else:
+                for i, ts in self.side_ts(self.side, self.side_ts2).items():
+                    if self.rate == R32G:
+                        self.tx[i].send_ts(nrz32.ts(ts.kind == 2, ts32_symbols(ts)))
+                    else:
+                        self.tx[i].send_ts(ts64_half(ts, False))
+                self.side_cnt += 1
+                self.side_ts2_sent += self.side_ts2
+                n = 1
+            self.side_blk += n
 
     def restart_count(self) -> None:
         """An event of §4.2.5.3 sets the count of TS to 0; after 32 TS the EIEOSQ is due and goes out."""
         if self.ts_count < 32:
             self.ts_count = 0
 
-    def _all(self, fn) -> None:
-        for i in self.lanes:
+    def _all(self, fn, lanes=None) -> None:
+        for i in self.act if lanes is None else lanes:
             fn(self.tx[i], i)
 
     def _eieos(self) -> None:
@@ -321,7 +374,7 @@ class HsTx:
     def _unit(self, want: tuple) -> bool:
         """Add one unit to the lane buffers; False: Electrical Idle."""
         kind = want[0]
-        slot = self.stream and self.flits == OS_FLITS[self.rate][self.width]
+        slot = self.stream and self.flits == OS_FLITS[self.rate][len(self.act)]
         if self.stream and not slot:                       # a Data Stream ends only at a slot
             return self._flit(want[-1])
         if kind == "EI":
@@ -330,6 +383,7 @@ class HsTx:
             self._all(lambda t, i: t.send_eios())
             self._reset_stream()
             self.active = False
+            self._full_width()
             self.idle_words = EI_MIN_WORDS[self.rate]
             return True
         if not self.active:
@@ -343,13 +397,32 @@ class HsTx:
                 self._skp(True)
                 self.stream, self.flits, self.control_next = True, 0, False
             elif slot:
-                self._skp(self.control_next)
-                self.control_next = not self.control_next
-                self.flits = 0
+                control = self.control_next
+                if self.down is not None:                  # the lanes that go away: an EIOS instead of the SKP
+                    gone, self.act = self.act[self.down:], self.act[:self.down]
+                    self._all(lambda t, i: t.send_eios(), gone)
+                    self.down = None
+                elif self.side_sds:                        # the wider Link starts with a Control SKP (§4.2.8.4)
+                    self.act = self.act + self.side
+                    self._side_off()
+                    control = True
+                elif self.side and self.side_sync:
+                    self._all(lambda t, i: t.send_skp(control) if self.rate == R32G else t.send_skp(), self.side)
+                self._skp(control)
+                self.control_next = not control
+                self.flits = self.side_blk = 0
+                if self.side and not self.side_sync:
+                    self.side_sync = True
+                    self._all(lambda t, i: t.exit_idle(), self.side)
+                    self.lead = {i: len(self.out[self.act[0]]) for i in self.side}
             return self._flit(want[-1])
         # TS0 / TS1 / TS2
         self.ts0 = any(ts.kind == 0 for ts in want[1].values())
         if self.stream:                                    # the slot ends the stream (§4.2.3.4.5)
+            idle = [i for i in self.order if i not in self.act and not (i in self.side and self.side_sync)]
+            self._all(lambda t, i: t.exit_idle(), idle)
+            self.lead.update({i: len(self.out[self.act[0]]) for i in idle})
+            self._full_width()
             self._eieos()
             self._reset_stream()
             self._skp()
@@ -372,15 +445,25 @@ class HsTx:
         self.stream = False
         self.flits = 0
 
+    def _full_width(self) -> None:
+        self.act = list(self.order)
+        self.down = None
+        lead = self.lead
+        self._side_off()
+        self.lead = lead
+
     def _flit(self, make_flit) -> bool:
         f = make_flit()
-        self._all(lambda t, i: t.send_data(f[self.logical[i]::self.width]))
+        w = len(self.act)
+        self._all(lambda t, i: t.send_data(f[self.logical[i]::w]))
         self.flits += 1
+        if self.side and self.side_sync:
+            self._fill_side()
         return True
 
     def word(self, want) -> dict[int, tuple[int, int]]:
         """The next word of every lane: {lane: (bits, valid)}. want() is called at unit boundaries."""
-        first = self.out[self.lanes[0]]
+        first = self.out[self.order[0]]
         while len(first) < self.per_word:
             if self.idle_words and not first:
                 self.idle_words -= 1
@@ -393,11 +476,15 @@ class HsTx:
         w = 1 if self.rate == R32G else 2
         for i in self.lanes:
             s = self.out[i]
-            chunk = s[:self.per_word]
-            del s[:self.per_word]
-            full[i] = (fast128.pack(chunk, w), (1 << w * len(chunk)) - 1)
+            n0 = 0
+            if self.lead.get(i):                           # still idle at the start of this word
+                n0 = min(self.lead[i], self.per_word)
+                self.lead[i] -= n0
+            chunk = s[:self.per_word - n0]
+            del s[:self.per_word - n0]
+            full[i] = (fast128.pack(chunk, w) << w * n0, (1 << w * len(chunk)) - 1 << w * n0)
         return full
 
     @property
     def quiet(self) -> bool:
-        return not self.active and not self.out[self.lanes[0]] and not self.idle_words
+        return not self.active and not self.out[self.order[0]] and not self.idle_words

@@ -82,6 +82,7 @@ FORMAL_JOBS := \
   dv/formal/p6_msgbus.sby \
   dv/formal/p6_eq.sby \
   dv/formal/p6_pm.sby \
+  dv/formal/p6_l0p.sby \
   dv/formal/p6_tx64.sby \
   dv/formal/p6_tx32.sby \
   dv/formal/p6_dll.sby \
@@ -101,7 +102,7 @@ RDL_GEN = peakrdl regblock $(ROOT)/defs/regs/p6_cfg.rdl --cpuif passthrough --de
 unit_top  = $(word 1,$(subst :, ,$(1)))
 unit_list = $(word 2,$(subst :, ,$(1)))
 
-.PHONY: help setup gen gen-check reqs formal-ref lint lint-verilator lint-verible test formal syn format clean
+.PHONY: help setup gen gen-check reqs reqs-summary formal-ref lint lint-verilator lint-verible test formal syn format clean
 
 help:
 	@sed -n '2,11p' $(ROOT)/Makefile | sed 's/^# //'
@@ -120,9 +121,13 @@ gen-check:
 	@diff -r $(BUILD)/gen_check $(ROOT)/rtl/ctrl/cfg/gen > /dev/null || \
 	  { echo "rtl/ctrl/cfg/gen is out of date: run make gen"; exit 1; }
 	@echo "[gen-check] register block up to date"
+	$(PY) $(ROOT)/scripts/extract_reqs.py --check
 
 reqs:
 	$(PY) $(ROOT)/scripts/extract_reqs.py
+
+reqs-summary:
+	$(PY) $(ROOT)/scripts/extract_reqs.py --summary
 
 # Equivalence of flit CRC / FEC RTL with the PCI-SIG reference RTL (needs the local spec attachments).
 formal-ref:

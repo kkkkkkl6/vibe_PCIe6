@@ -43,7 +43,7 @@ Severity is the default; software can change it (Uncorrectable Error Severity re
 
 | Error | AER bit | Default severity | Header logged | Found by | Spec |
 |---|---|---|---|---|---|
-| Receiver Error | Cor 0 | Correctable | — | MAC: Framing Error in L0 at 32 / 64 GT/s | 4.2.5.8, Table 4-48 |
+| Receiver Error | Cor 0 | Correctable | — | MAC: Framing Error in L0 at 32 / 64 GT/s. Not for a bad 8b/10b Symbol: in Flit Mode the FEC corrects it | 4.2.1.1.3, 4.2.5.8, Table 4-48 |
 | Bad TLP, Bad DLLP | Cor 6, 7 | Correctable | — | Non-Flit Mode only: the bits exist and never set | Table 6-4 |
 | REPLAY_NUM Rollover | Cor 8 | Correctable | — | Flit layer | 4.2.3.4.2.1.7 |
 | Replay Timer Timeout | Cor 12 | Correctable | — | Flit layer (Replay Schedule Rule 0) | 4.2.3.4.2.1.6 |
@@ -117,13 +117,13 @@ An advisory error uses the correctable path: it sets Advisory Non-Fatal Error St
 | 190h | Physical Layer 32.0 GT/s | Equalization Bypass and No Equalization Needed (Supported and Disable bits, which steer the LTSSM), equalization status, Received Enhanced Link Behavior Control, precoding, the preset received on each Lane | 7.7.6 |
 | 1C0h | Physical Layer 64.0 GT/s | Equalization status, precoding, the preset received on each Lane. The Lane registers start at 1D0h (offset 10h, Figure 7-97; the title of §7.7.7.5 is not the same) | 7.7.7 |
 | 1E0h | Flit Logging | All registers, see below | 7.7.8 |
-| 220h | Device 3 | 14-Bit Tag Completer; Segment Captured; Initial Link Width | 7.7.9 |
+| 220h | Device 3 | 14-Bit Tag Completer and Requester; Segment Captured; Initial Link Width; L0p ([pm_arch.md](pm_arch.md) §6) | 7.7.9 |
 | 230h | Lane Margining at the Receiver | Registers only, Margining Ready = 0 | 7.7.10 |
 
 | Item | Choice | Spec |
 |---|---|---|
 | Device Readiness Status | One DRS Message after every DL_Up, before anything else. Configuration Requests wait until it is in the transmit queue | 6.22.1, 2.2.8.6.2 |
-| Segment | Captured with its DSV bit from every Configuration Write; sent as Completer Segment in each OHC-A5 | 2.2.6.2, 2.2.9.2 |
+| Segment | Captured with its DSV bit from every Configuration Write; sent as Completer Segment in each OHC-A5, and as Requester Segment (OHC-C) in every Message once it is captured. A Requester Segment received with a read comes back as Destination Segment of its completions; the application copies it like the Tag (`seg_v`, `seg` of `tl_hdr_t`) | 2.2.1.2, 2.2.6.2, 2.2.9.2 |
 | Flit Error Log | 4 entries. An entry also collects the errors of the next 5 flits. New errors are not logged while it is full | 7.7.8.2 |
 | Flit Error Counter | Counts the chosen events and leaks at the rate of Table 7-95. Above the trigger value: an interrupt on INTA or vector 0 | 7.7.8.3, 7.7.8.4 |
 | FBER counters | Flits, invalid flits, corrected bits on each physical Lane | 7.7.8.5 and later |
@@ -144,7 +144,7 @@ An advisory error uses the correctable path: it sets Advisory Non-Fatal Error St
 | `test_core`, case `x4_64g_err_fatal` | Receiver Error (noise at 64 GT/s) and Receiver Overflow (writes sent without credits); the sticky registers keep their values through a Hot Reset |
 | `test_flit_log` | `p6_flit_log` against a model: log entries and offsets, a full log, the leak period at each rate and width, corrected bits per Lane with Lane reversal |
 | `test_core`, cases `enum_rw` and `backpressure` (`caps_case.py`) | The capabilities read over the link: equalization results and presets are those the VIP asked for; flit counters agree with the errors made; the counter's interrupt |
-| `test_core`, every case | One DRS Message after each DL_Up, before any completion; the Segment in every OHC-A5 |
+| `test_core`, every case | One DRS Message after each DL_Up, before any completion; the Segment in every OHC-A5 and in every Message; reads with a Requester Segment (ours, or of another hierarchy) get it back |
 | `test_mac_train` | Equalization status given to the registers; with Equalization Bypass Disable the Link stays at 2.5 GT/s |
 
 Every error type of §3 that can happen in Flit Mode has been made over the link.
@@ -153,12 +153,11 @@ Every error type of §3 that can happen in Flit Mode has been made over the link
 
 | Gap | Plan |
 |---|---|
-| Requester Segment (OHC-C) of a received request is not copied into the Destination Segment of its completion | Needs the field on the application interface. Matters only for requests from another Segment |
 | Lane Margining: Margining Ready stays 0 | Needs the PIPE message bus in the MAC and a PHY that margins |
 | Lane Error Status, Perform Equalization, Control SKP parity count, Longest / First Burst | Read 0 |
 | Physical Layer 16.0 GT/s capability | 16 GT/s is not supported (Tier 2) |
-| Target Link Speed has no effect on the LTSSM | M10 |
-| 14-Bit Tag Requester Enable | Not offered; the application chooses its Tags |
+| Target Link Speed has no effect | It limits a Downstream Port; on an Endpoint it is the speed for Polling.Compliance, which is not built (7.5.3.19) |
+| Tag, Relaxed Ordering and No Snoop enables | Registers only: the application does not see them yet |
 | Receiver Error and Receiver Overflow over the link with one setting only; all settings at block level (`test_err`) | — |
 | Completion Timeout does not log the header of the request (Completion Timeout Prefix/Header Log Capable = 0) | Optional |
 | Reads are the only Non-Posted requests of the application (no AtomicOps, DMWr) | Tier 2 |

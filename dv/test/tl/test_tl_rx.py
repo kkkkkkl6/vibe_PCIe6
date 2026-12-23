@@ -84,9 +84,11 @@ def _gen(rng: random.Random, i: int, kind: str | None = None) -> tuple[bytes, di
             e.update(route="app", cls="P", h=dict(kind=K_MWR, addr=addr, len=n & 0x3FF, first_be=fbe, last_be=lbe,
                                                     req_id=rid, bar=bar), data=data)
         else:
-            t = tlpmod.mem_read(addr, n, requester_id=rid, tag=tag, first_be=fbe, last_be=lbe)
+            rs = rng.choice([None, None, rng.randrange(256)])           # Requester Segment (OHC-C)
+            t = tlpmod.mem_read(addr, n, requester_id=rid, tag=tag, first_be=fbe, last_be=lbe, req_seg=rs)
             e.update(route="app", cls="NP", h=dict(kind=K_MRD, addr=addr, len=n & 0x3FF, first_be=fbe, last_be=lbe,
-                                                     req_id=rid, tag=tag, bar=bar), data=b"")
+                                                     req_id=rid, tag=tag, bar=bar, seg_v=int(rs is not None),
+                                                     seg=rs or 0), data=b"")
         return _with_pre(t, pre), e
     if k in ("cfgrd", "cfgwr", "cfg_fn1"):
         reg, be = rng.randrange(0, 1024), rng.choice([0xF, 0x1, 0x3, 0xC])
@@ -111,7 +113,8 @@ def _gen(rng: random.Random, i: int, kind: str | None = None) -> tuple[bytes, di
         n = rng.randint(1, 64) if k == "cpld" else 0
         data = rng.randbytes(4 * n)
         la, bc, st = rng.randrange(0, 128), rng.randint(1, 4096), 0 if k == "cpld" else rng.choice([0, 1, 4])
-        t = tlpmod.completion(0x0000, OWN, tag, bc, la, data, status=st)
+        # the Destination Segment does not matter to the Requester (§2.2.1.2)
+        t = tlpmod.completion(0x0000, OWN, tag, bc, la, data, status=st, dest_seg=rng.choice([None, rng.randrange(256)]))
         e.update(route="app", cls="CPL", h=dict(kind=K_CPLD if n else K_CPL, len=n, tag=tag, req_id=OWN,
                                                   cpl_id=0, byte_count=bc & 0xFFF or 4096, lower_addr=la,
                                                   cpl_status=st), data=data, cpl_ur=int(st == 1), cpl_ca=int(st == 4))
@@ -132,7 +135,8 @@ def _gen(rng: random.Random, i: int, kind: str | None = None) -> tuple[bytes, di
             t = tlpmod.mem_write(BAR4 + a, data, requester_id=rid, first_be=fbe, last_be=lbe)
             e.update(route="drop", reg=(1, a, n, fbe | lbe << 4, data))
         else:
-            t = tlpmod.mem_read(BAR4 + a, n, requester_id=rid, tag=tag, first_be=fbe, last_be=lbe)
+            t = tlpmod.mem_read(BAR4 + a, n, requester_id=rid, tag=tag, first_be=fbe, last_be=lbe,
+                                req_seg=rng.choice([None, rng.randrange(256)]))
             first, total = read_span(a, n, fbe, lbe)
             e.update(route="ic", cls="NP", reg=(0, a, n, fbe | lbe << 4, b""),
                      ic=dict(kind=K_CPLD, status=0, tag=tag, req_id=rid, bc=total, la=first & 0x7F, n=n))
@@ -181,7 +185,7 @@ def _gen(rng: random.Random, i: int, kind: str | None = None) -> tuple[bytes, di
         t = tlpmod.mem_write(BAR2 + (1 << BAR2_BITS), rng.randbytes(8))
         e.update(route="drop", ur=1)
     elif k == "mrd_out":
-        t = tlpmod.mem_read(BAR0 - 0x1000, 1, requester_id=rid, tag=tag)
+        t = tlpmod.mem_read(BAR0 - 0x1000, 1, requester_id=rid, tag=tag, req_seg=rng.choice([None, rng.randrange(256)]))
         e.update(route="ic", cls="NP", ic=dict(kind=K_CPL, status=1, tag=tag, req_id=rid), ur=1)
     elif k == "mwr_big":
         t = tlpmod.mem_write(BAR0, rng.randbytes(MPS + 4))
@@ -217,6 +221,16 @@ MSGS = [(0x7F, 4, 0, 0, "ok"), (0x7F, 0, 2, 3, "ok"), (0x7F, 2, 0, 0, "ok"),    
         (0x20, 4, 0, 1, "mal"), (0x33, 0, 0, 7, "mal"), (0x18, 0, 0, 2, "mal"), (0x10, 4, 0, 1, "ur")]
 
 
+def _segment(b: bytes) -> tuple[int, int]:
+    """Requester Segment of a memory read (OHC-C): it goes back in the completion (§2.2.1.2, §2.2.9.2)."""
+    t = tlpmod.Tlp.from_bytes(b[4:] if b[0] == 0x8D else b)
+    ohc = fields.unpack("tlp_dw0", t.hdr[:4])["ohc"]
+    if t.tlp_type not in (0x03, 0x20) or not ohc & 4:
+        return 0, 0
+    c = fields.unpack("ohc_c", t.ohc[4 * (ohc & 1):][:4])
+    return c["rsv"], c["req_seg"]
+
+
 def _poison(b: bytes, e: dict) -> tuple[bytes, dict]:
     b = bytearray(b)
     b[6] |= 0x80                                           # EP is byte 6 bit 7 in every header (Figures 2-41 to 2-76)
@@ -231,7 +245,30 @@ def _poison(b: bytes, e: dict) -> tuple[bytes, dict]:
     return bytes(b), e
 
 
+HDR = {0x03: "tlp_mem32", 0x40: "tlp_mem32", 0x20: "tlp_mem64", 0x60: "tlp_mem64", 0x04: "tlp_cfg", 0x44: "tlp_cfg",
+       0x0A: "tlp_cpl", 0x4A: "tlp_cpl"}
+OHC_A = {"tlp_mem32": "ohc_a1", "tlp_mem64": "ohc_a1", "tlp_cfg": "ohc_a3", "tlp_cpl": "ohc_a5"}
+RSV = random.Random(8)
+
+
+def _reserved(t: tlpmod.Tlp) -> None:
+    """Reserved bits of the header and of OHC-A at random: a Receiver ignores them (§2.2, §2.3)."""
+    def fill(b: bytes, struct: str) -> bytes:
+        rsv = RSV.getrandbits(8 * len(b)) & fields.reserved_mask(struct)
+        return (int.from_bytes(b, "big") | rsv).to_bytes(len(b), "big")
+    st = HDR.get(t.hdr[0])
+    if st is None and t.hdr[0] & 0xB8 == 0x30:
+        st = "tlp_msg"
+    if st is None or RSV.random() < 0.5:
+        return
+    has_a = fields.unpack("tlp_dw0", t.hdr[:4])["ohc"] & 1
+    t.hdr = fill(t.hdr, st)
+    if has_a and st in OHC_A:
+        t.ohc = fill(t.ohc[:4], OHC_A[st]) + t.ohc[4:]
+
+
 def _with_pre(t: tlpmod.Tlp, pre: bool) -> bytes:
+    _reserved(t)
     b = t.to_bytes()
     return (bytes([0x8D, 0, 0, 0]) + b) if pre else b
 
@@ -464,7 +501,8 @@ async def run_stream(dut, rng: random.Random, n_tlps: int, tasks: list, d3: bool
             if int(d.ic_valid.value) and int(d.ic_ready.value):
                 h = hdr_unpack(int(d.ic_hdr.value))
                 got_ic.append(dict(kind=h["kind"], status=h["cpl_status"], tag=h["tag"], req_id=h["req_id"],
-                                   lock=int(h["tlp_type"] == 0x0B), bc=h["byte_count"], la=h["lower_addr"], n=h["len"], data=int(d.ic_data.value), p_out=p_app_out))
+                                   lock=int(h["tlp_type"] == 0x0B), bc=h["byte_count"], la=h["lower_addr"], n=h["len"],
+                                   seg=(h["seg_v"], h["seg"]), data=int(d.ic_data.value), p_out=p_app_out))
             if int(d.app_valid.value) and int(d.app_ready.value):
                 if int(d.app_sop.value):
                     hdr, beats = hdr_unpack(int(d.app_hdr.value)), []
@@ -525,6 +563,7 @@ async def run_stream(dut, rng: random.Random, n_tlps: int, tasks: list, d3: bool
         assert (g["kind"], g["status"], g["tag"], g["req_id"]) == (c["kind"], c["status"], c["tag"], c["req_id"]), \
             (idx, e["kind"], g, c)
         assert g["lock"] == c.get("lock", 0), (idx, e["kind"], "CplLk only for MRdLk")
+        assert g["seg"] == _segment(tlps[idx][0]), (idx, e["kind"], "Requester Segment", g["seg"])
         if "bc" in c:
             assert (g["bc"], g["la"]) == (c["bc"], c["la"]), (idx, g, c)
             if c["kind"] == K_CPLD:

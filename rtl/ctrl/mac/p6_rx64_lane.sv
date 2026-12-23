@@ -16,7 +16,7 @@
 //     SDS    2 words, >= 5 of the first 8 bytes match B1h C6h C6h C6h ..; an SDS followed by a SKP
 //            starts the Data Stream (§4.2.5.7)
 //     TS     any other Block: TS0 / TS1 / TS2, checked per half (§4.2.5.1)
-//   in a Data Stream: flits of flit_words_i words; after os_flits_i flits an Ordered Set slot
+//   in a Data Stream: slot_words_i words of flits, then an Ordered Set slot
 //     (§4.2.3.2): SKP (the stream goes on), EIEOS or EIOS (the stream ends), anything else is a
 //     Framing Error (the stream ends, framing_err_o)
 // Decoding: p6_pam4_dec (precoding, Gray code, half scrambling), then p6_scrambler (per-Lane LFSR;
@@ -38,8 +38,7 @@ module p6_rx64_lane
     input  logic        idle_i,
     input  logic        precode_i,
     input  logic [22:0] seed_i,
-    input  logic [9:0]  os_flits_i,    // flits between Ordered Sets (Table 4-21)
-    input  logic [5:0]  flit_words_i,  // words per flit per Lane (32 / width)
+    input  logic [10:0] slot_words_i,  // words between two Ordered Set slots of a Data Stream (Table 4-21)
     input  logic        shift_ok_i,    // Recovery.RcvrLock: realign on an EIEOS at another offset
     input  logic        recover_i,     // pulse: the LTSSM entered Recovery
     // status and events
@@ -56,6 +55,8 @@ module p6_rx64_lane
     output logic        out_valid_o,
     output sym_t  [7:0] out_o,
     output logic        out_marker_o,
+    output logic        out_first_o,   // first word of the Data Stream after a SKP Ordered Set
+    output logic        out_eios_o,    // this word is part of an EIOS
     output logic [10:0] out_stamp_o
 );
 
@@ -113,8 +114,8 @@ module p6_rx64_lane
   logic [2:0] pos_q, pos;
   logic last_q;                      // SKP: the next word is the last one
   logic [1:0] tsk_q, tsk;            // TS kind of the current Block (from its valid half)
-  logic [9:0] flits_q;
-  logic [5:0] fw_q;
+  logic [10:0] words_q;              // words since the last Ordered Set of the Data Stream
+  logic first_q;
   logic sds_seen_q;
   logic ign_ts_q;
   logic mk_q;                    // the last unit (SKP not counted) is an EIEOS
@@ -163,7 +164,7 @@ module p6_rx64_lane
     else if (m5(a_q, P_SDS)) c = R_SDS;
     else c = R_TS;
     if (unit_start) begin
-      if (stream_q && flits_q != os_flits_i) ut = R_FLIT;
+      if (stream_q && words_q != slot_words_i) ut = R_FLIT;
       else if (stream_q) begin
         // Ordered Set slot of the Data Stream (§4.2.3.2)
         if (c == R_SKP || c == R_EIEOS || c == R_EIOS) ut = c;
@@ -181,8 +182,6 @@ module p6_rx64_lane
         pos = '0;
         skp_end = 1'b1;
       end else pos = pos_q + 3'd1;
-    end else if (ut == R_FLIT) begin
-      pos = (6'(pos_q) == fw_q - 6'd1) ? '0 : pos_q + 3'd1;
     end else begin
       pos = (pos_q == 3'd1) ? '0 : 3'd1;
       if (pos_q == 3'd1) begin
@@ -192,9 +191,6 @@ module p6_rx64_lane
       end
     end
   end
-
-  // flit words: pos counts words of a flit up to 32 (x1), wider than the 3-bit pos of other units
-  logic [5:0] fpos_q;
 
   // ---------------------------------------------------------------- decoding
   pam_kind_t [7:0] kind;
@@ -300,11 +296,10 @@ module p6_rx64_lane
       skip_q     <= 1'b0;
       ut_q       <= R_TS;
       pos_q      <= '0;
-      fpos_q     <= '0;
       last_q     <= 1'b0;
       tsk_q      <= '0;
-      flits_q    <= '0;
-      fw_q       <= 6'd8;
+      words_q    <= '0;
+      first_q    <= 1'b0;
       sds_seen_q <= 1'b0;
       mk_q       <= 1'b0;
       ign_ts_q   <= 1'b0;
@@ -317,7 +312,6 @@ module p6_rx64_lane
         v1_q  <= 1'b1;
         cnt_q <= cnt_q + 11'd1;
       end
-      fw_q <= flit_words_i;
       // alignment
       if (idle_i) begin
         aligned_q <= 1'b0;
@@ -347,13 +341,10 @@ module p6_rx64_lane
         // SKP length: after its first chunk, a chunk of SKP_END or the 5th chunk means one more
         if (ut == R_SKP) last_q <= !last_q && pos_q != 3'd0 && (m5(a_q, P_SKE) || pos_q == 3'd5);  // bytes 40-47
         else last_q <= 1'b0;
+        pos_q <= pos;
         if (ut == R_FLIT) begin
-          fpos_q <= (fpos_q == fw_q - 6'd1) ? '0 : fpos_q + 6'd1;
-          pos_q  <= (fpos_q == fw_q - 6'd1) ? '0 : 3'd1;
-          if (fpos_q == fw_q - 6'd1) flits_q <= flits_q + 10'd1;
-        end else begin
-          pos_q  <= pos;
-          fpos_q <= '0;
+          words_q <= words_q + 11'd1;
+          first_q <= 1'b0;
         end
         if (ut == R_TS && pos_q == 3'd0) begin
           h0_q   <= dec;
@@ -363,7 +354,8 @@ module p6_rx64_lane
         if (sds_ev) sds_seen_q <= 1'b1;
         else if (eieos_ev || eios_ev || (unit_start && ut == R_TS)) sds_seen_q <= 1'b0;
         if (skp_end) begin
-          flits_q <= '0;
+          words_q <= '0;
+          first_q <= 1'b1;
           if (sds_seen_q && !stream_q) stream_q <= 1'b1;
           sds_seen_q <= 1'b0;
         end
@@ -389,6 +381,8 @@ module p6_rx64_lane
   assign framing_err_o = dec_v && frame_err;
   assign out_valid_o   = dec_v && ut != R_SKP;
   assign out_marker_o  = mk_q && unit_start && ut != R_EIEOS && ut != R_SKP;
+  assign out_first_o   = first_q && ut == R_FLIT;
+  assign out_eios_o    = ut == R_EIOS;
   assign out_stamp_o   = {cnt_q[7:0], 3'b000} + 11'(off_q[4:2]);
   always_comb begin
     for (int k = 0; k < 8; k++) out_o[k] = '{err: 1'b0, k: ut != R_FLIT, d: dec[8*k+:8]};

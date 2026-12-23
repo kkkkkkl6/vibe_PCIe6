@@ -26,7 +26,7 @@ module p6_tl_tx
     input  logic                   rst_n,
     input  logic                   dl_up_i,       // queues and credits reset while DL is down
     input  logic [15:0]            own_id_i,
-    input  logic [7:0]             own_seg_i,     // Completer Segment (00h: not captured)
+    input  logic [8:0]             own_seg_i,     // Completer Segment (00h: not captured)
     input  logic                   bme_i,
     // application TLPs
     input  logic                   app_valid_i,
@@ -99,7 +99,7 @@ module p6_tl_tx
 
   // encode() reads only the header fields that the TLP kind uses
   /* verilator lint_off UNUSEDSIGNAL */
-  function automatic entry_t encode(input tl_hdr_t h, input logic [15:0] id, input logic [7:0] seg,
+  function automatic entry_t encode(input tl_hdr_t h, input logic [15:0] id, input logic [8:0] seg,
                                     input logic [7:0] stamp, input logic [63:0] data, input logic core);
     entry_t e;
     tlp_mem32_t m32;
@@ -108,6 +108,7 @@ module p6_tl_tx
     tlp_msg_t   ms;
     ohc_a1_t    a1;
     ohc_a5_t    a5;
+    ohc_c_t     oc;
     logic       need_a1, need_a5, is64;
     logic [3:0] lbe_imp;
     logic [10:0] pdw;
@@ -116,14 +117,21 @@ module p6_tl_tx
     is64 = h.addr[63:32] != 0;
     lbe_imp = (h.len == 10'd1) ? 4'h0 : 4'hF;
     need_a1 = h.first_be != 4'hF || h.last_be != lbe_imp;
-    need_a5 = h.cpl_status != CPL_SC || h.lower_addr[1:0] != 0;
+    // seg: {Segment Captured, Segment}. OHC-A5 also when the request came from another Segment (§2.2.9.2)
+    need_a5 = h.cpl_status != CPL_SC || h.lower_addr[1:0] != 0 || (h.seg_v && seg[8] && h.seg != seg[7:0]);
     pdw = (h.len == 0) ? 11'd1024 : 11'(h.len);
     a1 = '0;
     a1.first_be = h.first_be;
     a1.last_be = h.last_be;
     a5 = '0;
     a5.cpl_status = h.cpl_status;
-    a5.cpl_seg = seg;    // §2.2.9.2
+    a5.cpl_seg = seg[7:0];    // §2.2.9.2
+    a5.dsv = h.seg_v;
+    a5.dest_seg = h.seg_v ? h.seg : 8'h00;
+    oc = '0;
+    oc.req_seg = seg[7:0];
+    oc.rsv = 1'b1;
+    oc.sub_stream = 4'b0111;  // not an IDE TLP
     a5.lower_addr_lo = h.lower_addr[1:0];
     case (h.kind)
       K_MRD, K_MWR: begin
@@ -171,8 +179,11 @@ module p6_tl_tx
         ms.msg_code = h.tag[7:0];
         ms.msg_dw2 = h.addr[63:32];
         ms.msg_dw3 = h.addr[31:0];
+        // every Message carries the Requester Segment once it is captured (§2.2.1.2)
+        if (seg[8]) ms.ohc = 5'b00100;
         e.pre = put_dws(e.pre, 0, ms, 4);
-        e.pre_dw = 3'd4;
+        if (seg[8]) e.pre = put_dws(e.pre, 4, {96'd0, oc}, 1);
+        e.pre_dw = seg[8] ? 3'd5 : 3'd4;
         e.pay_dw = '0;
       end
       default: begin  // K_CPL, K_CPLD

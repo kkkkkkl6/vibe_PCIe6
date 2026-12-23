@@ -52,6 +52,7 @@ class Request:
     issued_at: int = 0
     expect: bytes | None = None    # scoreboard: expected read data
     cpls: int = 0
+    req_seg: int | None = None     # Requester Segment sent with a memory read
     span: tuple[int, int] = (0, 0)  # (first byte, byte count) for reads
 
     @property
@@ -92,6 +93,7 @@ class RootComplex:
         self.intx = 0                 # virtual wire INTA
         self.drs = 0                  # DRS Messages received
         self.need_drs = False         # the Endpoint supports DRS: checks its place
+        self.seg_rng = random.Random(5)
         self.flit_ep = False          # the Endpoint captures its Segment: check the Completer Segment
         self.cpl_hook = None          # completion to the Endpoint -> changed one, or None: not sent (error injection)
         self.messages: list[tuple[int, int]] = []     # (Message Code, Requester ID) in order of arrival
@@ -125,8 +127,11 @@ class RootComplex:
                                  segment=c.segment)
         elif r.kind == "mrd":
             r.span = read_span(r.addr, r.length_dw, r.first_be, r.last_be)
+            # some reads carry a Requester Segment: our own, or one of another hierarchy (peer-to-peer, §2.2.1.2)
+            if self.flit_ep and self.seg_rng.random() < 0.3:
+                r.req_seg = self.seg_rng.choice([c.segment, 0x11, 0xA5])
             t = tlpmod.mem_read(r.addr, r.length_dw, requester_id=c.rid, tag=r.tag, first_be=r.first_be,
-                                last_be=r.last_be)
+                                last_be=r.last_be, req_seg=r.req_seg)
         elif r.kind == "mwr":
             t = tlpmod.mem_write(r.addr, r.data, requester_id=c.rid, first_be=r.first_be, last_be=r.last_be)
             r.done = True
@@ -169,6 +174,12 @@ class RootComplex:
         if r is None:
             self._err(f"Unexpected Completion: tag {h['tag']}")
             return
+        if self.flit_ep:                          # Destination Segment (§2.2.9.2)
+            if d0["ohc"] & 1:
+                if (a5["dsv"], a5["dest_seg"]) != ((0, 0) if r.req_seg is None else (1, r.req_seg)):
+                    self._err(f"Destination Segment {a5['dest_seg']:02x}h, DSV {a5['dsv']}, request had {r.req_seg}")
+            elif r.req_seg is not None and r.req_seg != self.cfg.segment:
+                self._err(f"completion without OHC-A5 for a request from Segment {r.req_seg:02x}h")
         if h["dest_bdf"] != self.cfg.rid:
             self._err(f"Completion Requester ID {h['dest_bdf']:04x} != {self.cfg.rid:04x}")
         if self.ep_id is not None and h["completer_id"] != self.ep_id:
@@ -283,7 +294,13 @@ class RootComplex:
             self._err(f"unexpected Message, code {code:02x}h")
         elif d0["tlp_type"] != 0x30 | self.MSG_ROUTE[code]:
             self._err(f"Message {code:02x}h with Type {d0['tlp_type']:02x}h")
-        if d0["tc"] or d0["length"] or d0["attr"] or d0["ohc"] or h["ep"] or h["msg_dw2"] or h["msg_dw3"] or tl.payload:
+        # OHC-C with the Requester Segment in every Message once it is captured (§2.2.1.2)
+        if self.flit_ep:
+            c = fields.unpack("ohc_c", tl.ohc[:4]) if d0["ohc"] == 0b00100 else None
+            want = dict(req_seg=self.cfg.segment, pr_sent_counter=0, stream_id=0, sub_stream=7, rsv=1, k=0, t=0)
+            if c is None or any(c[k] != v for k, v in want.items()):
+                self._err(f"Message {code:02x}h: OHC {d0['ohc']:05b} {c}, expected the Requester Segment")
+        if d0["tc"] or d0["length"] or d0["attr"] or (d0["ohc"] and not self.flit_ep) or h["ep"] or h["msg_dw2"] or h["msg_dw3"] or tl.payload:
             self._err(f"Message {code:02x}h: a field that must be 0 is not: {h}")
         if self.ep_id is not None and h["requester_id"] != self.ep_id:
             self._err(f"Message Requester ID {h['requester_id']:04x} != {self.ep_id:04x}")

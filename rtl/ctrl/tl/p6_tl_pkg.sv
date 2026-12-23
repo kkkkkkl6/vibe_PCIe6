@@ -50,6 +50,8 @@ package p6_tl_pkg;
     logic [12:0] byte_count;  // 1..4096
     logic [6:0]  lower_addr;
     logic [2:0]  bar;         // RX memory request: BAR hit (0, 2)
+    logic        seg_v;       // RX read: the request has a Requester Segment (OHC-C). TX completion: copied from it
+    logic [7:0]  seg;         // ... its value
   } tl_hdr_t;
 
   localparam logic [2:0] CPL_SC = 3'd0, CPL_UR = 3'd1, CPL_CA = 3'd4;

@@ -590,10 +590,12 @@ async def ltssm_reset(dut):
     for s in ("phy_ready_i", "pwr_ok_i", "det_done_i", "det_mask_i", "rx_idle_i", "ts_valid_i", "ts_i",
               "deskew_ok_i", "idle_flit_i", "bad_flit_i", "idle_word_i", "ts_sent_i", "flit_sent_i", "idle_sent_i",
               "retrain_i", "hot_reset_req_i", "rx_eios_i", "speed_req_i", "eq_done_i", "eq_fail_i",
-              "eq_mismatch_i", "frame_err_i", "ei_raw_i", "low_i", "wake_i"):
+              "eq_mismatch_i", "frame_err_i", "ei_raw_i", "low_i", "wake_i", "ext_synch_i",
+              "eios_ign_i"):
         getattr(dut, s).value = 0
     dut.rx_idle_i.value = 0xF
     dut.rate_ok_i.value = 1
+    dut.rx_act_i.value = 0xF
     dut.tx_idle_i.value = 1
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 3)
@@ -785,6 +787,18 @@ async def ltssm_recovery(dut):
     await RisingEdge(dut.clk)
     dut.retrain_i.value = 0
     await _until(dut, log, lambda: log[-1] == "L0" and "RL" in log[n0:], 4_000, "L0 after a directed Recovery")
+    # Extended Synch: at least 1024 TS1 in Recovery.RcvrLock (§4.2.7.4.1); one TS every 4 PCLKs here
+    dut.ext_synch_i.value = 1
+    n0 = len(log)
+    dut.retrain_i.value = 1
+    await RisingEdge(dut.clk)
+    dut.retrain_i.value = 0
+    await _until(dut, log, lambda: log[-1] == "L0" and "RL" in log[n0:], 9_000, "L0 with Extended Synch")
+    dut.ext_synch_i.value = 0
+    v = visits(log[n0:])
+    rl = [i for i, (st, _) in enumerate(v) if st == "RL"][0]
+    # the count is of TS that started: the 1024th starts 1023 x 4 PCLKs after the first one
+    assert 4092 <= v[rl + 1][1] - v[rl][1] <= 4110, f"Extended Synch: {v}"
     # ---- 3. Electrical Idle inferred on all configured lanes for 128 us (FAST_SIM: T_EI) -> Recovery
     n0 = len(log)
     p.ei = True

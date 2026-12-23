@@ -5,7 +5,8 @@
 // Sets. Deskew uses the first word after an EIEOS (§4.2.5.12: allowed with 128b/130b and 1b/1b). Lane-to-Lane skew is at most
 // 5 ns (LRX-SKEW, Table 8-11): 20 symbol times at 32 GT/s, 40 at 64 GT/s. EIEOS markers are at least 512
 // symbol times apart (32 TS, §4.2.5.3), so heads at most 48 apart belong to the same EIEOS.
-// rate64_i, mask_i, logical_i and wlog2_i change only while the Lanes are idle.
+// rate64_i, mask_i, logical_i and wlog2_i change only while the Lanes are idle. With L0p the Data Stream may use fewer
+// Lanes than mask_i: act_o, wl_o (see p6_rx_deskew).
 module p6_rx_hs
   import p6_mac_pkg::*;
 #(
@@ -27,6 +28,14 @@ module p6_rx_hs
     input  logic                    recover_i,    // pulse: Recovery was entered
     input  logic                    clear_i,      // pulse: deskew again
     input  logic [8*14-1:0]         idle_tail_i,
+    // L0p
+    input  logic                    dn_ok_i,
+    input  logic [2:0]              dn_wl_i,
+    input  logic                    up_ok_i,
+    input  logic [2:0]              up_wl_i,
+    output logic [NL-1:0]           act_o,
+    output logic [2:0]              wl_o,
+    output logic                    l0p_err_o,
     // per Lane
     output logic [NL-1:0]           aligned_o,
     output logic [NL-1:0]           stream_o,
@@ -49,10 +58,15 @@ module p6_rx_hs
   logic [NL-1:0] w_valid, w_marker;
   sym_t [NL-1:0][7:0] w_word;
   logic [NL-1:0][10:0] w_stamp;
+  logic [NL-1:0] w_first, w_eios, w_sds;
+  logic [NL-1:0] act;
+  logic [2:0] wl;
+  assign act_o = act;
+  assign wl_o = wl;
 
   for (genvar l = 0; l < int'(NL); l++) begin : g_lane
     logic [22:0] seed;
-    logic [1:0] al, st, tv, ee, ei, fe, ov, om;
+    logic [1:0] al, st, tv, ee, ei, fe, ov, om, of, oe, sd;
     sym_t [1:0][7:0] ow;
     logic [1:0][10:0] os;
     assign seed = LANE_SEEDS[logical_i[l][2:0]];
@@ -66,8 +80,7 @@ module p6_rx_hs
         .idle_i       (idle_i[l] || rate64_i),
         .precode_i    (precode_i[l]),
         .seed_i       (seed),
-        .os_flits_i   (os_flits32(wlog2_i)),
-        .flit_blks_i  (5'd16 >> wlog2_i),
+        .slot_blks_i  (slot_blks32(wl)),
         .recover_i    (recover_i),
         .aligned_o    (al[0]),
         .stream_o     (st[0]),
@@ -75,12 +88,14 @@ module p6_rx_hs
         .ts_o         (ts32_o[l]),
         .eieos_o      (ee[0]),
         .eios_o       (ei[0]),
-        .sds_o        (),
+        .sds_o        (sd[0]),
         .skp_o        (),
         .framing_err_o(fe[0]),
         .out_valid_o  (ov[0]),
         .out_o        (ow[0]),
         .out_marker_o (om[0]),
+        .out_first_o  (of[0]),
+        .out_eios_o   (oe[0]),
         .out_stamp_o  (os[0])
     );
 
@@ -92,8 +107,7 @@ module p6_rx_hs
         .idle_i       (idle_i[l] || !rate64_i),
         .precode_i    (precode_i[l]),
         .seed_i       (seed),
-        .os_flits_i   (os_flits64(wlog2_i)),
-        .flit_words_i (6'd32 >> wlog2_i),
+        .slot_words_i (slot_words64(wl)),
         .shift_ok_i   (shift_ok_i),
         .recover_i    (recover_i),
         .aligned_o    (al[1]),
@@ -102,12 +116,14 @@ module p6_rx_hs
         .ts_o         (ts64_o[l]),
         .eieos_o      (ee[1]),
         .eios_o       (ei[1]),
-        .sds_o        (),
+        .sds_o        (sd[1]),
         .skp_o        (),
         .framing_err_o(fe[1]),
         .out_valid_o  (ov[1]),
         .out_o        (ow[1]),
         .out_marker_o (om[1]),
+        .out_first_o  (of[1]),
+        .out_eios_o   (oe[1]),
         .out_stamp_o  (os[1])
     );
     /* verilator lint_on PINCONNECTEMPTY */
@@ -122,6 +138,9 @@ module p6_rx_hs
     assign w_word[l]        = ow[rate64_i];
     assign w_marker[l]      = om[rate64_i];
     assign w_stamp[l]       = os[rate64_i];
+    assign w_first[l]       = of[rate64_i];
+    assign w_eios[l]        = oe[rate64_i];
+    assign w_sds[l]         = sd[rate64_i];
   end
 
   logic dk_valid;
@@ -132,6 +151,7 @@ module p6_rx_hs
       .NL   (NL),
       .D    (16),
       .SW   (11),
+      .L0P  (1'b1),
       .LIMIT(48)
   ) u_deskew (
       .clk       (clk),
@@ -143,6 +163,18 @@ module p6_rx_hs
       .stamp_i   (w_stamp),
       .skp_i     ('0),
       .marker_i  (w_marker),
+      .logical_i (logical_i),
+      .wlog2_i   (wlog2_i),
+      .first_i   (w_first),
+      .eios_i    (w_eios),
+      .sds_i     (w_sds),
+      .dn_ok_i   (dn_ok_i),
+      .dn_wl_i   (dn_wl_i),
+      .up_ok_i   (up_ok_i),
+      .up_wl_i   (up_wl_i),
+      .act_o     (act),
+      .wl_o      (wl),
+      .l0p_err_o (l0p_err_o),
       .valid_o   (dk_valid),
       .word_o    (dk_word),
       .skp_o     (),
@@ -160,9 +192,9 @@ module p6_rx_hs
       .word_i      (dk_word),
       .skp_i       (1'b0),
       .plain_i     (1'b1),
-      .mask_i      (mask_i),
+      .mask_i      (act),
       .logical_i   (logical_i),
-      .wlog2_i     (wlog2_i),
+      .wlog2_i     (wl),
       .flit_mode_i (1'b1),
       .idle_tail_i (idle_tail_i),
       .flit_o      (flit_o),

@@ -35,12 +35,14 @@ import random
 import cocotb
 import pytest
 import pyuvm
+from cocotb.utils import get_sim_time
 from cocotb.triggers import ClockCycles, RisingEdge
 from pyuvm import ConfigDB, uvm_env, uvm_test
 
 from dv.common.runner import run_cocotb
 from dv.vip.link.channel import ChannelConfig, LinkChannel
 from dv.vip.link.config import LinkConfig, Role
+from dv.vip.link.l0p import L0p
 from dv.vip.link.flitlink import DL_ACTIVE, FC_TYPES, FlitLink, FlitLinkConfig
 from dv.vip.link.rates import R2G5, R32G, R64G
 from dv.vip.pipe.agents import LinkPartnerComp, PipePhyAgent
@@ -52,7 +54,7 @@ from refmodel.fields_gen import LinkSpeeds
 MAX_CYCLES = 120_000
 RATE = {0: R2G5, 32: R32G, 64: R64G}
 DUT_SHARED_FC = {"P": (32, 256), "NP": (32, 4), "CPL": (32, 256)}   # p6_dll defaults
-DUT_FEATURES = 0x000001
+DUT_FEATURES = 0x000041            # Scaled Flow Control; L0p Exit Latency [7:5] = 010b (Table 3-1)
 
 
 class LinkEnv(uvm_env):
@@ -85,6 +87,9 @@ class LinkDll(uvm_test):
         c = self.cfg
         self.fl = FlitLink(FlitLinkConfig(sel_nak=0.6, seed=c["seed"]), name="vip")
         self.env.vip.partner.flit_link = self.fl
+        self.l0p = L0p(self.env.vip.partner, seed=c["seed"])
+        self.l0p_done = not c.get("l0p")
+        self.l0p_rec = 0
         n = c["flits"]
         self.dut_tx = [self.rng.randbytes(236) for _ in range(n)]
         self.vip_tx = [self.rng.randbytes(236) for _ in range(n)]
@@ -175,6 +180,159 @@ class LinkDll(uvm_test):
             for k in self.ev:
                 self.ev[k] += int(getattr(dut, "ev_" + k).value)
 
+    async def _dut_l0p(self, width: int, prio: int = 0, limit: int = 60_000) -> int:
+        """The DUT asks for a width; returns l0p_ok."""
+        dut = cocotb.top
+        dut.l0p_req_wl.value, dut.l0p_req_prio.value, dut.l0p_req.value = width.bit_length() - 1, prio, 1
+        for _ in range(limit):
+            await RisingEdge(dut.pclk)
+            if int(dut.l0p_ack.value):
+                dut.l0p_req.value = 0
+                return int(dut.l0p_ok.value)
+        raise AssertionError(f"no answer to the L0p request for x{width}; VIP {self.l0p.state} {self.l0p.stats}")
+
+    async def _l0p_until(self, cond, what: str, limit: int = 60_000) -> None:
+        dut = cocotb.top
+        for _ in range(limit // 10):
+            if cond():
+                return
+            await ClockCycles(dut.pclk, 10)
+        raise AssertionError(f"{what}: DUT x{int(dut.link_width.value)} busy {int(dut.l0p_busy.value)}, VIP {self.l0p.state} "
+                             f"x{self.l0p.width} {self.l0p.stats} {self.l0p.errors[:3]} {self.env.vip.partner.warnings[-3:]}")
+
+    async def _l0p_run(self, n: int) -> None:
+        """n width changes, asked for by either end or by both at once, while Payload Flits flow both ways."""
+        dut, rng, vip, l0p = cocotb.top, self.rng, self.env.vip.partner, self.l0p
+        lanes = self.cfg["lanes"]
+        widths = [w for w in (1, 2, 4, 8, 16) if w <= lanes]
+        self.l0p_log = []
+        settled = lambda w: (l0p.state == "IDLE" and not int(dut.l0p_busy.value) and  # noqa: E731
+                             l0p.width == int(dut.link_width.value) == (w or l0p.width))
+        assert int(dut.l0p_capable.value) and vip.l0p_capable
+        for k in range(n):
+            cur = l0p.width
+            w = rng.choice([v for v in widths if v != cur])
+            who = rng.choice(["dut", "vip", "both"])
+            rx0, tx0 = len(self.dut_rx), len(self.fl.delivered)
+            prio = rng.random() < 0.3
+            if who == "vip":
+                await self._l0p_until(lambda: l0p.request(w, int(prio)), "VIP request")
+                await self._l0p_until(lambda: settled(w), f"x{cur} to x{w} asked for by the VIP")
+            elif who == "dut":
+                ok = await self._dut_l0p(w, int(prio))
+                assert ok, f"x{cur} to x{w} was refused"
+                await self._l0p_until(lambda: settled(w), f"x{cur} to x{w} asked for by the DUT")
+            else:                                          # the race: one of the two widths, then the other one is asked again
+                w2 = rng.choice([v for v in widths if v != cur])
+                await self._l0p_until(lambda: l0p.now - l0p.t_done > 1_200, "cool-down")
+                task = cocotb.start_soon(self._dut_l0p(w, int(prio)))
+                await ClockCycles(dut.pclk, rng.randint(1, 150))
+                l0p.request(w2)
+                await task
+                await self._l0p_until(lambda: settled(0) and not int(dut.l0p_req.value), "both asked at once")
+            await ClockCycles(dut.pclk, rng.randint(500, 2500))
+            w = l0p.width
+            self.l0p_log.append((who, cur, w))
+            assert len(self.dut_rx) > rx0 and len(self.fl.delivered) > tx0, f"no traffic at x{w}"
+            on = [i for i in range(lanes) if not int(dut.tx_elec_idle.value) >> 4 * i & 1]
+            assert len(on) == w, f"DUT sends on lanes {on} at x{w}"
+        # refused by the DUT, refused by the VIP
+        if l0p.width == 1:
+            await self._l0p_until(lambda: l0p.request(2), "VIP request")
+            await self._l0p_until(lambda: settled(2), "x2")
+        cur = l0p.width
+        dut.l0p_nak_dn.value = 1
+        n0 = l0p.stats["naks_rx"]
+        await self._l0p_until(lambda: l0p.request(1), "VIP request")
+        await self._l0p_until(lambda: l0p.state == "IDLE" and l0p.stats["naks_rx"] == n0 + 1, "Nak of the DUT")
+        l0p.nak_prob = 1.0
+        assert await self._dut_l0p(1) == 0 and settled(cur)
+        l0p.nak_prob = 0.0
+        self.logger.info("L0p: %s; VIP %s", self.l0p_log, l0p.stats)
+        if self.cfg.get("l0p_faults"):
+            await self._l0p_faults(settled)
+        self.l0p_done = True
+
+    async def _l0p_faults(self, settled) -> None:
+        """Lost DLLPs, priority, reserved values, a partner that does not train, wrong Lanes, Recovery at a smaller width."""
+        dut, vip, l0p = cocotb.top, self.env.vip.partner, self.l0p
+        full = self.cfg["lanes"]
+        self.l0p_rec = 0
+
+        async def to(w: int) -> None:
+            if l0p.width != w:
+                assert await self._dut_l0p(w)
+                await self._l0p_until(lambda: settled(w), f"x{w}")
+
+        async def recovered(n: int, what: str) -> None:
+            await self._l0p_until(lambda: self.dut_recoveries > n and int(dut.ltssm_state.value) == 10 and vip.state == "L0" and
+                                  self.fl.tx_phase == "NORMAL" and settled(full), what, 400_000)
+            self.l0p_rec += 1
+        dut.l0p_nak_dn.value = 1
+        await to(full)
+        # priority may not be refused
+        await self._l0p_until(lambda: l0p.request(2, 1), "VIP request")
+        await self._l0p_until(lambda: settled(2), "x2 with priority")
+        dut.l0p_nak_dn.value = 0
+        # the VIP's Ack is lost: its EIOS counts as one
+        n = l0p.stats["requests_rx"]
+        l0p.drop_tx = 1
+        assert await self._dut_l0p(1)
+        await self._l0p_until(lambda: settled(1), "x1, Ack lost")
+        assert l0p.stats["requests_rx"] == n + 1, "asked again although the EIOS was there"
+        # Request lost, Ack lost: asked again after 2 us; given up after three
+        l0p.drop_rx = 1
+        assert await self._dut_l0p(2)
+        await self._l0p_until(lambda: settled(2), "x2, Request lost")
+        l0p.drop_rx = 3
+        assert await self._dut_l0p(4) == 0 and l0p.drop_rx == 0
+        assert settled(2)
+        # the DUT's Ack is lost: the VIP asks again and gets another one
+        await self._l0p_until(lambda: l0p.request(full), "VIP request")
+        n = l0p.stats["retries"]
+        l0p.drop_rx = 1
+        await self._l0p_until(lambda: settled(full), "full width, Ack lost")
+        assert l0p.stats["retries"] == n + 1, l0p.stats
+        # Link Management DLLPs with Reserved values are ignored (§4.2.6.7.1)
+        for v in (0x28010404, 0x28000504, 0x28000403, 0x28000605):
+            l0p.out.append(v)
+        await ClockCycles(dut.pclk, 3_000)
+        assert settled(full)
+        # Recovery at a smaller width: the configured width afterwards
+        for who in ("vip", "dut"):
+            await to(1)
+            n = self.dut_recoveries
+            if who == "vip":
+                vip.retrain()
+            else:
+                dut.retrain_req.value = 1
+                await RisingEdge(dut.pclk)
+                dut.retrain_req.value = 0
+            await recovered(n, f"Recovery at x1 by the {who}")
+        # the partner agrees to more width but does not train: Recovery after 24 ms (here 200 us; slow at 64 GT/s)
+        if self.cfg["gt"] == 32:
+            await to(1)
+            l0p.no_train = True
+            n = self.dut_recoveries
+            t0 = get_sim_time("us")
+            await self._dut_l0p(full, limit=300_000)
+            await recovered(n, "Recovery after the training time")
+            assert 195 < get_sim_time("us") - t0 < 230, get_sim_time("us") - t0
+            l0p.no_train = False
+        # Lanes 1-3 go idle although x2 was agreed: the DUT must enter Recovery
+        await self._l0p_until(lambda: l0p.request(2), "VIP request")
+        await self._l0p_until(lambda: l0p.state == "DOWN", "agreement")
+        vip.hs_tx.down = 1
+        n = self.dut_recoveries
+        await recovered(n, "Recovery after an EIOS on the wrong Lanes")
+        l0p.errors.clear()
+        # L0p Enable = 0: everything is refused, nothing is asked for
+        dut.l0p_en.value = 0
+        n = l0p.stats["naks_rx"]
+        await self._l0p_until(lambda: l0p.request(2, 1), "VIP request")
+        await self._l0p_until(lambda: l0p.state == "IDLE", "Nak")
+        assert l0p.stats["naks_rx"] == n + 1 and await self._dut_l0p(2) == 0 and settled(full)
+
     async def run_phase(self):
         self.raise_objection()
         dut = cocotb.top
@@ -186,11 +344,16 @@ class LinkDll(uvm_test):
         dut.tx_tlp.value = 0
         dut.retrain_req.value = 0
         dut.hot_reset_req.value = 0
+        for s in ("l0p_nak_dn", "l0p_req", "l0p_req_wl", "l0p_req_prio", "pm_block", "pm_dllp_ov", "pm_low", "pm_wake",
+                  "eq_byp_dis", "eq_noeq_dis", "ext_synch"):
+            getattr(dut, s).value = 0
+        dut.l0p_en.value = 1
         await ClockCycles(dut.pclk, 5)
         dut.rst_n.value = 1
         cocotb.start_soon(self._watch())
         cocotb.start_soon(self._feed())
         n = self.cfg["flits"]
+        c_l0p = self.cfg.get("l0p", 0)
         blackout_done = not self.cfg.get("blackout")
         actions_left = list(self.cfg["actions"])
         vip = self.env.vip.partner
@@ -214,6 +377,8 @@ class LinkDll(uvm_test):
                     self.at_rate = True
                     self.early_tmo = self.ev["seq_tmo"]
                     self.fl.tlp_source.extend(self.vip_tx[self.first:])
+                    if c_l0p:
+                        cocotb.start_soon(self._l0p_run(c_l0p))
                     for w in self.env.channel.wire_ab + self.env.channel.wire_ba:
                         w.set_fber(self.cfg["fber"], self.cfg["burst"])
                 else:
@@ -237,7 +402,7 @@ class LinkDll(uvm_test):
                     dut.retrain_req.value = 0
                 else:                             # "to_dut" / "from_dut": REPLAY_NUM rollover
                     self.oneway = act
-            if len(self.dut_rx) >= n and len(self.fl.delivered) >= n:
+            if len(self.dut_rx) >= n and len(self.fl.delivered) >= n and self.l0p_done:
                 break
         self.clk_per_flit = {k: (b[0] - a[0]) / max(1, b[1] - a[1]) for k, (a, b) in marks.items()
                              if len(marks[k]) == 2}
@@ -280,6 +445,9 @@ class LinkDll(uvm_test):
             f"DUT received {len(self.dut_rx)} of {n} (or out of order)"
         assert fl.delivered == self.dut_tx, f"VIP received {len(fl.delivered)} of {n} (or out of order)"
         assert not fl.errors, fl.errors
+        assert not self.l0p.errors and self.l0p_done, self.l0p.errors[:5]
+        if c.get("l0p"):
+            assert len({b for _, _, b in self.l0p_log}) >= 2 and self.l0p.stats["up"] and self.l0p.stats["down"], self.l0p_log
         # Recovery: each one cuts at most one flit on each side (TS1 arrive in the middle of a flit)
         acts = c["actions"]
         vip = self.env.vip.partner
@@ -294,7 +462,7 @@ class LinkDll(uvm_test):
         assert min(more) >= 0 and (more == [0, 0] or noisy), (self.ev, fl.stats)
         n_rec = self.dut_recoveries
         assert self.speed_recoveries == (0 if not c["gt"] else 2 if c["eq"] and c["gt"] == 64 else 1)
-        n_after = n_rec - self.speed_recoveries
+        n_after = n_rec - self.speed_recoveries - self.l0p_rec
         # errors on the wires may also start Recovery by themselves (Framing Errors)
         assert len(acts) + max(more) <= n_after <= len(acts) + sum(more) + (3 if c["fber"] else 0), (n_rec, more, acts)
         assert vip.stats["recoveries"] == n_rec, (n_rec, vip.stats)
@@ -375,6 +543,11 @@ CASES = {
     "x4_eq_64g": _case(4, gt=64, eq=True, flits=400, errors="both", rate=0.03),
     "x4_dsp_eq_64g": _case(4, dut_dsp=True, gt=64, eq=True, flits=400, errors="both", rate=0.03),
     "x1_eq_32g": _case(1, gt=32, eq=True, flits=200, errors="both", rate=0.05),
+    # M10: L0p, width changes under traffic
+    "x4_64g_l0p": _case(4, gt=64, flits=5000, l0p=14, l0p_faults=1),
+    "x4_32g_l0p": _case(4, gt=32, flits=3000, l0p=12, l0p_faults=1),
+    "x4_dsp_64g_l0p": _case(4, dut_dsp=True, gt=64, flits=5000, l0p=14),
+    "x16_64g_l0p": _case(16, gt=64, flits=8000, l0p=10),
     "x4_64g_fber": _case(4, gt=64, flits=1500, fber=1e-4, burst=0.4),
     "x16_eq_64g_fber": _case(16, gt=64, eq=True, flits=2000, fber=1e-4, burst=0.4),
 }

@@ -345,6 +345,7 @@ module p6_tl_rx
     ohc_a1_t        a1;
     ohc_a3_t        a3;
     ohc_a5_t        a5;
+    ohc_c_t         oc;
     logic [31:0]    ohc0;
     logic [63:0]    last;
     logic [95:0]    h96;
@@ -365,6 +366,7 @@ module p6_tl_rx
     a1 = ohc0;
     a3 = ohc0;
     a5 = ohc0;
+    oc = bswap(hw[4'(ti.hdr_dw) + 4'(d0.ohc[0]) + 4'(d0.ohc[1])]);
     d_pre = pre_dw(d0);
     d_pdw = payload_dw(d0.tlp_type, d0.length);
     d_np = ti.fc == FC_NPR;
@@ -427,6 +429,11 @@ module p6_tl_rx
         dh.ep = ms.ep;
       end
     endcase
+    // Requester Segment of a Non-Posted memory request: goes back in its completions (§2.2.1.2)
+    if (mem && d_np && d0.ohc[2] && oc.rsv) begin
+      dh.seg_v = 1'b1;
+      dh.seg = oc.req_seg;
+    end
     if (mem) begin
       dh.first_be = d0.ohc[0] ? a1.first_be : 4'hF;
       dh.last_be = d0.ohc[0] ? a1.last_be : ((d0.length == 10'd1) ? 4'h0 : 4'hF);
@@ -674,6 +681,8 @@ module p6_tl_rx
     ic_hdr_o.len = !ocdata_v_q ? 10'd0 : (oh_q.kind == K_MRD) ? oh_q.len : 10'd1;
     ic_hdr_o.tag = oh_q.tag;
     ic_hdr_o.req_id = oh_q.req_id;
+    ic_hdr_o.seg_v = oh_q.seg_v;
+    ic_hdr_o.seg = oh_q.seg;
     ic_hdr_o.cpl_status = ocst_q;
     // memory reads: Byte Count and Lower Address of the request (§2.3.1.1), also with UR status
     ic_lock = oh_q.tlp_type == TLP_MRDLK32 || oh_q.tlp_type == TLP_MRDLK64;

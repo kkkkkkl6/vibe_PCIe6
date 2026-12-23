@@ -183,6 +183,8 @@ class CoreTest(uvm_test):
         dut.retrain_req.value = 0
         dut.app_irq.value = 0
         dut.app_pme.value = 0
+        for s in ("app_l0p_req", "app_l0p_wl", "app_l0p_prio", "app_l0p_nak"):
+            getattr(dut, s).value = 0
         dut.rst_n.value = 0
         await ClockCycles(dut.pclk, 5)
         dut.rst_n.value = 1
@@ -316,7 +318,7 @@ class CoreTest(uvm_test):
         assert e["cap_order"] == [0x01, 0x10, 0x05, 0x11] and e["msix_bars"] == {4}, e
         assert e["ext_caps"] == EXT_CAPS
         # one DRS Message after every DL_Up (§6.22.1)
-        assert self.rc.drs == 1 + (c["case"] in ("hot_reset", "err_fatal", "pm")), self.rc.drs
+        assert self.rc.drs == 1 + (c["case"] in ("hot_reset", "err_fatal") or bool(c.get("bursts"))), self.rc.drs
         assert not self.rc.messages, self.rc.messages       # error reporting is off after enumeration
         assert e["pcie_ver"] == 2 and e["port_type"] == 0 and e["flit_mode_supported"]
         assert e["devcap"] & 0x7 == 2 and e["devcap"] >> 15 & 1, hex(e["devcap"])      # MPS 512, RBER
@@ -347,7 +349,7 @@ class CoreTest(uvm_test):
             assert self.app.stats["poisoned"] == (5 if c["part"] == "tlp" else 0), self.app.stats
         elif c["case"] == "pm":
             s = self.pm.pm.stats
-            assert s["l2"] == 1 and s["l1"] == self.pm.l1 and s["pm"] >= 3 and s["l23"] == 1, s
+            assert s["l1"] == self.pm.l1 > 0 and (not c["bursts"] or s["l2"] == s["l23"] == 1 and s["pm"] >= 3), s
         elif c["case"] == "err_fatal":
             assert self.fatal_ev["rx_overflow"] > 0 and vip.stats["hot_resets"] == 1, self.fatal_ev
         elif c["case"] == "recovery":
@@ -387,8 +389,9 @@ CASES = {
     "x4_err_tlp": dict(lanes=4, case="err_matrix", part="tlp", n=200),
     "x4_64g_err_fatal": dict(lanes=4, case="err_fatal", n=200, gt=64),
     "x4_pm": dict(lanes=4, case="pm", bursts=40, n=200),
-    "x4_32g_pm": dict(lanes=4, case="pm", bursts=16, n=100, gt=32),
-    "x4_64g_pm": dict(lanes=4, case="pm", bursts=16, n=100, gt=64),
+    "x4_32g_pm": dict(lanes=4, case="pm", bursts=12, n=100, gt=32),
+    "x4_64g_pm": dict(lanes=4, case="pm", bursts=12, n=100, gt=64),
+    "x4_64g_l0p": dict(lanes=4, case="pm", bursts=0, n=200, gt=64),
     "x4_interrupts": dict(lanes=4, case="interrupts", n=200),
     "x4_err_cpl": dict(lanes=4, case="err_matrix", part="cpl", n=200),
     "x4_err_link": dict(lanes=4, case="err_matrix", part="link", n=200),

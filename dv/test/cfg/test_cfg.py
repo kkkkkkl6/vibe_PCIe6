@@ -63,9 +63,10 @@ GOLDEN = {
     # §7.5.3.6 Link Capabilities: Max Link Speed 0110b (64.0 GT/s), Max Link Width, ASPM Optionality
     # Compliance [22] = 1, no ASPM, Port Number 0
     0x5C: (0x6 | MAX_WIDTH << 4 | 2 << 10 | 4 << 15 | 1 << 22, 0, 0),    # ASPM L1, exit latency 8 to 16 us
-    # §7.5.3.7 Link Control: ASPM Control [1:0], RCB [3], Common Clock [6], Extended Synch [7] RW.
+    # §7.5.3.7 Link Control: ASPM Control [1:0], RCB [3], Common Clock [6], Extended Synch [7],
+    # Hardware Autonomous Width Disable [9] RW.
     # §7.5.3.8 Link Status: Current Link Speed, Negotiated Link Width from the link (set in the test)
-    0x60: (None, 0xCB, 0),
+    0x60: (None, 0x2CB, 0),
     # §7.5.3.15 Device Capabilities 2: no Completion Timeout Ranges [3:0], Completion Timeout Disable Supported [4], 10-Bit Tag Completer [16] / Requester [17] Supported,
     # Extended Fmt Field Supported [20]
     0x74: (1 << 4 | 1 << 16 | 1 << 17 | 1 << 20, 0, 0),
@@ -127,7 +128,7 @@ GOLDEN |= {
     # §7.7.9 Device 3: 14-Bit Tag Completer [1] (required) and Requester [2]; Control: 14-Bit Tag Requester Enable
     # [2], L0p Enable [3] default 1, Target Link Width [6:4] default 111b; Status
     0x220: (0x002F | 1 << 16 | 0x230 << 20, 0, 0),
-    0x224: (1 << 1 | 1 << 2, 0, 0),
+    0x224: (1 << 1 | 1 << 2 | 1 << 3 | 2 << 4, 0, 0),                     # Receiver L0p, exit latency 2 to 4 us
     0x228: (1 << 3 | 7 << 4, 0x7C, 0),
     0x22C: (0, 0, 0),
     # §7.7.10 Lane Margining at the Receiver, last: Margining Ready 0; one entry per Lane: Receiver Number 000b,
@@ -188,7 +189,7 @@ async def cfg_golden(dut):
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     for s in ("req_valid_i", "req_wr_i", "req_reg_i", "req_be_i", "req_wdata_i", "req_dest_i", "tx_pending_i",
               "err_set_i", "poison_rx_i", "poison_cpl_i", "cpl_ur_i", "cpl_ca_i", "spl_valid_i", "spl_i",
-              "msi_pend_i", "intx_status_i", "req_seg_i", "pme_set_i", "dl_up_i", "link_sts_i", "eq_request_i", "flog_i"):
+              "msi_pend_i", "intx_status_i", "req_seg_i", "pme_set_i", "remote_l0p_i", "dl_up_i", "link_sts_i", "eq_request_i", "flog_i"):
         getattr(dut, s).value = 0
     dut.link_speed_i.value = LINK_SPEED
     dut.link_width_i.value = LINK_WIDTH
@@ -244,6 +245,20 @@ async def cfg_golden(dut):
     assert await c.rd(0x44) == 0x8108 and int(dut.pme_en_o.value) == 1
     await c.wr(0x44, 0x8000, 0x2)
     assert await c.rd(0x44) == 0x0008 and int(dut.pme_sts_o.value) == 0
+    for v in (0x80, 0):                                             # Extended Synch
+        await c.wr(0x60, v, 0x1)
+        assert int(dut.ext_synch_o.value) == v >> 7
+    # ---- L0p: Hardware Autonomous Width Disable, L0p Enable, a request with each write of Target Link Width
+    for v in (2, 0):
+        await c.wr(0x60, v << 8, 0x2)
+        assert int(dut.width_dis_o.value) == v >> 1
+    dut.remote_l0p_i.value = 1
+    assert await c.rd(0x22C) >> 4 & 1
+    dut.remote_l0p_i.value = 0
+    for v in (1, 0):
+        await c.wr(0x228, v << 3 | 7 << 4, 0x1)
+        assert int(dut.l0p_en_o.value) == v
+    await c.wr(0x228, 0x78, 0x1)
     for v in (1, 2, 3, 0):
         await c.wr(0x60, v, 0x1)
         assert int(dut.aspm_l1_o.value) == v >> 1, f"ASPM Control {v}"
@@ -325,7 +340,7 @@ async def cfg_golden(dut):
         dut.req_seg_i.value = dsv << 8 | seg
         await c.wr(0x0C, 0, 0)
         await RisingEdge(dut.clk)
-        assert await c.rd(0x22C) == 3 | dsv << 3 and int(dut.own_seg_o.value) == seg * dsv
+        assert await c.rd(0x22C) == 3 | dsv << 3 and int(dut.own_seg_o.value) == (0x100 | seg) * dsv
     dut.link_width_i.value = LINK_WIDTH
     assert int(dut.eq_byp_dis_o.value) == 0
     await c.wr(0x198, 3)

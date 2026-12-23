@@ -5,7 +5,7 @@ on:
   pull_request:
 
 # Jobs in parallel: simulation tests and synthesis take longest, so each is split in parts.
-# The four test parts together are exactly `make test`: mac, vip, link + core, and everything but these.
+# The test parts together are exactly `make test`: mac, vip, link, core in three parts, and everything but these.
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -48,8 +48,14 @@ jobs:
             select: dv/test/mac
           - part: vip
             select: dv/test/vip
-          - part: link_core
-            select: dv/test/link dv/test/core
+          - part: link
+            select: dv/test/link
+          - part: core_power
+            select: dv/test/core -k 'pm or l0p'
+          - part: core_64g
+            select: dv/test/core -k '64g and not pm and not l0p'
+          - part: core_rest
+            select: dv/test/core -k 'not 64g and not pm and not l0p'
           - part: rest
             select: --ignore=dv/test/mac --ignore=dv/test/vip --ignore=dv/test/link --ignore=dv/test/core
     runs-on: ubuntu-24.04

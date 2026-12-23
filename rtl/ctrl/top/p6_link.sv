@@ -75,6 +75,17 @@ module p6_link
     output logic                     pm_dllp_take,
     input  logic [1:0]               pm_low,         // {L2, L1}: enter it
     input  logic                     pm_wake,        // leave L1
+    // L0p (p6_l0p in p6_mac)
+    input  logic                     l0p_en,
+    input  logic                     l0p_nak_dn,     // refuse to get narrower
+    input  logic                     l0p_req,        // level, until l0p_ack
+    input  logic [2:0]               l0p_req_wl,
+    input  logic                     l0p_req_prio,
+    output logic                     l0p_ack,
+    output logic                     l0p_ok,
+    output logic                     l0p_busy,
+    output logic                     l0p_capable,    // both ends support it
+    output logic [NUM_LANES-1:0]     lanes_active,
     output logic                     retry_empty,    // every Payload Flit is acknowledged
     output logic                     rx_dllp_valid,  // a DLLP arrived, in rx_ofc
     // status
@@ -104,6 +115,7 @@ module p6_link
     output logic                     ev_flit_cut,
     output logic                     ev_rx_err,      // Receiver Error (Framing Error in L0)
     // configuration space (§7.7.6 to §7.7.8)
+    input  logic                     ext_synch,      // Extended Synch: 1024 TS1 in Recovery.RcvrLock
     input  logic                     eq_byp_dis,
     input  logic                     eq_noeq_dis,
     output p6_link_regs_pkg::link_sts_t link_sts,
@@ -113,6 +125,10 @@ module p6_link
 
   logic [8*256-1:0] tx_flit, rx_flit;
   logic tx_take, rx_flit_valid, idle_hs, retrain, eq_block, eq_used;
+  logic [31:0] dllp, rx_dllp;
+  logic dllp_take, rx_fi2, dl_active;
+  logic l0p_dllp_ov;
+  logic [31:0] l0p_dllp;
 
   /* verilator lint_off PINCONNECTEMPTY */
   p6_mac #(
@@ -158,6 +174,22 @@ module p6_link
       .hot_reset_req   (hot_reset_req),
       .low_req         (pm_low),
       .low_wake        (pm_wake),
+      .l0p_en          (l0p_en),
+      .l0p_nak_dn      (l0p_nak_dn),
+      .l0p_hold        (pm_block),
+      .l0p_req         (l0p_req),
+      .l0p_req_wl      (l0p_req_wl),
+      .l0p_req_prio    (l0p_req_prio),
+      .l0p_ack         (l0p_ack),
+      .l0p_ok          (l0p_ok),
+      .l0p_busy        (l0p_busy),
+      .l0p_capable     (l0p_capable),
+      .rx_dllp_valid   (rx_dllp_valid),
+      .rx_dllp         (rx_dllp),
+      .dllp_take       (dllp_take),
+      .l0p_dllp_ov     (l0p_dllp_ov),
+      .l0p_dllp        (l0p_dllp),
+      .lanes_active    (lanes_active),
       .idle_hs         (idle_hs),
       .hot_reset       (hot_reset),
       .eq_block        (eq_block),
@@ -176,6 +208,7 @@ module p6_link
       .rx_flit_cut     (ev_flit_cut),
       .rx_link_err     (ev_rx_err),
       .rx_misalign     (),
+      .ext_synch       (ext_synch),
       .eq_byp_dis      (eq_byp_dis),
       .eq_noeq_dis     (eq_noeq_dis),
       .link_sts        (link_sts),
@@ -201,9 +234,7 @@ module p6_link
   logic [8*14-1:0] idle_tail;
   p6_idle_flit u_idle (.tail_o(idle_tail));
 
-  logic [31:0] dllp, rx_dllp;
-  logic dllp_take, rx_fi2, dl_active;
-  assign pm_dllp_take = dllp_take;
+  assign pm_dllp_take = dllp_take && !l0p_dllp_ov;
 
   p6_flit_link #(
       .DEPTH         (RETRY_DEPTH),
@@ -229,7 +260,7 @@ module p6_link
       .rx_tlp_valid_o   (rx_tlp_valid),
       .rx_tlp_ready_i   (rx_tlp_ready),
       .rx_tlp_o         (rx_tlp),
-      .dllp_i           (pm_dllp_ov ? pm_dllp : dllp),
+      .dllp_i           (l0p_dllp_ov ? l0p_dllp : pm_dllp_ov ? pm_dllp : dllp),
       .dllp_take_o      (dllp_take),
       .dl_active_i      (dl_active),
       .rx_dllp_valid_o  (rx_dllp_valid),
@@ -260,6 +291,7 @@ module p6_link
 
   dllp_fc_t [5:0] rfc;
   p6_dll #(
+      .FEATURE_SUPPORT(23'h000041),   // Scaled Flow Control; L0p Exit Latency 2 to 4 µs (Table 3-1)
       .SHARED_P_HDR   (SHARED_P_HDR),
       .SHARED_P_DATA  (SHARED_P_DATA),
       .SHARED_NP_HDR  (SHARED_NP_HDR),
@@ -271,7 +303,7 @@ module p6_link
       .rst_n                 (srst_n),
       .link_up_i             (link_up && dll_go_q),
       .dllp_o                (dllp),
-      .dllp_take_i           (dllp_take && !pm_dllp_ov),
+      .dllp_take_i           (dllp_take && !pm_dllp_ov && !l0p_dllp_ov),
       .rx_dllp_valid_i       (rx_dllp_valid),
       .rx_dllp_i             (rx_dllp),
       .rx_fi2_i              (rx_fi2),

@@ -9,15 +9,19 @@ Usage inside a test file:
 Environment variables:
     WAVES=1     dump an FST waveform (build/sim/<toplevel>/dump.fst)
     SEED=<n>    fix the random seed (otherwise cocotb picks one and logs it)
+    COV=1       line, toggle and state machine coverage: one file per run in build/cov/ (merged by scripts/coverage.py)
 """
 
 from __future__ import annotations
 
 import os
+import uuid
 from pathlib import Path
 from typing import Mapping, Sequence
 
 from cocotb_tools.runner import get_results, get_runner
+
+from dv.cov.fsm import write_checkers
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -57,6 +61,11 @@ def run_cocotb(
     waves = os.environ.get("WAVES", "0") == "1"
     seed = os.environ.get("SEED")
     build_dir = REPO_ROOT / "build" / "sim" / (build_name or toplevel)
+    cov = os.environ.get("COV", "0") == "1"
+    if cov:
+        # lines and toggles from Verilator; states and transitions from the checkers of dv/cov/fsm.py
+        build_args = [*build_args, "--coverage-line", "--coverage-toggle", "--coverage-user"]
+        extra_sources = [*extra_sources, *write_checkers([*read_filelist(filelist), *extra_sources], build_dir / "cov_sv")]
 
     runner = get_runner("verilator")
     runner.build(
@@ -84,6 +93,11 @@ def run_cocotb(
         extra_env={"PYTHONPATH": os.pathsep.join(filter(None, [str(REPO_ROOT), os.environ.get("PYTHONPATH")])),
                    **(extra_env or {})},
     )
+    if cov:
+        dat = build_dir / "coverage.dat"
+        out = REPO_ROOT / "build" / "cov"
+        out.mkdir(parents=True, exist_ok=True)
+        dat.rename(out / f"{build_name or toplevel}.{uuid.uuid4().hex[:8]}.dat")
     # The runner does not raise on failing cocotb tests, so check the results here.
     num_tests, num_failed = get_results(results_xml)
     if num_tests == 0 or num_failed:

@@ -84,6 +84,7 @@ hwif_in.fl_invalid.invalid.next[15:0]
 hwif_in.fl_lane[0:7].lanes.next[31:0]
 hwif_in.dev3_sts.initial_width.next[2:0]
 hwif_in.dev3_sts.segment_captured.next
+hwif_in.dev3_sts.remote_l0p.next
 hwif_out.cmd_sts.mem_space.value
 hwif_out.cmd_sts.bus_master.value
 hwif_out.cmd_sts.parity_err_resp.value
@@ -109,6 +110,7 @@ hwif_out.linkctl.aspm_control.value[1:0]
 hwif_out.linkctl.rcb.value
 hwif_out.linkctl.common_clock.value
 hwif_out.linkctl.extended_synch.value
+hwif_out.linkctl.hw_auto_width_dis.value
 hwif_out.devctl2.cpl_timeout_dis.value
 hwif_out.devctl2.tag10_requester_en.value
 hwif_out.linkctl2.target_link_speed.value[3:0]

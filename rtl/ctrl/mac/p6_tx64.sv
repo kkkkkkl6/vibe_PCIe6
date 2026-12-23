@@ -20,6 +20,9 @@
 //   FLIT   (32 >> wlog2) words: one flit striped over the configured Lanes (flit byte k on logical
 //          Lane k mod width, §4.2.3). After OS_FLITS(width) flits a Data Stream has an Ordered Set
 //          slot (Table 4-21, common clock)
+// L0p: when dn_i is 1 the Lanes that go away get an EIOS in the slot instead of the SKP. With side_i idle Lanes send
+// EIEOS, TS1 and TS2 on the Block grid of the Data Stream; SKPs go out on all Lanes at the same time, an EIEOSQ is not
+// started if the slot would cut it, and the SDS ends right before the slot in which the Lanes join.
 // Scrambling: p6_scrambler per Lane, seeded from the logical Lane number; PAM4 coding: p6_pam4_enc.
 module p6_tx64
   import p6_mac_pkg::*;
@@ -38,6 +41,16 @@ module p6_tx64
     input  logic [NL-1:0]           precode_i,    // per Lane: precoding on (§4.2.3.1.4)
     input  logic [NL-1:0][3:0]      logical_i,
     input  logic [2:0]              wlog2_i,
+    // L0p (§4.2.6.7): the Data Stream may use fewer Lanes than configured
+    input  logic                    dn_i,         // from the next Ordered Set slot on: width dn_wl_i
+    input  logic [2:0]              dn_wl_i,
+    input  logic                    side_i,       // train the Lanes up to width side_wl_i beside the Data Stream
+    input  logic [2:0]              side_wl_i,
+    input  logic                    side_ts2_i,   // ... with TS2 instead of TS1
+    input  logic                    side_done_i,  // they are trained: SDS, then all together from the next slot on
+    input  logic                    side_eieos4_i,    // an EIEOSQ on them is four EIEOS (§4.2.5.3)
+    output logic                    side_ts2_sent_o,  // pulse: a TS2 started on them
+    output logic [2:0]              wl_o,         // present width
     input  logic [8*256-1:0]        flit_i,
     output logic                    flit_take_o,  // pulse: flit_i was taken (a FLIT unit started)
     // PIPE
@@ -78,6 +91,25 @@ module p6_tx64
   logic [5:0] ts_cnt_q, ts_cnt_d;    // TS since the last EIEOS
   logic was_stream_q, was_stream_d;  // the last unit before this EIEOS was part of a Data Stream
 
+  // ---- L0p: width in use, and what each Lane does
+  typedef enum logic [1:0] {
+    L_MAIN = 2'd0,   // follows the unit sequencer
+    L_IDLE = 2'd1,   // Electrical Idle
+    L_SIDE = 2'd2    // being activated: follows the second sequencer during flits
+  } lane_t;
+  lane_t [NL-1:0] lm_q, lm;
+  logic [NL-1:0] ldrop_q, ldrop;     // this slot: EIOS
+  logic [2:0] wl_q, wl_d;
+  logic [10:0] sw_q, sw_d;           // words of flits since the slot
+  logic side_run_q, side_run;        // the second sequencer runs (from the first flit after a slot on)
+  logic sds_q, sds_d;                // its SDS is out: the Lanes join at this slot
+  logic sfirst_q, sfirst_d;          // no EIEOSQ sent yet
+  unit_t su_q, su;
+  logic [3:0] sidx_q, sidx, slen_q, slen;
+  logic [5:0] scnt_q, scnt_d;        // TS since its last EIEOSQ
+  logic sts2_q, sts2, sstart;
+  assign wl_o = wl_q;
+
   // ---- unit sequencing
   always_comb begin
     start = 6'(widx_q) == ulen_q - 6'd1;
@@ -94,6 +126,10 @@ module p6_tx64
     blocks_d = blocks_q;
     ts_cnt_d = ts_cnt_clr_i && ts_cnt_q < 6'd32 ? '0 : ts_cnt_q;   // after 32 TS the EIEOS is due
     was_stream_d = was_stream_q;
+    lm = lm_q;
+    ldrop = ldrop_q;
+    wl_d = stream_q ? wl_q : wlog2_i;
+    side_run = side_run_q;
     if (start) begin
       widx = '0;
       mode = mode_i;
@@ -105,18 +141,27 @@ module p6_tx64
       if (unit_q == U_EIOS) begin
         unit = U_EI;             // always Electrical Idle after an EIOS (§4.2.5.3)
         ulen = EI_MIN;
-      end else if (mode_i == TX_EI && (!stream_q || flits_q == os_flits64(wlog2_i))) begin
+      end else if (mode_i == TX_EI && (!stream_q || flits_q == os_flits64(wl_q))) begin
         unit = unit_q == U_EI ? U_EI : U_EIOS;
         ulen = unit_q == U_EI ? 6'd1 : 6'd2;
         stream_d = 1'b0;
         skp_pend_d = 1'b0;
         flits_d = '0;
-      end else if (stream_q && flits_q == os_flits64(wlog2_i)) begin
+      end else if (stream_q && flits_q == os_flits64(wl_q)) begin
         // Ordered Set slot of the Data Stream: SKP, or an EIEOS that ends the stream (and a SKP after)
         flits_d = '0;
         if (mode_i == TX_FLIT) begin
           unit = U_SKP;
           ulen = 6'd5;
+          if (dn_i && !side_run_q) begin
+            wl_d = dn_wl_i;
+            for (int l = 0; l < int'(NL); l++)
+              ldrop[l] = lm_q[l] == L_MAIN && lane_on_i[l] && 32'(logical_i[l]) >= (1 << dn_wl_i);
+          end else if (side_run_q && sds_q) begin
+            wl_d = side_wl_i;
+            side_run = 1'b0;
+            for (int l = 0; l < int'(NL); l++) if (lm_q[l] == L_SIDE) lm[l] = L_MAIN;
+          end
         end else begin
           unit = U_EIEOS;
           ulen = 6'd2;
@@ -127,7 +172,7 @@ module p6_tx64
         end
       end else if (stream_q) begin
         unit = U_FLIT;
-        ulen = 6'd32 >> wlog2_i;
+        ulen = 6'd32 >> wl_q;
         flits_d = flits_q + 10'd1;
       end else if (skp_pend_q) begin
         unit = U_SKP;
@@ -158,6 +203,81 @@ module p6_tx64
       // the Lanes that were sending go on up to and with the EIOS, also when lane_on_i is cleared
       // together with the mode
       if (mode_i == TX_EI || unit_q == U_EIOS) on = on_q;
+      // L0p: the first flit after a slot. Outside a Data Stream all configured Lanes are in use
+      if (unit == U_FLIT && unit_q == U_SKP) begin
+        for (int l = 0; l < int'(NL); l++) begin
+          if (ldrop_q[l]) lm[l] = L_IDLE;
+          else if (lm_q[l] == L_IDLE && side_i && 32'(logical_i[l]) < (1 << side_wl_i)) begin
+            lm[l] = L_SIDE;
+            side_run = 1'b1;
+          end
+        end
+        ldrop = '0;
+      end
+      if (!stream_d && unit != U_EIOS) begin
+        lm = '0;
+        ldrop = '0;
+      end
+      if (!stream_d) side_run = 1'b0;
+    end
+  end
+
+  // ---- second sequencer: units of 2, 4 or 8 words in step with the flits (always an even number of words)
+  always_comb begin
+    logic [10:0] left;
+    logic [3:0] el;
+    sw_d = unit == U_FLIT ? (unit_q == U_FLIT ? sw_q + 11'd1 : 11'd1) : '0;   // with this word
+    left = slot_words64(wl_q) - (sw_d - 11'd1);                              // from this word on
+    el = side_eieos4_i ? 4'd8 : 4'd2;
+    sstart = side_run && unit == U_FLIT && (!side_run_q || unit_q != U_FLIT || sidx_q == slen_q - 4'd1);
+    su = su_q;
+    sidx = sidx_q + 4'd1;
+    slen = slen_q;
+    sts2 = sts2_q;
+    scnt_d = scnt_q;
+    sds_d = sds_q && side_run;
+    sfirst_d = side_run ? sfirst_q : 1'b1;
+    if (sstart) begin
+      sidx = '0;
+      slen = 4'd2;
+      sts2 = side_ts2_i;
+      if (side_done_i && left == 11'd4) begin
+        su = U_SDS;
+        slen = 4'd4;
+        sds_d = 1'b1;
+      end else if ((!side_run_q || sfirst_q || scnt_q >= 6'd32) && left >= 11'(el) &&
+                   !(side_done_i && left < 11'(el) + 11'd4)) begin
+        su = U_EIEOS;
+        slen = el;
+        scnt_d = '0;
+        sfirst_d = 1'b0;
+      end else begin
+        su = U_TS;
+        scnt_d = scnt_q + 6'(scnt_q != '1);
+      end
+    end
+  end
+  assign side_ts2_sent_o = sstart && su == U_TS && sts2;
+
+  // ---- what each Lane sends in this word
+  unit_t [NL-1:0] lu;
+  logic [NL-1:0][3:0] li;            // word in the unit
+  tx_mode_t [NL-1:0] lmode;
+  logic [NL-1:0][47:0] stsym_q, ltsym;
+  always_comb begin
+    for (int l = 0; l < int'(NL); l++) begin
+      lu[l] = unit;
+      li[l] = widx[3:0];
+      lmode[l] = mode;
+      ltsym[l] = tsym[l];
+      if (lm[l] == L_IDLE) lu[l] = U_EI;
+      else if (ldrop[l]) lu[l] = widx < 5'd2 ? U_EIOS : U_EI;
+      else if (lm[l] == L_SIDE && unit == U_FLIT) begin
+        lu[l] = su;
+        li[l] = sidx;
+        lmode[l] = sts2 ? TX_TS2 : TX_TS1;
+        ltsym[l] = sstart ? ts_sym_i[l] : stsym_q[l];
+      end
     end
   end
 
@@ -208,11 +328,11 @@ module p6_tx64
     for (int l = 0; l < int'(NL); l++) begin
       logic [7:0] id, last, x;
       logic dcb;
-      id = ts_id(mode);
+      id = ts_id(lmode[l]);
       x = id;
-      for (int k = 0; k < 6; k++) x = x ^ tsym[l][8*k+:8];
+      for (int k = 0; k < 6; k++) x = x ^ ltsym[l][8*k+:8];
       // decided from the running DC Balance at the start of the TS, used for both halves
-      if (widx == 0) dcsel[l] = $signed(dc_q[l]) > 10'sd47 ? 2'd1 : ($signed(dc_q[l]) < -10'sd47 ? 2'd2 : 2'd0);
+      if (li[l] == 0) dcsel[l] = $signed(dc_q[l]) > 10'sd47 ? 2'd1 : ($signed(dc_q[l]) < -10'sd47 ? 2'd2 : 2'd0);
       else dcsel[l] = dcsel_q[l];
       dcb = dcsel[l] != 2'd0;
       last = dcsel[l] == 2'd1 ? 8'h00 : (dcsel[l] == 2'd2 ? 8'hFF : x);
@@ -221,28 +341,28 @@ module p6_tx64
       adv[l] = '1;
       init[l] = '0;
       for (int k = 0; k < 8; k++) kind[l][k] = PK_RAW;
-      case (unit)
+      case (lu[l])
         U_TS: begin
-          sym[l] = {last, tsym[l], id};
+          sym[l] = {last, ltsym[l], id};
           scr[l] = {!dcb, 6'b111111, 1'b0};
-          for (int k = 1; k < 7; k++) kind[l][k] = (mode == TX_TS0) ? PK_HALF : PK_SCR;
-          kind[l][7] = dcb ? PK_RAW : ((mode == TX_TS0) ? PK_HALF : PK_SCR);
+          for (int k = 1; k < 7; k++) kind[l][k] = (lmode[l] == TX_TS0) ? PK_HALF : PK_SCR;
+          kind[l][7] = dcb ? PK_RAW : ((lmode[l] == TX_TS0) ? PK_HALF : PK_SCR);
         end
         U_EIEOS: begin
-          sym[l] = widx[0] ? '1 : 64'h0;
+          sym[l] = li[l][0] ? '1 : 64'h0;
           adv[l] = '0;
-          init[l] = widx[0] ? 8'h80 : 8'h00;   // re-seed after the last symbol
+          init[l] = li[l][0] ? 8'h80 : 8'h00;   // re-seed after the last symbol
         end
         U_SDS: sym[l] = {2{32'hC6C6C6B1}};
         U_EIOS: sym[l] = {4{16'hF00F}};
         U_SKP: begin
           adv[l] = '0;
-          if (widx < 3) sym[l] = {2{32'h0FF00FF0}};               // F0h 0Fh F0h 0Fh
-          else if (widx == 3) sym[l] = {2{32'hF000F0FF}};          // FFh F0h 00h F0h
-          else sym[l] = (mode == TX_TS0) ? {8{8'hF0}} : lfsr_payload(par_q[l], lfsr[l]);
+          if (li[l] < 3) sym[l] = {2{32'h0FF00FF0}};               // F0h 0Fh F0h 0Fh
+          else if (li[l] == 3) sym[l] = {2{32'hF000F0FF}};          // FFh F0h 00h F0h
+          else sym[l] = (lmode[l] == TX_TS0) ? {8{8'hF0}} : lfsr_payload(par_q[l], lfsr[l]);
         end
         U_FLIT: begin
-          for (int k = 0; k < 8; k++) sym[l][8*k+:8] = flit_beat[8*IW'((k << wlog2_i) + int'(logical_i[l]))+:8];
+          for (int k = 0; k < 8; k++) sym[l][8*k+:8] = flit_beat[8*IW'((k << wl_q) + int'(logical_i[l]))+:8];
           scr[l] = '1;
           for (int k = 0; k < 8; k++) kind[l][k] = PK_SCR;
         end
@@ -262,8 +382,8 @@ module p6_tx64
         .clk       (clk),
         .rst_n     (rst_n),
         .seed_i    (LANE_SEEDS[logical_i[l][2:0]]),
-        .load_i    (unit == U_EI),
-        .valid_i   (unit != U_EI),
+        .load_i    (lu[l] == U_EI),
+        .valid_i   (lu[l] != U_EI),
         .data_i    (sym[l]),
         .scramble_i(scr[l]),
         .advance_i (adv[l]),
@@ -286,7 +406,7 @@ module p6_tx64
   always_comb begin
     for (int l = 0; l < int'(NL); l++) begin
       for (int k = 0; k < 8; k++) tx_data_o[80*l+10*k+:10] = {2'b00, lv[l][8*k+:8]};
-      tx_elec_idle_o[4*l+:4] = (unit == U_EI || !on[l]) ? 4'b0011 : 4'b0000;
+      tx_elec_idle_o[4*l+:4] = (lu[l] == U_EI || !on[l]) ? 4'b0011 : 4'b0000;
     end
   end
   assign tx_data_valid_o = 1'b1;
@@ -321,8 +441,34 @@ module p6_tx64
       par_q        <= '0;
       dc_q         <= '0;
       dcsel_q      <= '0;
+      lm_q         <= '0;
+      ldrop_q      <= '0;
+      wl_q         <= '0;
+      sw_q         <= '0;
+      side_run_q   <= 1'b0;
+      sds_q        <= 1'b0;
+      sfirst_q     <= 1'b1;
+      su_q         <= U_TS;
+      sidx_q       <= '0;
+      slen_q       <= 4'd2;
+      scnt_q       <= '0;
+      sts2_q       <= 1'b0;
+      stsym_q      <= '0;
     end else begin
       dcsel_q      <= dcsel;
+      lm_q         <= lm;
+      ldrop_q      <= ldrop;
+      wl_q         <= wl_d;
+      sw_q         <= sw_d;
+      side_run_q   <= side_run;
+      sds_q        <= sds_d;
+      sfirst_q     <= sfirst_d;
+      su_q         <= su;
+      sidx_q       <= sidx;
+      slen_q       <= slen;
+      scnt_q       <= scnt_d;
+      sts2_q       <= sts2;
+      if (sstart) stsym_q <= ts_sym_i;
       unit_q       <= unit;
       widx_q       <= widx;
       ulen_q       <= ulen;
@@ -336,16 +482,16 @@ module p6_tx64
       blocks_q     <= blocks_d;
       ts_cnt_q     <= ts_cnt_d;
       was_stream_q <= was_stream_d;
-      for (int w = 0; w <= $clog2(NL); w++) if (wlog2_i == 3'(w)) flit_sr_q <= flit_cur >> (64 << w);
+      for (int w = 0; w <= $clog2(NL); w++) if (wl_q == 3'(w)) flit_sr_q <= flit_cur >> (64 << w);
       for (int l = 0; l < int'(NL); l++) begin
         // Data Parity: even parity of the scrambled Data Block bits, from the last SDS / SKP; cleared in
         // Electrical Idle, so also in Recovery.Speed (§4.2.8.2)
-        if (unit == U_SKP && widx == 4 || unit == U_SDS || unit == U_EI) par_q[l] <= 1'b0;
-        else if (unit == U_FLIT) par_q[l] <= par_q[l] ^ (^scr_out[l]);
+        if (lu[l] == U_SKP && li[l] == 4 || lu[l] == U_SDS || lu[l] == U_EI) par_q[l] <= 1'b0;
+        else if (lu[l] == U_FLIT) par_q[l] <= par_q[l] ^ (^scr_out[l]);
         // running DC Balance of TS0 / TS1 / TS2, saturating at +/-511; reset on Electrical Idle and
         // by an EIEOS that follows a Data Stream
-        if (unit == U_EI || (unit == U_EIEOS && was_stream_d)) dc_q[l] <= '0;
-        else if (unit == U_TS) dc_q[l] <= dc_nx[l];
+        if (lu[l] == U_EI || (lu[l] == U_EIEOS && was_stream_d && lm[l] == L_MAIN)) dc_q[l] <= '0;
+        else if (lu[l] == U_TS) dc_q[l] <= dc_nx[l];
       end
     end
   end
@@ -355,20 +501,34 @@ module p6_tx64
   assign skp_sent_o   = start && unit == U_SKP;
   assign stream_o     = stream_q;
 
+`ifdef P6_CHECKS
+  // L0p: the second sequencer has finished its unit when the slot comes: a SKP never cuts an EIEOSQ or a TS
+  always_ff @(posedge clk)
+    if (rst_n && side_run_q && unit_q == U_FLIT && unit != U_FLIT) assert (sidx_q == slen_q - 4'd1);
+`endif
+
 `ifdef FORMAL
   // --- Formal properties (dv/formal/p6_tx64.sby): unit sequencing and counters ---
   logic f_past = 1'b0;
   always_ff @(posedge clk) f_past <= 1'b1;
   always_comb if (!f_past) assume (!rst_n);
-  // the configured width does not change while the Link runs
+  // the configured width does not change while the Link runs; L0p: to a smaller width, to a larger one
   logic [2:0] f_wl;
   always_ff @(posedge clk) f_wl <= f_wl;
-  always_comb assume (wlog2_i == f_wl && wlog2_i <= 3'd4);
+  always_comb begin
+    assume (wlog2_i == f_wl && wlog2_i <= 3'd4);
+    assume (!(dn_i && side_i));
+    if (dn_i) assume (dn_wl_i < wl_q);
+    if (side_i || side_run_q) assume (side_wl_i > wl_q && side_wl_i <= f_wl);
+    if (!side_i) assume (!side_run_q || !stream_q);    // held until the Lanes have joined
+  end
 
   always_comb begin
     if (rst_n) begin
       assert (unit_q <= U_EIOS);
       assert (6'(widx_q) < ulen_q);
+      assert (wl_q <= 3'd4 && (!stream_q || wl_q <= f_wl));
+      if (side_run_q) assert (stream_q);
       // unit lengths (whole 16-byte Blocks, SKP 40 bytes, a flit 256 / width bytes per Lane)
       case (unit_q)
         U_EI:    assert (ulen_q == 6'd1 || ulen_q == EI_MIN);
@@ -376,7 +536,7 @@ module p6_tx64
         U_EIEOS: assert (ulen_q == 6'd2 || (ulen_q == 6'd8 && !skp_pend_q));
         U_SDS:   assert (ulen_q == 6'd4);
         U_SKP:   assert (ulen_q == 6'd5);
-        default: assert (ulen_q == 6'd32 >> f_wl);
+        default: assert (ulen_q == 6'd32 >> wl_q);
       endcase
       // at most 32 TS between EIEOS (§4.2.5.3); a SKP starts at most SKP_BLOCKS + 5 = 750 Blocks after the one
       // before (§4.2.8.4: four EIEOS from SKP_BLOCKS - 1 on, then the SDS pair); + 1 for an EIOS
@@ -390,7 +550,7 @@ module p6_tx64
       if (stream_q && unit_q == U_FLIT) assert (blocks_q == 0);
       if (skp_pend_q) assert (unit_q == U_SDS || unit_q == U_EIEOS);
       // an Ordered Set slot after exactly os_flits flits of a Data Stream (Table 4-21)
-      if (stream_q) assert (flits_q <= os_flits64(f_wl));
+      if (stream_q) assert (flits_q <= os_flits64(wl_q));
       // flits only inside a Data Stream; a Data Stream only after the SDS pair and its SKP
       if (unit_q == U_FLIT) assert (stream_q);
       if (stream_q) assert (unit_q inside {U_FLIT, U_SKP});

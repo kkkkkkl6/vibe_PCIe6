@@ -75,6 +75,13 @@ module p6_core
     // power management: a wake-up event of the application (pulse); the Function is in D3Hot
     input  logic                     app_pme,
     output logic                     pm_d3,
+    // L0p: ask for another Link width (pulse; 0-4: x1-x16), refuse to get narrower. link_width is the present width
+    input  logic                     app_l0p_req,
+    input  logic [2:0]               app_l0p_wl,
+    input  logic                     app_l0p_prio,
+    input  logic                     app_l0p_nak,
+    output logic                     app_l0p_done,   // pulse: a request of the application or of software is over ...
+    output logic                     app_l0p_ok,     // ... with this width
     // application RX
     output logic                     app_rx_valid,
     input  logic                     app_rx_ready,
@@ -130,13 +137,16 @@ module p6_core
   logic [31:0] pm_dllp;
   logic [1:0] pm_low, flit_phase;
   // for the configuration space
-  logic eq_byp_dis, eq_noeq_dis;
+  logic eq_byp_dis, eq_noeq_dis, ext_synch;
   link_sts_t link_sts;
   logic [1:0] eq_request;
   flit_chk_t flit_chk;
   flitlog_ctl_t flog_ctl;
   flitlog_sts_t flog_sts;
-  logic [NUM_LANES-1:0] lane_on;
+  logic [NUM_LANES-1:0] lane_on, lanes_cfg;
+  // L0p
+  logic l0p_en, width_dis, l0p_busy, l0p_capable, l0p_sw, l0p_req_q, l0p_prio_q;
+  logic [2:0] l0p_sw_wl, l0p_wl_q;
   logic [4*NUM_LANES-1:0] lane_logical;
 
   /* verilator lint_off PINCONNECTEMPTY */
@@ -203,13 +213,23 @@ module p6_core
       .pm_low              (pm_low),
       .pm_wake             (pm_wake),
       .retry_empty         (retry_empty),
+      .l0p_en              (l0p_en),
+      .l0p_nak_dn          (app_l0p_nak),
+      .l0p_req             (l0p_req_q),
+      .l0p_req_wl          (l0p_wl_q),
+      .l0p_req_prio        (l0p_prio_q),
+      .l0p_ack             (app_l0p_done),
+      .l0p_ok              (app_l0p_ok),
+      .l0p_busy            (l0p_busy),
+      .l0p_capable         (l0p_capable),
+      .lanes_active        (lane_on),
       .rx_dllp_valid       (rx_dllp_valid),
       .ltssm_state         (ltssm_state),
       .link_up             (link_up),
       .hot_reset           (hot_reset),
       .link_width          (link_width),
       .flit_mode           (flit_mode),
-      .lanes_configured    (lane_on),
+      .lanes_configured    (lanes_cfg),
       .lane_logical        (lane_logical),
       .rx_inverted         (),
       .dl_state            (dl_state),
@@ -229,6 +249,7 @@ module p6_core
       .ev_seq_tmo          (ev_seq_tmo),
       .ev_flit_cut         (),
       .ev_rx_err           (ev_rx_err),
+      .ext_synch           (ext_synch),
       .eq_byp_dis          (eq_byp_dis),
       .eq_noeq_dis         (eq_noeq_dis),
       .link_sts            (link_sts),
@@ -278,7 +299,7 @@ module p6_core
   logic [31:0] cfg_wdata, cfg_rdata;
   logic [15:0] cfg_dest;
   logic [8:0] cfg_seg;
-  logic [7:0] own_seg;
+  logic [8:0] own_seg;     // {captured, Segment}
   logic rd_pending, cto_dis, aspm_l1, pme_en, pme_sts;
   err_regs_t err_regs;
   err_set_t  err_set;
@@ -321,6 +342,12 @@ module p6_core
       .eq_byp_dis_o (eq_byp_dis),
       .eq_noeq_dis_o(eq_noeq_dis),
       .d3_o         (pm_d3),
+      .ext_synch_o  (ext_synch),
+      .l0p_en_o     (l0p_en),
+      .width_dis_o  (width_dis),
+      .l0p_req_o    (l0p_sw),
+      .l0p_wl_o     (l0p_sw_wl),
+      .remote_l0p_i (l0p_capable),
       .aspm_l1_o    (aspm_l1),
       .pme_en_o     (pme_en),
       .pme_sts_o    (pme_sts),
@@ -450,6 +477,7 @@ module p6_core
       .normal_i       (flit_phase == 2'd2 && dl_state == 3'd4),
       .tl_pend_i      (tx_pending || ic_valid || !drs_q || msg_valid || irq_go || (app_tx_valid && app_go)),
       .retry_empty_i  (retry_empty),
+      .busy_i         (l0p_busy || l0p_req_q),
       .credits_ok_i   (max_ok),
       .rx_dllp_valid_i(rx_dllp_valid),
       .rx_dllp_i      (rx_ofc[31:24]),
@@ -481,6 +509,40 @@ module p6_core
   assign msg_ready = cp_ready && drs_q;
   assign pm_msg_ready = cp_ready && drs_q && !msg_valid;
   assign irq_ready = cp_ready && drs_q && !msg_valid && !pm_msg_valid && !pm_d3;
+
+  // ------------------------------------------------------------------ L0p: one request at a time (§4.2.6.7)
+  // Hardware Autonomous Width Disable: nothing narrower, and back to the configured width
+  logic [2:0] cfg_wl, cur_wl;
+  always_comb begin
+    cfg_wl = '0;
+    cur_wl = '0;
+    for (int w = 0; w < 5; w++) begin
+      if ($countones(lanes_cfg) == (1 << w)) cfg_wl = 3'(w);
+      if (32'(link_width) == (1 << w)) cur_wl = 3'(w);
+    end
+  end
+  always_ff @(posedge pclk or negedge tl_rst_n) begin
+    if (!tl_rst_n) begin
+      l0p_req_q  <= 1'b0;
+      l0p_wl_q   <= '0;
+      l0p_prio_q <= 1'b0;
+    end else if (app_l0p_done) l0p_req_q <= 1'b0;
+    else if (!l0p_req_q) begin
+      if (l0p_sw && l0p_en && !(width_dis && l0p_sw_wl < cur_wl)) begin
+        l0p_req_q  <= 1'b1;
+        l0p_wl_q   <= l0p_sw_wl;
+        l0p_prio_q <= 1'b0;
+      end else if (app_l0p_req && !(width_dis && app_l0p_wl < cur_wl)) begin
+        l0p_req_q  <= 1'b1;
+        l0p_wl_q   <= app_l0p_wl;
+        l0p_prio_q <= app_l0p_prio;
+      end else if (width_dis && l0p_en && cur_wl < cfg_wl && ltssm_state == ST_L0 && !l0p_busy && !pm_block) begin
+        l0p_req_q  <= 1'b1;
+        l0p_wl_q   <= cfg_wl;
+        l0p_prio_q <= 1'b0;
+      end
+    end
+  end
 
   // ------------------------------------------------------------------ transmit
   dllp_fc_t [2:0] init_shared;

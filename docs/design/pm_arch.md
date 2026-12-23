@@ -1,12 +1,15 @@
 # Power management (M10)
 
-How the Endpoint puts the Link into L1 and L2, what it does in D3Hot, and how it sends power management events (PME). Errors and interrupts are in [err_arch.md](err_arch.md), the LTSSM in [mac_arch.md](mac_arch.md).
+How the Endpoint puts the Link into L1 and L2, changes the Link width inside L0 (L0p), what it does in D3Hot, and how it sends power management events (PME). Errors and interrupts are in [err_arch.md](err_arch.md), the LTSSM in [mac_arch.md](mac_arch.md).
 
 ## 1. Structure
 
 | Block | File | Job | Spec |
 |---|---|---|---|
 | `p6_pm` | `rtl/ctrl/pm/p6_pm.sv` | Decides when to leave L0, runs the negotiation with DLLPs, blocks new TLPs, sends PM_PME and PME_TO_Ack | 5.2, 5.3, 5.4.1.3 |
+| `p6_l0p` | `rtl/ctrl/mac/p6_l0p.sv` | L0p: negotiation with Link Management DLLPs, training of the Lanes that come back | 4.2.6.7 |
+| `p6_tx32`, `p6_tx64` | `rtl/ctrl/mac/` | L0p: Lanes leave and join the Data Stream at an Ordered Set slot | 4.2.3.4.5, 4.2.6.7 |
+| `p6_rx_deskew` | `rtl/ctrl/mac/p6_rx_deskew.sv` | L0p: the receive side of the same | 4.2.3.2 |
 | `p6_ltssm` | `rtl/ctrl/mac/p6_ltssm.sv` | States L1 and L2 | 4.2.7.5, 4.2.7.7, 4.2.7.8 |
 | `p6_cfg` | `rtl/ctrl/cfg/p6_cfg.sv` | PowerState, PME_En, PME_Status, ASPM Control | 7.5.2, 7.5.3.7 |
 | `p6_tl_rx` | `rtl/ctrl/tl/p6_tl_rx.sv` | D3Hot: only Configuration Requests and Messages are taken | 5.3.1.4.1 |
@@ -17,7 +20,7 @@ How the Endpoint puts the Link into L1 and L2, what it does in D3Hot, and how it
 |---|---|---|
 | 10.1 | L1 by ASPM and by D3Hot | done |
 | 10.2 | D3Hot rules, PME, PME_Turn_Off, L2/L3 Ready | done |
-| 10.3 | L0p: Link width changes inside L0 | open |
+| 10.3 | L0p: Link width changes inside L0, at 32 and 64 GT/s | done |
 
 ## 3. Entry to L1 and L2
 
@@ -63,7 +66,33 @@ How the Endpoint puts the Link into L1 and L2, what it does in D3Hot, and how it
 | PM_PME | With PME_En. Sent again after 100 ms until software clears PME_Status; the Link stays in L0 for that time | 5.3.3.3 |
 | PME_Turn_Off | PM_PME is blocked, PME_TO_Ack goes out, then L2/L3 Ready | 5.3.3.4 |
 
-## 6. Verification
+## 6. L0p
+
+| Step | Fewer Lanes | More Lanes |
+|---|---|---|
+| Request | L0p Request DLLP with the width, answered with Ack or Nak | the same |
+| Transmitter | In the next Ordered Set slot: EIOS on the Lanes that go away, SKP on the others | EIEOS, TS1, TS2 on the idle Lanes while flits go on; an SDS right before a slot, then a SKP on all Lanes |
+| Receiver | Goes on with the Lanes that had a SKP | Stores the new Lanes from their first Data Stream word on and joins all of them at that slot |
+| Who starts | Both ends by themselves after the Ack | The end that asked; the other one when it sees the Lanes leave Electrical Idle |
+
+| Rule | Choice | Spec |
+|---|---|---|
+| L0p Capability | Bit 6 of symbol 4 in the TS2 of Configuration.Complete, both ways | 4.2.7.3.5 |
+| Who can ask | Software (Target Link Width), the application (`app_l0p_req`), the partner | 7.7.9.3 |
+| Refused with a Nak | Everything with L0p Enable = 0; fewer Lanes without priority while `app_l0p_nak` = 1 | 4.2.6.7 |
+| Hardware Autonomous Width Disable | Nothing narrower is asked for; a narrower Link goes back to the configured width at once | 4.2.6.7 |
+| No answer | Asked again after 2 µs, three requests at most. An EIOS on just the right Lanes counts as the Ack | 4.2.6.7 |
+| Both ask at once | Priority wins; both with priority: the lower width; none: the higher width; the same: the Downstream Port | 4.2.6.7 |
+| The Lanes do not train | Recovery after 24 ms | 4.2.6.7 |
+| EIOS on other Lanes than agreed | Recovery | 4.2.3.2 |
+| A Lane that comes back waits for the others until its FIFO is full (more skew than allowed) | Recovery | our choice |
+| Recovery | Always with the configured width | 4.2.6.7 |
+| L1 or L2 is being entered | No width change is started or answered: the partner asks again after L1. The Link leaves L1 with the configured width | our choice |
+| Present width | `link_width` and Negotiated Link Width | 7.7.9.4 |
+
+The Lane receivers count Data Blocks (32 GT/s) or words (64 GT/s) to the next slot, not flits, because the length of a flit on a Lane changes with the width.
+
+## 7. Verification
 
 | Test | Shows |
 |---|---|
@@ -71,14 +100,21 @@ How the Endpoint puts the Link into L1 and L2, what it does in D3Hot, and how it
 | `test_ltssm_low` | L1 and L2 at 2.5 and 64 GT/s: both EIOS, minimum stay, each exit, an EIOS that was not agreed |
 | `test_rx_align` | EIOS found at each bit position, both polarities, with one damaged IDL |
 | `test_core`, cases `x4_pm`, `x4_32g_pm`, `x4_64g_pm` (`pm_case.py`) | Over the link: reads and writes of both sides with pauses, L1 in between, every read checked; TLPs that show up during a negotiation; D3Hot; PME; PME_Turn_Off, L2 and a new enumeration |
+| `test_link_dll`, cases `*_l0p` | Link core with the VIP at 32 and 64 GT/s, both port types, x4 and x16: 10 to 14 width changes each, asked for by either end or both at once, while flits go both ways; every flit once and in order, no Recovery, no Nak. `x4_32g_l0p`, `x4_64g_l0p` also: lost DLLPs, priority, reserved values, wrong Lanes, no training, Recovery at a smaller width |
+| `test_core`, case `x4_64g_l0p` | Requests of software, application and Root Port under traffic; Hardware Autonomous Width Disable; L0p Enable; L1 from x1; an L0p Request that arrives just when L1 is being entered |
+| `test_tx_l0p` | `p6_tx32` and `p6_tx64` alone, 4 Lanes: 14 random width changes per run, training over up to 6 Ordered Set slots. Every Lane is decoded: complete EIEOSQ, at most 32 TS between them, SDS right before a SKP, idle Lanes idle, every flit striped over the present width |
+| `test_l0p` | The VIP against itself, x2 to x16 |
+| `dv/formal/p6_l0p.sby` | Lanes change only after an agreement, one direction at a time; the end that did not ask waits for the other one's signal; at least 16 TS2 before the SDS |
+| `dv/formal/p6_rx_deskew.sby`, task `l0p` | 4 Lanes: the Lanes in use are always logical 0 to width − 1; a Lane joins with its first Data Stream word; no word of it is lost without an error |
+| `dv/formal/p6_tx32.sby`, `p6_tx64.sby` | Unit sequencing with width changes |
 | `dv/formal/p6_pm.sby` | New TLPs are blocked during a negotiation; L1 and L2 only after the acknowledged request; L2 only after PME_TO_Ack |
 | `dv/vip/link/pm.py` | The Downstream Port. Reports a new Payload Flit during a negotiation, a request that software did not allow, and one too soon after a Nak |
 
-## 7. Gaps
+## 8. Gaps
 
 | Gap | Plan |
 |---|---|
-| L0p | Stage 10.3 |
+| L0p at 2.5 GT/s | Every request is ignored or refused there, also one with priority, which §4.2.6.7 does not allow. Not planned: the Link runs at 2.5 GT/s only during bring-up |
 | L1 PM Substates (L1.1, L1.2) | Later (needs the deep power management signals of PIPE) |
 | L2 uses P1, not P2: PCLK keeps running | P2 needs an auxiliary clock |
 | WAKE# and Beacon, PME from D3Cold | Not planned: needs auxiliary power |

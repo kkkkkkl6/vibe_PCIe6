@@ -59,8 +59,7 @@ package p6_mac_pkg;
     logic [7:0] ctrl;     // symbol 5
   } ts_t;
 
-  // LTSSM states (§4.2.6, §4.2.7). Not modeled yet: Polling.Compliance, L0s, L1, L2, Disabled,
-  // Loopback (M10 and later).
+  // LTSSM states (§4.2.6, §4.2.7). Not built: Polling.Compliance, L0s, Disabled, Loopback.
   typedef enum logic [4:0] {
     ST_DETECT_QUIET   = 5'd0,
     ST_DETECT_ACTIVE  = 5'd1,
@@ -146,6 +145,15 @@ package p6_mac_pkg;
       3'd1: os_flits64 = 10'd93;
       default: os_flits64 = 10'd46;
     endcase
+  endfunction
+
+  // What one Lane carries between two Ordered Sets of a Data Stream: Data Blocks at 32 GT/s, words of 8 symbols at
+  // 64 GT/s. L0p changes the width in L0, so the receive Lanes count this and not flits
+  function automatic logic [8:0] slot_blks32(input logic [2:0] wl);
+    slot_blks32 = 9'(14'(os_flits32(wl)) << (3'd4 - wl));
+  endfunction
+  function automatic logic [10:0] slot_words64(input logic [2:0] wl);
+    slot_words64 = 11'(15'(os_flits64(wl)) << (3'd5 - wl));
   endfunction
 
   // Presets P0-P10 / Q0-Q10 (Table 4-23); 1011b and above are Reserved
