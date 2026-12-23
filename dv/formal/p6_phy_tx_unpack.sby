@@ -1,0 +1,19 @@
+# TX gearbox, word to block (p6_phy_tx_unpack): buffer bounds, and every 16-bit unit with its idle flags leaves
+# once, unchanged, in order (one arbitrary unit tracked), in the three modes. Full proof by k-induction.
+[tasks]
+prove
+
+[options]
+prove: mode prove
+prove: depth 6
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL p6_phy_tx_unpack.sv --top p6_phy_tx_unpack
+prep -top p6_phy_tx_unpack
+
+[files]
+../../phy/rtl/pcs/p6_phy_tx_unpack.sv

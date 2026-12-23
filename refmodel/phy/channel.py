@@ -115,6 +115,32 @@ def step_response(rate: str, loss: Loss, ctle_setting: int | None = 0, span: int
     return acc[:span * OSR]
 
 
+TABLE_RATES = ("2.5", "32", "64")
+TABLE_CHANNELS = ("none", "short", "medium", "long")
+TABLE_FRAC = 28                 # table values are integers in units of 2^-28
+
+
+def table_index(rate: str, name: str, ctle_setting: int | None) -> int:
+    """Number of a step response in the file of write_tables. None: no CTLE, only stored for `none`."""
+    r, c = TABLE_RATES.index(rate), TABLE_CHANNELS.index(name)
+    if ctle_setting is None:
+        if name != "none":
+            raise ValueError("no table without CTLE for this channel")
+        return 4 * N_CTLE * len(TABLE_RATES) + r
+    return (r * len(TABLE_CHANNELS) + c) * N_CTLE + ctle_setting
+
+
+def write_tables(path) -> None:
+    """All step responses for the SystemVerilog channel model ($readmemh, 32-bit two's complement)."""
+    keys = [(r, c, g) for r in TABLE_RATES for c in TABLE_CHANNELS for g in range(N_CTLE)]
+    keys += [(r, "none", None) for r in TABLE_RATES]
+    with open(path, "w", encoding="ascii") as f:
+        for i, (r, c, g) in enumerate(keys):
+            assert table_index(r, c, g) == i
+            v = np.round(step_response(r, CHANNELS[c], g) * (1 << TABLE_FRAC)).astype(np.int64) & 0xFFFFFFFF
+            f.write("\n".join(f"{x:08x}" for x in v) + "\n")
+
+
 def pulse_response(step: np.ndarray) -> np.ndarray:
     """Response to a 1 UI pulse: step(t) - step(t - 1 UI)."""
     out = step.copy()

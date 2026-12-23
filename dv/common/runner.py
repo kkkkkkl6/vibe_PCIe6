@@ -56,6 +56,7 @@ def run_cocotb(
     build_name: str | None = None,
     extra_env: Mapping[str, str] | None = None,
     expect_tests: int | None = None,
+    plusargs: Sequence[str] = (),
 ) -> None:
     """Build `toplevel` with Verilator and run the cocotb tests in `test_module`.
     expect_tests: if given, exactly this many cocotb tests must have run (and passed)."""
@@ -97,6 +98,7 @@ def run_cocotb(
         seed=seed,
         waves=waves,
         results_xml=str(results_xml),
+        plusargs=list(plusargs),
         extra_env={"PYTHONPATH": os.pathsep.join(filter(None, [str(REPO_ROOT), os.environ.get("PYTHONPATH")])),
                    **cov_env, **(extra_env or {})},
     )

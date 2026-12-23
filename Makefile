@@ -54,7 +54,8 @@ UNITS := \
   p6_tl_cpl_track:rtl/ctrl/tl/tl.f \
   p6_tl_tx:rtl/ctrl/tl/tl.f \
   p6_tl_rx:rtl/ctrl/tl/tl.f \
-  p6_core:rtl/ctrl/top/p6_core.f
+  p6_core:rtl/ctrl/top/p6_core.f \
+  p6_phy_tx:phy/rtl/phy_tx.f
 
 # Synthesis in parts (PART = blocks, link or core), for the parallel CI jobs. Without PART: every unit.
 SYN_LINK := $(filter p6_link:%,$(UNITS))
@@ -70,7 +71,8 @@ TB_UNITS := \
   tb_8b10b:dv/test/enc8b10b/tb.f \
   tb_flit_ecc:dv/test/flit/tb.f \
   tb_vip_pipe:dv/test/vip/tb.f \
-  tb_err:dv/test/err/tb.f
+  tb_err:dv/test/err/tb.f \
+  tb_phy_lane:dv/phy/tb_phy_lane.f
 
 # SymbiYosys jobs (.sby files).
 FORMAL_JOBS := \
@@ -93,7 +95,8 @@ FORMAL_JOBS := \
   dv/formal/p6_tl_arb.sby \
   dv/formal/p6_tl_fc_tx.sby \
   dv/formal/p6_tl_fc_rx.sby \
-  dv/formal/p6_tl_ring.sby
+  dv/formal/p6_tl_ring.sby \
+  dv/formal/p6_phy_tx_unpack.sby
 
 # All SystemVerilog files checked by Verible (generated register blocks excepted).
 SV_FILES = $(shell find rtl phy dv \( -name '*.sv' -o -name '*.svh' \) -not -path '*/cfg/gen/*' 2>/dev/null)

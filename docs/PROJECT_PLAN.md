@@ -252,7 +252,7 @@ The PHY turns the MAC's parallel bytes into PAM4 symbols on the wire and back ag
 
 ```
 p6phy_top                        N lanes + shared control                                       (PH6)
-├─ phy_pipe_if                   PIPE PHY side                                                   (PH2)
+├─ phy_pipe_if                   PIPE PHY side                                                   (PH4)
 ├─ phy_mcu                       PHY CPU subsystem, shared by all lanes (§6.4)                    (PH5)
 │  ├─ ibex_core         RTL      RISC-V RV32IMC CPU (open-source, from lowRISC)
 │  ├─ phy_imem/dmem     RTL      instruction RAM (firmware image) + data RAM
@@ -408,9 +408,9 @@ These run alongside the controller milestones. Only PH6 needs the controller (M8
 |---|---|---|---|
 | PH0 | PHY architecture doc: PIPE signal list (both sides), fixed-point formats, `OSR`, channel parameters | Doc reviewed; PIPE interface frozen for v1 | ✅ |
 | PH1 | Python reference models: PAM4 level map, channel FIR, CTLE, fixed-point FFE/DFE, LMS, CDR; eye and BER plots | With AWGN only, measured PAM4 symbol error rate matches the textbook formula; FFE+DFE open the eye on a lossy channel | ✅ |
-| PH2 | TX PCS + TX FFE (RTL), TX driver + channel (models), ideal RX slicer; channel knobs from cocotb | TX output matches the Python model sample by sample; zero errors on a clean channel; with AWGN, BER follows the PH1 curve | ⬜ |
+| PH2 | TX PCS + TX FFE (RTL), TX driver + channel (models), ideal RX slicer; channel knobs from cocotb | TX output matches the Python model sample by sample; zero errors on a clean channel; with AWGN, BER follows the PH1 curve | ✅ |
 | PH3 | RX AFE (model), RX DSP + CDR + RX PCS (RTL), fixed taps | On a lossy channel with hand-set taps, the CDR locks (incl. ppm offset) and BER meets target; DSP matches the Python model bit for bit | ⬜ |
-| PH4 | Adaptation engines (LMS, CTLE choice), figure of merit, eye monitor, PHY registers, `phy_ctrl`; PIPE MAC agent + register agent in the testbench | With the **testbench** running the sequences through the registers, adaptation converges from reset on a set of channels and the figure of merit ranks presets the same way as the Python model | ⬜ |
+| PH4 | Adaptation engines (LMS, CTLE choice), figure of merit, eye monitor, PHY registers, `phy_ctrl`, `phy_pipe_if` (PIPE handshakes and message bus); PIPE MAC agent + register agent in the testbench | With the **testbench** running the sequences through the registers, adaptation converges from reset on a set of channels and the figure of merit ranks presets the same way as the Python model | ⬜ |
 | PH5 | CPU subsystem (Ibex, memories, timer, interrupts) + firmware: calibration, adaptation, EQ evaluation, rate change | Firmware host unit tests pass; in simulation the **firmware** runs the same PH4 tests and gets the same results; every sequence fits its time budget (e.g. preset evaluation under 2 ms) | ⬜ |
 | PH6 | **Full link:** our MAC ↔ our PHY ↔ channel ↔ our PHY ↔ our MAC (x1, x4), firmware in control | Link trains 2.5 → 64 GT/s with real EQ phases; traffic stays correct; FEC corrections and replays track the channel noise setting | ⬜ |
 | PHY TB | Grows with each milestone: block benches + PRBS lane bench (PH2), RX/CDR checks (PH3), PIPE MAC agent + register agent (PH4), firmware-in-the-loop (PH5), full-link bench reusing the controller VIP (PH6) | Each checker has a test that injects the violation and sees it caught | ⬜ |

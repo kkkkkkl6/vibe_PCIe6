@@ -45,8 +45,15 @@ def legal(c: Coeffs, fs: int = FS, lf: int = LF) -> bool:
             and c.c0 - abs(c.cm1) + abs(c.cm2) - abs(c.cp1) >= lf)
 
 
-def ffe(sym: np.ndarray, c: Coeffs) -> np.ndarray:
-    """DAC codes for symbol values sym. Symbols before the start and after the end count as 0."""
+def ffe(sym: np.ndarray, c: Coeffs, idle: np.ndarray | None = None) -> np.ndarray:
+    """DAC codes for symbol values sym. Symbols before the start and after the end count as 0.
+
+    idle marks symbols in Electrical Idle: they count as 0 for their neighbors, and their own code is 0
+    (no differential voltage, not even a pre- or post-cursor of a symbol next to them).
+    """
+    if idle is not None:
+        idle = np.asarray(idle, dtype=bool)
+        return np.where(idle, 0, ffe(np.where(idle, 0, sym), c))
     s = np.concatenate(([0], np.asarray(sym, dtype=np.int64), [0, 0]))
     n = len(sym)
     return c.cm2 * s[3:n + 3] + c.cm1 * s[2:n + 2] + c.c0 * s[1:n + 1] + c.cp1 * s[0:n]

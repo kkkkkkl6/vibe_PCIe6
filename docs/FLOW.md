@@ -14,6 +14,7 @@ How a feature goes from the spec to checked RTL, where every kind of file lives,
 | `fw/` | PHY firmware | C |
 | `dv/test/` | **All tests**, one folder per block or area (§3) | Python (cocotb / pytest), small SV wrappers |
 | `dv/vip/` | Verification IP used by the tests: link partner, link channel, PIPE agents | Python (cocotb, pyuvm) |
+| `dv/phy/` | PHY testbench parts: channel model, PRBS generator and checker, lane bench | SV (simulation only) |
 | `dv/formal/` | Formal proof setups (`.sby`) and wrappers | SymbiYosys config, SV |
 | `dv/common/` | Test helpers: `runner.py` builds and runs a cocotb test from pytest; `spec.py` finds the local spec | Python |
 | `dv/cov/` | Coverage: legal transitions of the state machines, list of protocol cases, exceptions with their reasons (§5) | Python, YAML |
@@ -58,6 +59,7 @@ All tests are in `dv/test/`, one folder per block or area. Every file named `tes
 | `err/` | Error collection with the AER registers against `refmodel/aer.py` (Figure 6-2): random errors, masks, severities and enables; the flit error log and its counters | `p6_err` + `p6_cfg`, `p6_flit_log` | Block test |
 | `intr/` | Interrupts against a model: INTx, MSI, MSI-X with random levels, masks and enables; the MSI-X Table | `p6_intr` | Block test |
 | `pm/` | Power management against the negotiation rules: L1 and L2 entry, Nak, interruptions, PME | `p6_pm` | Block test |
+| `phy/` | The PHY transmit path against `refmodel/phy/`, every symbol; the lane bench of `dv/phy/` (PRBS, driver and channel models): models against Python, error rate against theory, every channel knob | `p6_phy_tx`, `tb_phy_lane` | Block test, lane bench |
 | `core/` | The Endpoint core with the VIP Root Complex over PIPE: enumeration, 1,000 random reads / writes with a scoreboard, error and back-pressure cases, Recovery during traffic, Hot Reset (registers reset, enumeration again), traffic at 32 and 64 GT/s with CRC errors and at FBER 1e-4, error matrix (`err_matrix.py`), capabilities (`caps_case.py`), interrupts (`intr_case.py`), DMA by the application in every case. `app_agent.py` plays the application (memory behind the BARs) | `p6_core` | Integration test |
 
 **What a test is made of**
