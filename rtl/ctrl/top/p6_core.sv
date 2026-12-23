@@ -72,6 +72,9 @@ module p6_core
     output logic [13:0]              app_cpl_tmo_tag,
     // interrupt sources of the application (levels): INTx, MSI or MSI-X, as software enables
     input  logic [NUM_IRQ-1:0]       app_irq,
+    // power management: a wake-up event of the application (pulse); the Function is in D3Hot
+    input  logic                     app_pme,
+    output logic                     pm_d3,
     // application RX
     output logic                     app_rx_valid,
     input  logic                     app_rx_ready,
@@ -122,6 +125,10 @@ module p6_core
   logic [31:0] rx_ofc;
   logic [6*32-1:0] remote_fc;
   logic ev_replay_tmo, ev_rx_err;
+  // power management
+  logic pm_block, pm_dllp_ov, pm_dllp_take, pm_wake, retry_empty, rx_dllp_valid;
+  logic [31:0] pm_dllp;
+  logic [1:0] pm_low, flit_phase;
   // for the configuration space
   logic eq_byp_dis, eq_noeq_dis;
   link_sts_t link_sts;
@@ -189,6 +196,14 @@ module p6_core
       .retrain_req         (retrain_req),
       .speed_req           (speed_req),
       .hot_reset_req       (1'b0),   // an Endpoint only receives Hot Reset
+      .pm_block            (pm_block),
+      .pm_dllp_ov          (pm_dllp_ov),
+      .pm_dllp             (pm_dllp),
+      .pm_dllp_take        (pm_dllp_take),
+      .pm_low              (pm_low),
+      .pm_wake             (pm_wake),
+      .retry_empty         (retry_empty),
+      .rx_dllp_valid       (rx_dllp_valid),
       .ltssm_state         (ltssm_state),
       .link_up             (link_up),
       .hot_reset           (hot_reset),
@@ -199,7 +214,7 @@ module p6_core
       .rx_inverted         (),
       .dl_state            (dl_state),
       .dl_up               (dl_up),
-      .flit_phase          (),
+      .flit_phase          (flit_phase),
       .remote_feature_valid(),
       .remote_feature      (),
       .remote_fc           (remote_fc),
@@ -264,7 +279,7 @@ module p6_core
   logic [15:0] cfg_dest;
   logic [8:0] cfg_seg;
   logic [7:0] own_seg;
-  logic rd_pending, cto_dis;
+  logic rd_pending, cto_dis, aspm_l1, pme_en, pme_sts;
   err_regs_t err_regs;
   err_set_t  err_set;
   tlp_err_t  tlp_err;
@@ -305,6 +320,11 @@ module p6_core
       .flog_o       (flog_ctl),
       .eq_byp_dis_o (eq_byp_dis),
       .eq_noeq_dis_o(eq_noeq_dis),
+      .d3_o         (pm_d3),
+      .aspm_l1_o    (aspm_l1),
+      .pme_en_o     (pme_en),
+      .pme_sts_o    (pme_sts),
+      .pme_set_i    (app_pme),
       .tx_pending_i (rd_pending),
       .err_regs_o   (err_regs),
       .err_set_i    (err_set),
@@ -409,18 +429,67 @@ module p6_core
     drs_hdr.addr = {32'h0000_0001, 32'h0800_0000};        // Vendor ID 0001h, Subtype 08h (Figure 2-52)
   end
 
-  // order of the core's Posted TLPs: DRS, error messages, interrupts
-  assign msg_ready = cp_ready && drs_q;
-  assign irq_ready = cp_ready && drs_q && !msg_valid;
-
-  // ------------------------------------------------------------------ transmit
   logic ic_valid, ic_ready;
   tl_hdr_t ic_hdr;
   logic [63:0] ic_data;
+
+  // ------------------------------------------------------------------ power management
+  // In D3Hot the Function sends no Requests of its own but PM_PME and error messages (§5.3.1.4.1)
+  logic pm_msg_valid, pm_msg_ready, pm_msg_ack, pm_nak, turn_off, tx_pending, max_ok, app_go, irq_go;
+  tl_hdr_t pm_hdr;
+  assign app_go = !pm_d3 || !app_tx_sop;
+  assign irq_go = irq_valid && !pm_d3;
+  p6_pm #(
+      .FAST_SIM(FAST_SIM)
+  ) u_pm (
+      .clk            (pclk),
+      .rst_n          (tl_rst_n),
+      .rate_i         (rate),
+      .in_l0_i        (ltssm_state == ST_L0),
+      .in_low_i       (ltssm_state inside {ST_L1, ST_L2}),
+      .normal_i       (flit_phase == 2'd2 && dl_state == 3'd4),
+      .tl_pend_i      (tx_pending || ic_valid || !drs_q || msg_valid || irq_go || (app_tx_valid && app_go)),
+      .retry_empty_i  (retry_empty),
+      .credits_ok_i   (max_ok),
+      .rx_dllp_valid_i(rx_dllp_valid),
+      .rx_dllp_i      (rx_ofc[31:24]),
+      .dllp_take_i    (pm_dllp_take),
+      .block_o        (pm_block),
+      .dllp_ov_o      (pm_dllp_ov),
+      .dllp_o         (pm_dllp),
+      .low_o          (pm_low),
+      .wake_o         (pm_wake),
+      .aspm_l1_i      (aspm_l1),
+      .d3_i           (pm_d3),
+      .pme_en_i       (pme_en),
+      .pme_sts_i      (pme_sts),
+      .nak_i          (pm_nak),
+      .turn_off_i     (turn_off),
+      .msg_valid_o    (pm_msg_valid),
+      .msg_ready_i    (pm_msg_ready),
+      .msg_ack_o      (pm_msg_ack)
+  );
+  // PM_PME: to the Root Complex. PME_TO_Ack: gathered and routed to the Root Complex (Table 2-23)
+  always_comb begin
+    pm_hdr = '0;
+    pm_hdr.kind = K_MSG;
+    pm_hdr.tlp_type = pm_msg_ack ? TLP_MSG_GATHER : TLP_MSG_RC;
+    pm_hdr.tag = pm_msg_ack ? 14'h1B : 14'h18;
+  end
+
+  // order of the core's Posted TLPs: DRS, error messages, power management, interrupts
+  assign msg_ready = cp_ready && drs_q;
+  assign pm_msg_ready = cp_ready && drs_q && !msg_valid;
+  assign irq_ready = cp_ready && drs_q && !msg_valid && !pm_msg_valid && !pm_d3;
+
+  // ------------------------------------------------------------------ transmit
   dllp_fc_t [2:0] init_shared;
   assign init_shared[0] = remote_fc[32*3+:32];
   assign init_shared[1] = remote_fc[32*4+:32];
   assign init_shared[2] = remote_fc[32*5+:32];
+
+  logic tx_app_ready;
+  assign app_tx_ready = tx_app_ready && app_go;
 
   // memory reads of the application, until they are completed or time out
   logic rd_free, rd_take, rd_sent, cpl_chk, cpl_ok;
@@ -455,8 +524,8 @@ module p6_core
       .own_id_i      (own_id),
       .own_seg_i     (own_seg),
       .bme_i         (bme),
-      .app_valid_i   (app_tx_valid),
-      .app_ready_o   (app_tx_ready),
+      .app_valid_i   (app_tx_valid && app_go),
+      .app_ready_o   (tx_app_ready),
       .app_sop_i     (app_tx_sop),
       .app_eop_i     (app_tx_eop),
       .app_hdr_i     (app_tx_hdr),
@@ -469,10 +538,10 @@ module p6_core
       .ic_ready_o    (ic_ready),
       .ic_hdr_i      (ic_hdr),
       .ic_data_i     (ic_data),
-      .cp_valid_i    (!drs_q || msg_valid || irq_valid),
+      .cp_valid_i    (!drs_q || msg_valid || pm_msg_valid || irq_go),
       .cp_ready_o    (cp_ready),
-      .cp_hdr_i      (!drs_q ? drs_hdr : msg_valid ? cp_hdr : irq_hdr),
-      .cp_data_i     ((!drs_q || msg_valid) ? 32'd0 : irq_data),
+      .cp_hdr_i      (!drs_q ? drs_hdr : msg_valid ? cp_hdr : pm_msg_valid ? pm_hdr : irq_hdr),
+      .cp_data_i     ((!drs_q || msg_valid || pm_msg_valid) ? 32'd0 : irq_data),
       .fc_init_i     (dl_up),
       .fc_init_val_i (init_shared),
       .fc_upd_valid_i(rx_upd_valid),
@@ -483,7 +552,9 @@ module p6_core
       .tx_tlp_valid_o(tx_tlp_valid),
       .tx_tlp_o      (tx_tlp),
       .tx_tlp_ready_i(tx_tlp_ready),
-      .pending_o     (),
+      .pending_o     (tx_pending),
+      .max_ok_o      (max_ok),
+      .mps_i         (mps),
       .sent_o        (tx_tlp_count)
   );
   /* verilator lint_on PINCONNECTEMPTY */
@@ -525,6 +596,9 @@ module p6_core
       .cfg_wdata_o   (cfg_wdata),
       .cfg_dest_o    (cfg_dest),
       .cfg_seg_o     (cfg_seg),
+      .d3_i          (pm_d3),
+      .pm_nak_o      (pm_nak),
+      .turn_off_o    (turn_off),
       .cfg_go_i      (drs_q),
       .cfg_ack_i     (cfg_ack),
       .cfg_rdata_i   (cfg_rdata),

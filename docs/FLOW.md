@@ -55,6 +55,7 @@ All tests are in `dv/test/`, one folder per block or area. Every file named `tes
 | `cfg/` | The configuration space against golden values written from §7.5 (every DW of the 4 KB space, RW / RO / RW1C, BAR masks, Bus / Device Number capture) | `p6_cfg` | Block test |
 | `err/` | Error collection with the AER registers against `refmodel/aer.py` (Figure 6-2): random errors, masks, severities and enables; the flit error log and its counters | `p6_err` + `p6_cfg`, `p6_flit_log` | Block test |
 | `intr/` | Interrupts against a model: INTx, MSI, MSI-X with random levels, masks and enables; the MSI-X Table | `p6_intr` | Block test |
+| `pm/` | Power management against the negotiation rules: L1 and L2 entry, Nak, interruptions, PME | `p6_pm` | Block test |
 | `core/` | The Endpoint core with the VIP Root Complex over PIPE: enumeration, 1,000 random reads / writes with a scoreboard, error and back-pressure cases, Recovery during traffic, Hot Reset (registers reset, enumeration again), traffic at 32 and 64 GT/s with CRC errors and at FBER 1e-4, error matrix (`err_matrix.py`), capabilities (`caps_case.py`), interrupts (`intr_case.py`), DMA by the application in every case. `app_agent.py` plays the application (memory behind the BARs) | `p6_core` | Integration test |
 
 **What a test is made of**

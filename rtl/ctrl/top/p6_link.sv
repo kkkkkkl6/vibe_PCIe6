@@ -68,6 +68,15 @@ module p6_link
     input  logic                     retrain_req,    // go to Recovery (Retrain Link or similar)
     input  logic                     speed_req,      // go to the highest common rate (level)
     input  logic                     hot_reset_req,  // Downstream Port: Hot Reset
+    // power management (p6_pm)
+    input  logic                     pm_block,       // no new Payload Flit
+    input  logic                     pm_dllp_ov,     // pm_dllp goes out instead of the DLLP of p6_dll
+    input  logic [31:0]              pm_dllp,
+    output logic                     pm_dllp_take,
+    input  logic [1:0]               pm_low,         // {L2, L1}: enter it
+    input  logic                     pm_wake,        // leave L1
+    output logic                     retry_empty,    // every Payload Flit is acknowledged
+    output logic                     rx_dllp_valid,  // a DLLP arrived, in rx_ofc
     // status
     output ltssm_t                   ltssm_state,
     output logic                     link_up,
@@ -147,6 +156,8 @@ module p6_link
       .retrain         (retrain),
       .speed_req       (speed_req),
       .hot_reset_req   (hot_reset_req),
+      .low_req         (pm_low),
+      .low_wake        (pm_wake),
       .idle_hs         (idle_hs),
       .hot_reset       (hot_reset),
       .eq_block        (eq_block),
@@ -191,7 +202,8 @@ module p6_link
   p6_idle_flit u_idle (.tail_o(idle_tail));
 
   logic [31:0] dllp, rx_dllp;
-  logic dllp_take, rx_dllp_valid, rx_fi2, dl_active;
+  logic dllp_take, rx_fi2, dl_active;
+  assign pm_dllp_take = dllp_take;
 
   p6_flit_link #(
       .DEPTH         (RETRY_DEPTH),
@@ -210,13 +222,14 @@ module p6_link
       .tx_flit_o        (tx_flit),
       .rx_flit_valid_i  (rx_flit_valid),
       .rx_flit_i        (rx_flit),
-      .tx_tlp_valid_i   (tx_tlp_valid),
+      .tx_tlp_valid_i   (tx_tlp_valid && !pm_block),
+      .retry_empty_o    (retry_empty),
       .tx_tlp_i         (tx_tlp),
       .tx_tlp_ready_o   (tx_tlp_ready),
       .rx_tlp_valid_o   (rx_tlp_valid),
       .rx_tlp_ready_i   (rx_tlp_ready),
       .rx_tlp_o         (rx_tlp),
-      .dllp_i           (dllp),
+      .dllp_i           (pm_dllp_ov ? pm_dllp : dllp),
       .dllp_take_o      (dllp_take),
       .dl_active_i      (dl_active),
       .rx_dllp_valid_o  (rx_dllp_valid),
@@ -258,7 +271,7 @@ module p6_link
       .rst_n                 (srst_n),
       .link_up_i             (link_up && dll_go_q),
       .dllp_o                (dllp),
-      .dllp_take_i           (dllp_take),
+      .dllp_take_i           (dllp_take && !pm_dllp_ov),
       .rx_dllp_valid_i       (rx_dllp_valid),
       .rx_dllp_i             (rx_dllp),
       .rx_fi2_i              (rx_fi2),

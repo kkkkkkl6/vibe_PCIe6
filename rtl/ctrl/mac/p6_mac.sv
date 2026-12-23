@@ -70,6 +70,8 @@ module p6_mac
     input  logic                     retrain,        // go to Recovery (REPLAY_NUM rollover, Retrain Link, ...)
     input  logic                     speed_req,      // go to the highest common rate (level)
     input  logic                     hot_reset_req,  // Downstream Port: Hot Reset
+    input  logic [1:0]               low_req,        // {L2, L1}: both ends agreed to enter it
+    input  logic                     low_wake,       // leave L1
     output logic                     idle_hs,        // pulse: entering Configuration.Idle / Recovery.Idle
     output logic                     hot_reset,      // LTSSM in Hot Reset
     output logic                     eq_block,       // Downstream Port: equalization is still to be done, no DLLP
@@ -161,12 +163,23 @@ module p6_mac
   logic pol_en, pol_clr;
   logic [NL-1:0] ln_idle, ln_ts_valid, ln_wvalid, ln_skp, ln_marker, ln_cerr;
   ts_t [NL-1:0] ln_ts;
-  logic [NL-1:0] ln_locked, raw_valid;
+  logic [NL-1:0] ln_locked, raw_valid, ln_eios, ei_raw;
   logic [NL-1:0][63:0] raw_word;
   sym_t [NL-1:0][7:0] ln_word;
   logic [NL-1:0][6:0] ln_stamp;
 
   for (genvar l = 0; l < int'(NL); l++) begin : g_rx
+    /* verilator lint_off PINCONNECTEMPTY */
+    p6_sync_2ff #(
+        .RESET_VALUE(1'b1)
+    ) u_ei (
+        .clk   (pclk),
+        .rst_n (srst_n),
+        .d_i   (rx_elec_idle[l]),
+        .q_o   (ei_raw[l]),
+        .meta_o()
+    );
+    /* verilator lint_on PINCONNECTEMPTY */
     p6_rx_lane u_lane (
         .clk         (pclk),
         .rst_n       (srst_n),
@@ -181,6 +194,7 @@ module p6_mac
         .idle_o      (ln_idle[l]),
         .locked_o    (ln_locked[l]),
         .inverted_o  (rx_inverted[l]),
+        .eios_o      (ln_eios[l]),
         .code_err_o  (ln_cerr[l]),
         .raw_valid_o (raw_valid[l]),
         .raw_word_o  (raw_word[l]),
@@ -386,7 +400,10 @@ module p6_mac
       .rate_ok_i     (rate_ok),
       .tx_idle_i     (tx_quiet),
       .rx_idle_i     (ln_idle),
-      .rx_eios_i     (hs_eios & {NL{hs}}),
+      .rx_eios_i     (hs ? hs_eios : ln_eios),
+      .ei_raw_i      (ei_raw),
+      .low_i         (low_req),
+      .wake_i        (low_wake),
       .ts_valid_i    (rx_ts_valid),
       .ts_i          (rx_ts),
       .deskew_ok_i   (deskew_ok),

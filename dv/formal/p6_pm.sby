@@ -1,0 +1,18 @@
+# Power management controller (p6_pm): new TLPs are blocked during a negotiation, L1 and L2 are asked for only after the
+# request was acknowledged, L2/L3 Ready only after PME_TO_Ack, an interrupted negotiation is started again.
+# Full proof by k-induction.
+[options]
+mode prove
+depth 6
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL -G FAST_SIM=1 p6_fields_pkg.sv p6_pm.sv --top p6_pm
+prep -top p6_pm
+
+[files]
+../../rtl/ctrl/common/p6_fields_pkg.sv
+../../rtl/ctrl/pm/p6_pm.sv

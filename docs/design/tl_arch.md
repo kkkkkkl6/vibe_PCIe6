@@ -116,6 +116,7 @@ All signals are on PCLK. A TLP is one or more beats; the header is valid with th
 | Request without the OHC its type requires (Cfg without OHC-A3) | UR | 2.2.1.2 |
 | Memory request inside BAR4 | 1 or 2 DW: MSI-X registers of the core. Longer: UR | 7.7.2 |
 | Completion that matches no outstanding read | Dropped. Error: Unexpected Completion | 2.3.2 |
+| Memory request in D3Hot | UR | 5.3.1.4.1 |
 | Memory request outside the BARs (whole request inside one BAR), or Memory Space Enable Clear | UR: Cpl with UR status for a read, dropped for a write (`ev_ur`) | 2.3.1 |
 | Cfg Type 0 to a Function other than 0 | UR | 2.3.1 |
 | Any other request type (I/O, AtomicOps, MRdLk, Cfg Type 1, DMWr, ...) | UR. The completion of a MRdLk is a CplLk; Byte Count of an AtomicOp is its operand size, of a MRdLk that of the read, of the others 4 | 2.3.1, 6.5.2, 2.2.9 |
@@ -134,7 +135,7 @@ The registers are described in SystemRDL (`defs/regs/p6_cfg.rdl`) and generated 
 | Offset | Structure | Contents in M7 |
 |---|---|---|
 | 00h–3Fh | Type 0 header | IDs (parameters), Command (MSE, BME, Parity Error Response, SERR# Enable, INTx Disable), Status (Capabilities List, error bits RW1C), Class Code, Header Type 00h, BAR0/1 = 64-bit prefetchable memory (2^`BAR0_BITS` bytes), BAR2 = 32-bit memory (2^`BAR2_BITS` bytes), BAR4 = 32-bit memory, 4 KB, for the MSI-X structures, BAR3, BAR5 and Expansion ROM not implemented, Capabilities Pointer 40h, Interrupt Pin 1 (INTA) |
-| 40h | Power Management Capability | Version 011b, D0 / D3hot only, No_Soft_Reset = 1, PowerState field: writes of D1 / D2 are discarded (§7.5.2.2). Power behaviour comes in M10 |
+| 40h | Power Management Capability | Version 011b, D0 / D3hot only, No_Soft_Reset = 1, PowerState field: writes of D1 / D2 are discarded (§7.5.2.2). PME from D0 and D3hot. See [pm_arch.md](pm_arch.md) |
 | 50h | PCI Express Capability | Version 2, Endpoint, Flit Mode Supported; Device Capabilities (MPS 512 B, Extended Tag, Role-Based Error Reporting); Device Control / Status (MPS, MRRS, Extended Tag Enable, error enables and status); Link Capabilities / Status (Max Link Speed 64 GT/s, current speed, width); Device Capabilities 2 (10-bit tags, Completion Timeout Disable); Device Control 2 (10-Bit Tag Requester Enable, Completion Timeout Disable); Link Capabilities 2 (2.5, 32, 64 GT/s); Link Control 2 (Target Link Speed 64 GT/s, not used by the LTSSM yet); Link Status 2 (Flit Mode Status) |
 | 90h, B0h | MSI, MSI-X | [err_arch.md](err_arch.md) §7 |
 | 100h | Advanced Error Reporting | [err_arch.md](err_arch.md) §5 |
@@ -176,7 +177,6 @@ The TL block tests and the core tests are built with `P6_CHECKS` defined and `--
 
 | Gap | Why / plan |
 |---|---|
-| Power management messages have no effect yet | M10 |
 | Merged credits (Table 3-2 rows 5–8) and dedicated credits not used | P2; flagged on `ev_fc_err` |
 | TX packs one TLP segment, at most 16 DW, per clock, and the application interface is 16 DW wide. x16 at 64 GT/s needs 30 DW per clock, so about half of the flit is NOPs | Kept at 16 DW for now (project decision); full rate needs a wider application interface. Receive keeps up with the line |
 | Receive rings are flip-flops (`p6_core` about 1.3M cells) | SRAM macros at sign-off (M11) |

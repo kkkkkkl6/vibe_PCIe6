@@ -81,6 +81,9 @@ async def fc_tx_vs_model(dut):
         return (m.limit + step) % mod
 
     checks = sends = stalls = 0
+    max_d = rng.choice([8, 16, 32])
+    dut.max_d_i.value = max_d
+    bigs = {True: 0, False: 0}
     for cyc in range(int(os.environ.get("FC_CYCLES", "20000"))):
         need = [rng.choice([0, 1, 2, 3, 4, 5, 8, 32, rng.randint(0, 256)]) for _ in range(3)]
         dut.need_d_i.value = need[0] | need[1] << 9 | need[2] << 18
@@ -95,6 +98,10 @@ async def fc_tx_vs_model(dut):
             checks += 1
             if not exp:
                 stalls += 1
+        # credits for the largest TLP of every type (NP: a memory read, no data)
+        big = all(model[(c, "H")].can_send(1) and model[(c, "D")].can_send(0 if c == 1 else max_d) for c in range(3))
+        assert bool(int(dut.max_ok_o.value)) == big, f"cycle {cyc}: max_ok {int(dut.max_ok_o.value)}, model {big}"
+        bigs[big] += 1
         await RisingEdge(dut.clk)
         # drive this clock's actions (seen at the next edge); the model follows the same order:
         # updates and the consume both act on the state before the edge
@@ -133,6 +140,7 @@ async def fc_tx_vs_model(dut):
         dut.need_d_i.value = need[0] | need[1] << 9 | need[2] << 18
         await RisingEdge(dut.clk)
     assert sends > 1000 and stalls > 100, (sends, stalls)
+    dut._log.info("max_ok %s", bigs)
     assert int(dut.fc_err_o.value) == 0
     dut._log.info("%d gate checks, %d TLPs sent, %d stalled checks", checks, sends, stalls)
 

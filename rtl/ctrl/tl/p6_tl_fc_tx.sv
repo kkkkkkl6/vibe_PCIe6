@@ -23,6 +23,8 @@ module p6_tl_fc_tx
     output logic [2:0]           ok_o,
     input  logic                 consume_i,
     input  logic [1:0]           consume_class_i,
+    input  logic [8:0]           max_d_i,       // data credits of a TLP of Max_Payload_Size
+    output logic                 max_ok_o,      // the largest TLP of every type could go (§5.4.1.3.1, entry to L1)
     output logic                 inited_o,
     output logic                 fc_err_o       // pulse: a merged or scaled-mismatch FC value
 );
@@ -87,6 +89,15 @@ module p6_tl_fc_tx
           ok_o[c] = 1'b0;
       end
     end
+  end
+
+  // NP TLPs of the application have no data (memory reads)
+  always_comb begin
+    max_ok_o = inited_q;
+    for (int i = 0; i < 6; i++)
+      if (!gate(limit_q[i], cons_q[i], charge(rem_q[i], !i[0] ? 9'd1 : i == 3 ? 9'd0 : max_d_i), i[0],
+                scale_q[i], inf_q[i]))
+        max_ok_o = 1'b0;
   end
 
   // received UpdateFC: kind 8h P, 9h NP, Ah Cpl; only the shared ones count (dedicated is Zero)

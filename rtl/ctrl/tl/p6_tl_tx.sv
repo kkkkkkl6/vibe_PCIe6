@@ -63,6 +63,8 @@ module p6_tl_tx
     output logic [8*236-1:0]       tx_tlp_o,
     input  logic                   tx_tlp_ready_i,
     // status
+    input  logic [2:0]             mps_i,         // Max_Payload_Size
+    output logic                   max_ok_o,      // credits for the largest TLP of every type
     output logic                   pending_o,     // TLPs waiting
     output logic [31:0]            sent_o         // TLPs sent (wraps)
 );
@@ -350,6 +352,8 @@ module p6_tl_tx
       .ok_o           (fc_ok),
       .consume_i      (consume),
       .consume_class_i(consume_class),
+      .max_d_i        (9'd8 << mps_i),
+      .max_ok_o       (max_ok_o),
       .inited_o       (fc_inited),
       .fc_err_o       (fc_err_o)
   );

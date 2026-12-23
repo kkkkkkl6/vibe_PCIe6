@@ -9,6 +9,7 @@
 //   invert_i:  lane polarity inversion (§4.2.5.5), applied before the search
 //   unlock_i:  drop lock (too many 8b/10b errors, polarity change)
 //   idle_i:    this word is Electrical Idle: drop lock
+//   eios_o:    found here, before the 8b/10b decoder: Electrical Idle follows it and empties the pipeline
 //   off_o:     bit offset of code_o in {current word, previous word} (code_o starts at bit off_o
 //              of the previous word); used to time-stamp symbols for lane deskew
 module p6_rx_align (
@@ -22,6 +23,7 @@ module p6_rx_align (
     output logic        valid_o,
     output logic [79:0] code_o,     // 8 symbols, symbol j = code_o[10*j +: 10]
     output logic [ 6:0] off_o,
+    output logic        eios_o,     // pulse: an EIOS (COM and at least two of its three IDL, §4.2.5.3)
     output logic        locked_o
 );
 
@@ -63,6 +65,21 @@ module p6_rx_align (
       end
     end
   end
+  // EIOS (Table 4-31): K28.5 K28.3 K28.3 K28.3. Each of these codes turns the running disparity round
+  localparam logic [9:0] COM_N = 10'h17C, IDL_N = 10'h33C;  // RD-, bit 0 = a
+  logic eios;
+  always_comb begin
+    eios = 1'b0;
+    for (int k = 0; k < 80; k++) begin
+      logic c, inv;
+      logic [2:0] idl;
+      inv = cat[k+:10] == ~COM_N;
+      c = inv || cat[k+:10] == COM_N;
+      for (int i = 0; i < 3; i++) idl[i] = cat[k+10*(i+1)+:10] == ((inv ^ (i != 1)) ? ~IDL_N : IDL_N);
+      if (c && phase_q == 4'(k % 10) && (&idl[1:0] || &idl[2:1] || (idl[0] && idl[2]))) eios = 1'b1;
+    end
+  end
+
   assign wrong = off_sym && !at_sym && mis_q && mis_ph_q == off_ph;
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -74,10 +91,12 @@ module p6_rx_align (
       mis_q    <= 1'b0;
       mis_ph_q <= '0;
       valid_o  <= 1'b0;
+      eios_o   <= 1'b0;
       code_o   <= '0;
       off_o    <= '0;
     end else begin
       valid_o <= 1'b0;
+      eios_o  <= valid_i && locked_q && eios;
       if (unlock_i) locked_q <= 1'b0;
       if (!locked_q || unlock_i) mis_q <= 1'b0;
       if (valid_i) begin

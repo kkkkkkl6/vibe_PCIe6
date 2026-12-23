@@ -125,6 +125,7 @@ class FlitLink:
                           replay_timeouts=0, discarded=0, protocol_errors=0, rollovers=0, seq_timeouts=0,
                           idle_handshakes=0, blind=0)
         self.late_nak = False
+        self.pm = None              # optional power manager (pm.py)
         self.link_up = False
         self.in_l0 = False
         self._reset()
@@ -246,6 +247,10 @@ class FlitLink:
             kind, shared = FC_TYPES[i % 3], i >= 3
             table = _INIT1 if self.dl == DL_INIT1 else _INIT2
             return self._dllp_fc(table[kind], shared, self.cfg.init_fc(kind, shared))
+        if self.dl == DL_ACTIVE and self.pm is not None:
+            v = self.pm.dllp()
+            if v is not None:
+                return v
         if self.dl == DL_ACTIVE and self.dllp_active:
             return self.dllp_active()
         return 0  # NOP2
@@ -259,6 +264,9 @@ class FlitLink:
                     self.remote_feature = f["feature_support"]
                 if f["feature_ack"]:
                     self._dl_goto(DL_INIT1)
+            return
+        if self.pm is not None and b[0] in (0x20, 0x21, 0x23) and self.dl == DL_ACTIVE:
+            self.pm.rx_dllp(b[0])
             return
         kind = b[0] >> 4
         if kind in _KIND_TYPE:

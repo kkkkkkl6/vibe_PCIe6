@@ -4,7 +4,7 @@ One tick = 4 ns = one Symbol time at 2.5 GT/s. Each tick at 2.5 GT/s the partner
   1. takes 10 bits per lane from its port, locks and decodes them, deskews the lanes and parses
      Ordered Sets and data (lane.py);
   2. runs the LTSSM (Detect, Polling, Configuration, L0, Recovery, Hot Reset; §4.2.7.1-4.2.7.5,
-     §4.2.7.11); Recovery.Equalization is in eq.py;
+     §4.2.7.11; L1 and L2 with a power manager, pm.py; §4.2.7.7, §4.2.7.8); Recovery.Equalization is in eq.py;
   3. sends one symbol per lane: TS1/TS2, SKP Ordered Sets, IDLE Flits or Idle data.
 At 32 and 64 GT/s it does the same for 64 bits per lane every 1/2 or 1/4 tick, with the coding of hs.py.
 
@@ -53,9 +53,11 @@ RCV_IDLE = "Recovery.Idle"
 RCV_SPEED = "Recovery.Speed"
 RCV_EQ = "Recovery.Equalization"
 HOT_RESET = "Hot Reset"
+L1 = "L1"
+L2 = "L2"
 STATES = (DETECT_QUIET, DETECT_ACTIVE, POLLING_ACTIVE, POLLING_CONFIG, CFG_LW_START, CFG_LW_ACCEPT,
           CFG_LN_WAIT, CFG_LN_ACCEPT, CFG_COMPLETE, CFG_IDLE, L0, RCV_LOCK, RCV_CFG, RCV_IDLE, HOT_RESET, RCV_SPEED,
-          RCV_EQ)
+          RCV_EQ, L1, L2)
 _TS2_STATES = (POLLING_CONFIG, CFG_COMPLETE, RCV_CFG)
 _RCV_STATES = (RCV_LOCK, RCV_CFG, RCV_IDLE, HOT_RESET, RCV_SPEED, RCV_EQ)
 _CFG_STATES = (CFG_LW_START, CFG_LW_ACCEPT, CFG_LN_WAIT, CFG_LN_ACCEPT, CFG_COMPLETE)
@@ -95,10 +97,12 @@ class LinkPartner:
                           flits_tx=0, lane_misaligned=0, flit_cut=0, l0_errors=0, deskews=0, recoveries=0,
                           hot_resets=0, speed_changes=0, eq_runs=0, framing_errors=0, streams_rx=0, eios_rx=0)
         self.on_state: list[Callable[[str, str], None]] = []
+        self.pm = None          # optional power manager (pm.py): agrees to enter L1 or L2
         self.flit_link = None   # optional FlitLink (flit retry + Data Link Layer); None: IDLE Flits only
         self.retrain_req = False     # directed: go to Recovery from L0
         self.hot_reset_req = False   # directed (Downstream Port): Hot Reset
         self.speed_req = False       # directed: change to the highest common rate
+        self.l2_leave = False        # directed: from L2 to Detect
         self.rate = R2G5
         self.new_rate: int | None = None      # the line rate changes after this step
         self.eq = Equalizer(self)
@@ -106,6 +110,8 @@ class LinkPartner:
         self.hs_tx: HsTx | None = None
         self.due = 0.0               # line time not used yet
         self.last_rx_t = 0           # last tick a configured lane was not electrically idle
+        self.going_low: str | None = None      # in L0: our EIOS goes out, then L1 or L2
+        self.low_armed = False       # L1, L2: all lanes were idle
         self.l0_ts_rx = False        # a TS arrived on a configured lane in L0
         self.state = ""
         self.unit_kind, self.unit_cols, self.unit_len, self.upos = "EI", [None] * n, 1, 1
@@ -217,8 +223,13 @@ class LinkPartner:
             if self.cfg.role == Role.DOWNSTREAM and self.cfg.eq_auto and self.flit_mode_enabled and \
                     self.eq.next_rate() is not None:
                 self.speed_req = True              # §4.2.4: the Downstream Port starts the change
+        elif new in (L1, L2):
+            self.port.set_power("P1")
         elif new == RCV_LOCK:
             self.succ = False
+            if old == L1:
+                self.port.set_power("P0")
+                self._relock()
             if old not in (RCV_SPEED, RCV_EQ):
                 self.csr = False
                 self.entry_rate = self.rate
@@ -238,6 +249,7 @@ class LinkPartner:
             self.link_up = False                   # §4.2.7.11: LinkUp = 0b
             if self.flit_link is not None:
                 self.flit_link.set_link(False, False)
+        self.going_low, self.low_armed = None, False
         if new not in (RCV_LOCK, RCV_EQ):
             self.eq.after_eq = False
         if new != RCV_EQ:
@@ -246,7 +258,7 @@ class LinkPartner:
             self.hs_tx.eieos_due = True
         elif self.hs_tx is not None and new in (RCV_LOCK, CFG_LW_START):
             self.hs_tx.eieos_due = True            # §4.2.5.3: an EIEOSQ before the first TS1
-            self.hs_tx.four = new == RCV_LOCK and old == RCV_SPEED and self.rate == R64G
+            self.hs_tx.four = new == RCV_LOCK and old in (RCV_SPEED, L1) and self.rate == R64G
         for fn in self.on_state:
             fn(old, new)
 
@@ -318,7 +330,7 @@ class LinkPartner:
         self.t += 1
 
     def _l0_requests(self) -> None:
-        if self.state == L0 and (self.retrain_req or self.hot_reset_req or self.speed_req or self._ei_inferred() or
+        if self.state == L0 and (self.going_low or self.retrain_req or self.hot_reset_req or self.speed_req or self._ei_inferred() or
                                  (self.flit_link is not None and self.flit_link.recovery_req)):
             self.dirty = True
 
@@ -343,6 +355,18 @@ class LinkPartner:
             self.parser[i].reset()
             self.fifo[i].clear()
         self.unit_kind, self.unit_cols, self.unit_len, self.upos = "EI", [None] * self.n, 1, 1
+
+    def _relock(self) -> None:
+        """The receivers start again after Electrical Idle, at the same rate."""
+        self.flit_buf = bytearray()
+        self.streams = {i: bytearray() for i in self.cfg_lanes}
+        if self.rate != R2G5:
+            pre = self.eq.rx_precode[self.rate]
+            self.hs_rx = {i: HsRx(self.rate, self.logical[i], self.width, pre) for i in self.cfg_lanes}
+        for i in range(self.n):
+            self.lane_rx[i].reset()
+            self.parser[i].reset()
+            self.fifo[i].clear()
 
     def _tick_hs(self) -> None:
         rate = self.rate
@@ -435,7 +459,7 @@ class LinkPartner:
     def _hs_want(self) -> tuple:
         """What HsTx sends next (hs.HsTx)."""
         st = self.state
-        if st == RCV_SPEED or st in (DETECT_QUIET, DETECT_ACTIVE):
+        if st in (RCV_SPEED, DETECT_QUIET, DETECT_ACTIVE, L1, L2) or self.going_low or not self.port.power_ready():
             return ("EI", self._hs_flit)
         if st in (CFG_IDLE, RCV_IDLE, L0):
             return ("FLIT", self._hs_flit)
@@ -593,7 +617,7 @@ class LinkPartner:
     # ================================================================ LTSSM
     def _step(self) -> None:
         if not self.dirty and self.settle_t is None and self.state not in (
-                DETECT_QUIET, DETECT_ACTIVE, POLLING_ACTIVE, RCV_SPEED, RCV_EQ):
+                DETECT_QUIET, DETECT_ACTIVE, POLLING_ACTIVE, RCV_SPEED, RCV_EQ, L1, L2):
             if self.t - self.t_enter < self._timeout_ticks():
                 return
         self.dirty = False
@@ -932,7 +956,18 @@ class LinkPartner:
         """§4.2.7.5: Recovery on a received TS1/TS2, when directed, or on inferred Electrical Idle."""
         fl = self.flit_link
         why = None
-        if self.l0_ts_rx:
+        if self.rx_eios and not self.going_low:
+            self.going_low = self.pm.eios() if self.pm is not None else None
+            self.eios_sent = False
+            if self.going_low is None:
+                why = "EIOS without an agreement to enter L1 or L2"
+                self._warn(why)
+        elif self.going_low and self._tx_quiet():
+            self._goto(L1 if self.going_low == "L1" else L2)
+            return
+        if why:
+            pass
+        elif self.l0_ts_rx:
             why = "TS received"
         elif self.frame_err:
             why = "Framing Error"
@@ -959,6 +994,26 @@ class LinkPartner:
             if fl is not None:
                 fl.recovery_req = False
             self._goto(RCV_LOCK)
+
+    # ---------------------------------------------------------------- L1, L2 (§4.2.7.7, §4.2.7.8)
+    def _low_exit(self) -> bool:
+        idle = [self.rx_idle[i] for i in self.cfg_lanes]
+        self.low_armed |= all(idle)
+        return self.low_armed and not all(idle)
+
+    def _st_l1(self) -> None:
+        exit_ = self._low_exit()
+        if self.t - self.t_enter < 16 or not self.port.power_ready():     # 64 ns: more than 40 ns in L1.Idle
+            return
+        if exit_ or (self.pm is not None and self.pm.wake()):
+            if not exit_ and self.pm is not None:
+                self.pm.stats["wakes"] += 1
+            self._goto(RCV_LOCK)
+
+    def _st_l2(self) -> None:
+        if self._low_exit() or self.l2_leave:
+            self.l2_leave = False
+            self._goto(DETECT_QUIET)
 
     # ---------------------------------------------------------------- Recovery (§4.2.7.4)
     def _own(self, i: int, ts: TrainingSet) -> bool:
@@ -1201,7 +1256,7 @@ class LinkPartner:
             self.since_skp = 0
             return
         on = self._tx_lanes()
-        if st == RCV_SPEED:                              # §4.2.5.3: an EIOS, then Electrical Idle
+        if st in (RCV_SPEED, L1, L2) or self.going_low:  # §4.2.5.3: an EIOS, then Electrical Idle
             if self.eios_sent:
                 self.unit_kind, self.unit_cols, self.unit_len = "EI", [None] * n, 1
             else:

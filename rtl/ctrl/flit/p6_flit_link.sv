@@ -57,6 +57,7 @@ module p6_flit_link
     output logic [31:0]       rx_dllp_o,
     output logic              rx_ofc_valid_o,  // rx_dllp_o holds an Optimized_Update_FC
     output logic              rx_fi2_o,        // Optimized_Update_FC or Payload Flit received
+    output logic              retry_empty_o,   // TX Retry Buffer empty: every Payload Flit is acknowledged
     // status
     output logic [1:0]        phase_o,         // 0 IDLE Flit, 1 Sequence Number, 2 Normal Flit Exchange
     output logic              ev_replay_o,     // pulses
@@ -832,6 +833,7 @@ module p6_flit_link
 
   assign tx_tlp_ready_o = push;
   assign dllp_take_o = build && tx_phase_d != PH_IDLE;
+  assign retry_empty_o = cnt_q == '0;
   assign phase_o = tx_phase_q;
   assign ev_replay_o = ev_replay;
   assign ev_timeout_o = ev_timeout;

@@ -264,7 +264,8 @@ class RootComplex:
                 self.tl.send(t)
 
     # Message Code -> routing r[2:0] of the messages an Endpoint may send here (Tables 2-21, 2-24)
-    MSG_ROUTE = {0x30: 0, 0x31: 0, 0x33: 0, 0x20: 4, 0x24: 4}
+    # Power management: PM_PME, PME_TO_Ack (Table 2-23)
+    MSG_ROUTE = {0x18: 0, 0x1B: 5, 0x30: 0, 0x31: 0, 0x33: 0, 0x20: 4, 0x24: 4}
 
     def _message(self, tl, d0: dict) -> None:
         h = fields.unpack("tlp_msg", tl.hdr)

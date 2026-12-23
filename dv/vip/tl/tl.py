@@ -127,7 +127,7 @@ class TransactionLayer:
 
     @property
     def tx_pending(self) -> int:
-        return sum(len(v) for v in self.q.values())
+        return sum(len(v) for v in self.q.values()) + len(self.areas) + bool(self.packer._cur)
 
     def _ensure_tx_fc(self) -> bool:
         if self.tx_fc is not None:
@@ -185,6 +185,8 @@ class TransactionLayer:
     def _pull_area(self) -> bytes | None:
         """Called by the flit layer when it can send a Payload Flit: 236 TLP bytes or None."""
         self.check_link()
+        if self.fl.pm is not None and self.fl.pm.blocked:
+            return None                           # L1 or L2 is being entered: no TLP is scheduled
         while True:
             self.areas.extend(a for a, _ in self.packer.flits_ready())
             if self.areas:

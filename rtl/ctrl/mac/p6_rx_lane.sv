@@ -26,6 +26,7 @@ module p6_rx_lane
     output logic        idle_o,       // the last word was Electrical Idle
     output logic        locked_o,
     output logic        inverted_o,
+    output logic        eios_o,       // pulse: EIOS at 2.5 GT/s
     output logic        code_err_o,   // pulse: 8b/10b code error(s) in a word
     // 32 and 64 GT/s: 8 bits of each 10-bit slice (phy_arch.md §4)
     output logic        raw_valid_o,
@@ -124,6 +125,7 @@ module p6_rx_lane
       .valid_o (a_valid),
       .code_o  (a_code),
       .off_o   (a_off),
+      .eios_o  (eios_o),
       .locked_o(locked_o)
   );
 

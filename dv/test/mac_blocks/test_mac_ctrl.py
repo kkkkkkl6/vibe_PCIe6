@@ -400,7 +400,7 @@ async def pipe_ctrl_random(dut):
 
 # =============================================================================== p6_ltssm
 ST = ["DQ", "DA", "PA", "PC", "LWS", "LWA", "LNW", "LNA", "COMPLETE", "IDLE", "L0", "RL", "RC", "RI", "HR", "SP",
-      "EQ"]
+      "EQ", "L1", "L2"]
 T = dict(QUIET=125, PA=12_500, PC=25_000, LWS=12_500, CFG=2_500,  # FAST_SIM timeouts (PCLKs)
          RL=12_500, RC=25_000, EI=1_000, EQ8=1_250)
 TIMEOUT = dict(PA=T["PA"], PC=T["PC"], LWS=T["LWS"], LWA=T["CFG"], LNW=T["CFG"], LNA=T["CFG"],
@@ -590,7 +590,7 @@ async def ltssm_reset(dut):
     for s in ("phy_ready_i", "pwr_ok_i", "det_done_i", "det_mask_i", "rx_idle_i", "ts_valid_i", "ts_i",
               "deskew_ok_i", "idle_flit_i", "bad_flit_i", "idle_word_i", "ts_sent_i", "flit_sent_i", "idle_sent_i",
               "retrain_i", "hot_reset_req_i", "rx_eios_i", "speed_req_i", "eq_done_i", "eq_fail_i",
-              "eq_mismatch_i", "frame_err_i"):
+              "eq_mismatch_i", "frame_err_i", "ei_raw_i", "low_i", "wake_i"):
         getattr(dut, s).value = 0
     dut.rx_idle_i.value = 0xF
     dut.rate_ok_i.value = 1
@@ -1359,6 +1359,98 @@ async def tx_eios(dut):
     assert entries > 40
 
 
+@cocotb.test()
+async def ltssm_low(dut):
+    """L1 and L2 (§4.2.7.5, §4.2.7.7, §4.2.7.8) at 2.5 and at 64 GT/s."""
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+
+    async def eios(lanes=0b0100):
+        await FallingEdge(dut.clk)
+        dut.rx_eios_i.value = lanes
+        await FallingEdge(dut.clk)
+        dut.rx_eios_i.value = 0
+
+    for top in (0, 5):
+        p = Partner(dut, rate=0x2F if top else 0x03)
+        p.tx_lag = 30
+        div = DIV[top]                                        # PCLKs in 16 ns
+        log, mon, env = await _speed_start(dut, p)
+        if top:
+            dut.speed_req_i.value = 1
+            await _until(dut, log, lambda: mon.seq[-1]["st"] == "L0" and int(dut.want_rate_o.value) == top, 60_000, "64 GT/s")
+            dut.speed_req_i.value = 0
+
+        async def back(what):
+            await _until(dut, log, lambda: log[-1] == "L0", 4_000 * div, what)
+
+        async def enter(bit):
+            """Our EIOS first (Upstream Port), the partner's later."""
+            dut.low_i.value = bit
+            await ClockCycles(dut.clk, 2)
+            await Timer(1, unit="ps")
+            assert int(dut.tx_mode_o.value) == TX_EI and log[-1] == "L0"
+            await ClockCycles(dut.clk, 60)
+            assert log[-1] == "L0", "left L0 without an EIOS of the partner"
+            await eios()
+            await _until(dut, log, lambda: log[-1] in ("L1", "L2"), 60, "L1 or L2")
+            dut.low_i.value = 0
+        # ---- 1. L1, left by wake_i; not before 64 ns. PowerDown P1, LinkUp kept, same rate
+        n0 = len(log)
+        await enter(1)
+        p.ei = True
+        dut.ei_raw_i.value = 0xF
+        dut.wake_i.value = 1
+        await _until(dut, log, lambda: log[-1] == "RL", 40 * div, "Recovery by wake_i")
+        dut.wake_i.value = 0
+        v = visits(log[n0:])
+        assert [x for x, _ in v][-3:] == ["L0", "L1", "RL"] and v[-1][1] - v[-2][1] >= 3 * div, v
+        assert int(dut.link_up_o.value) and int(dut.want_rate_o.value) == top
+        # 64 GT/s: an EIEOSQ is four EIEOS after L1 too (§4.2.5.3)
+        assert int(dut.eieos4_o.value) == (top == 5)
+        dut.ei_raw_i.value = 0
+        p.ei = False
+        await back("L0 after L1")
+        # ---- 2. L1, left by an exit from Electrical Idle on one lane; before all lanes were idle it is not an exit
+        await enter(1)
+        dut.ei_raw_i.value = 0b1011
+        await ClockCycles(dut.clk, 20 * div)
+        assert log[-1] == "L1", "a lane that is not idle yet was taken as an exit"
+        dut.ei_raw_i.value = 0xF
+        await ClockCycles(dut.clk, 100 * div)
+        assert log[-1] == "L1" and int(dut.want_p0_o.value) == 0 and int(dut.tx_mode_o.value) == TX_EI
+        dut.ei_raw_i.value = 0b0111
+        await _until(dut, log, lambda: log[-1] == "RL", 40, "Recovery by an exit from Electrical Idle")
+        dut.ei_raw_i.value = 0
+        await back("L0 after L1")
+        # ---- 3. a lane never idles (the partner came back at once): after 1 us it counts as an exit
+        await enter(1)
+        await _until(dut, log, lambda: log[-1] == "RL", 80 * div, "Recovery with lanes that are never idle")
+        await back("L0 after L1")
+        # ---- 4. an EIOS nobody asked for: Recovery
+        await eios()
+        await _until(dut, log, lambda: log[-1] == "RL", 20, "Recovery after an EIOS without direction")
+        await back("L0")
+        # ---- 5. the partner goes to Recovery instead of L1
+        dut.low_i.value = 1
+        await ClockCycles(dut.clk, 60)
+        p.l0_ts1 = True
+        await _until(dut, log, lambda: log[-1] == "RL", 40, "Recovery during the entry to L1")
+        dut.low_i.value, p.l0_ts1 = 0, False
+        await back("L0")
+        # ---- 6. L2: wake_i does nothing, an exit from Electrical Idle leads to Detect, LinkUp = 0, 2.5 GT/s
+        await enter(2)
+        dut.ei_raw_i.value = 0xF
+        dut.wake_i.value = 1
+        await ClockCycles(dut.clk, 100 * div)
+        assert log[-1] == "L2" and int(dut.want_p0_o.value) == 0, log[-1]
+        dut.wake_i.value = 0
+        dut.ei_raw_i.value = 0xE
+        await _until(dut, log, lambda: log[-1] == "DQ", 40, "Detect after L2")
+        assert int(dut.link_up_o.value) == 0 and int(dut.want_rate_o.value) == 0
+        env.kill()
+        mon.stop()
+
+
 # =============================================================================== pytest
 def test_tx():
     run_cocotb(filelist="dv/test/mac_blocks/tx.f", toplevel="p6_tx", parameters={"NL": NL},
@@ -1408,6 +1500,12 @@ def test_ltssm_fixed_rate():
                test_module="dv.test.mac_blocks.test_mac_ctrl",
                testcase="ltssm_fixed_rate", build_name="p6_ltssm_fixed", expect_tests=1,
                defines={"P6_CHECKS": 1}, build_args=["--assert"])
+
+
+def test_ltssm_low():
+    run_cocotb(filelist="dv/test/mac_blocks/ltssm.f", toplevel="p6_ltssm",
+               parameters={"NL": NL, "FAST_SIM": 1}, test_module="dv.test.mac_blocks.test_mac_ctrl",
+               testcase="ltssm_low", expect_tests=1, defines={"P6_CHECKS": 1}, build_args=["--assert"])
 
 
 def test_ltssm_recovery():

@@ -20,6 +20,7 @@ field ro_hw  { sw = r;  hw = w; };                       // read-only, value fro
 field ro_0   { sw = r;  hw = na; reset = 0; };           // read-only zero
 field rw_f   { sw = rw; hw = r; reset = 0; };            // read-write, used by hardware
 field rw1c_f { sw = rw; hw = na; onwrite = woclr; hwset; precedence = hw; reset = 0; };  // status, write 1 to clear
+field rw1cr_f { sw = rw; hw = r; onwrite = woclr; hwset; precedence = hw; reset = 0; };  // the same, read by hardware
 
 addrmap p6_cfg_regs {
     name = "p6 Endpoint configuration space";
@@ -140,17 +141,17 @@ addrmap p6_cfg_regs {
         ro_0  aux_current[24:22];
         ro_0  d1_support[25:25];
         ro_0  d2_support[26:26];
-        ro_0  pme_support[31:27];
+        field { sw = r; hw = na; reset = 0x09; } pme_support[31:27];    // from D0 and D3hot
     } pm_cap @ 0x40;
 
     reg {
         name = "Power Management Control/Status";
-        rw_f  power_state[1:0];                           // D0 / D3hot; behaviour in M10
+        rw_f  power_state[1:0];                           // D0 / D3hot
         field { sw = r; hw = na; reset = 1; } no_soft_reset[3:3];
-        ro_0  pme_en[8:8];
+        rw_f  pme_en[8:8];
         ro_0  data_select[12:9];
         ro_0  data_scale[14:13];
-        ro_0  pme_status[15:15];
+        rw1cr_f pme_status[15:15];
     } pmcsr @ 0x44;
 
     // ------------------------------------------------------------------ PCI Express Capability (50h)
@@ -205,9 +206,9 @@ addrmap p6_cfg_regs {
         name = "Link Capabilities";
         ro_hw max_link_speed[3:0];
         ro_hw max_link_width[9:4];
-        ro_0  aspm_support[11:10];
+        field { sw = r; hw = na; reset = 2; } aspm_support[11:10];      // L1
         ro_0  l0s_exit_latency[14:12];
-        ro_0  l1_exit_latency[17:15];
+        field { sw = r; hw = na; reset = 4; } l1_exit_latency[17:15];   // 8 to 16 us
         ro_0  clock_pm[18:18];
         ro_0  surprise_down_err[19:19];
         ro_0  dll_active_reporting[20:20];

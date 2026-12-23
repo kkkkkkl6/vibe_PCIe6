@@ -56,6 +56,7 @@ module p6_tl_rx
     output logic [31:0]            cfg_wdata_o,
     output logic [15:0]            cfg_dest_o,
     output logic [8:0]             cfg_seg_o,      // {Destination Segment Valid, Destination Segment}
+    input  logic                   d3_i,           // D3Hot: only Configuration Requests and Messages are taken
     input  logic                   cfg_go_i,       // the Function is ready for Configuration Requests
     input  logic                   cfg_ack_i,
     input  logic [31:0]            cfg_rdata_i,
@@ -93,6 +94,8 @@ module p6_tl_rx
     // events (pulses)
     output logic                   ev_malformed_o,
     output logic                   ev_ur_o,
+    output logic                   pm_nak_o,       // PM_Active_State_Nak received
+    output logic                   turn_off_o,     // PME_Turn_Off received
     output logic                   ev_msg_o,
     output logic                   ev_overflow_o,
     output logic                   ev_prefix_o
@@ -419,6 +422,7 @@ module p6_tl_rx
       end
       default: if (ti.defined && ti.route == ROUTE_MSG) begin
         dh.kind = K_MSG;
+        dh.tag = 14'(ms.msg_code);
         dh.req_id = ms.requester_id;
         dh.ep = ms.ep;
       end
@@ -466,9 +470,9 @@ module p6_tl_rx
     d_cfg = (dh.kind == K_CFGRD || dh.kind == K_CFGWR) && cf.dest_bdf[2:0] == 3'd0 && d0.ohc[0];
     d_cpl = dh.kind == K_CPL || dh.kind == K_CPLD;
     d_cpl_type = ti.fc == FC_CPL;
-    d_app = (mem && !d_lock && mse_i && (hit0 || hit2)) || d_cpl;
+    d_app = (mem && !d_lock && mse_i && !d3_i && (hit0 || hit2)) || d_cpl;
     // MSI-X structures: software uses a DWORD or QWORD (§7.7.2); a longer access is an Unsupported Request
-    d_reg = mem && !d_lock && mse_i && hit4 && !hit0 && !hit2 && (d0.length == 10'd1 || d0.length == 10'd2);
+    d_reg = mem && !d_lock && mse_i && !d3_i && hit4 && !hit0 && !hit2 && (d0.length == 10'd1 || d0.length == 10'd2);
     d_ur = !d_malformed && !d_msg && !d_cfg && !d_app && !d_reg && !d_cpl_type;
     // EP is Reserved in TLPs without data (§2.7.2)
     d_poison = dh.ep && ti.has_data;
@@ -595,6 +599,8 @@ module p6_tl_rx
   // Endpoint does not send, so it counts as Reserved too
   assign cpl_ur_o = cpl_chk_o && cpl_ok_i && !(dh.cpl_status inside {CPL_SC, CPL_CA});
   assign cpl_ca_o = cpl_chk_o && cpl_ok_i && dh.cpl_status == CPL_CA;
+  assign pm_nak_o = hdr_now && d_msg && !d_malformed && dh.tag[7:0] == 8'h14;
+  assign turn_off_o = hdr_now && d_msg && !d_malformed && dh.tag[7:0] == 8'h19;
   assign spl_valid_o = hdr_now && d_msg && d_spl && !d_malformed && !d_poison;
   assign spl_o = win[0][d_pre][9:0];   // byte 0: value, byte 1 bits 1:0: scale
 

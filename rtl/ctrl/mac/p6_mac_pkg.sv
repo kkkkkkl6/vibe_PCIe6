@@ -78,7 +78,9 @@ package p6_mac_pkg;
     ST_RCV_IDLE       = 5'd13,  // Recovery.Idle (§4.2.7.4.5)
     ST_HOT_RESET      = 5'd14,  // Hot Reset (§4.2.7.11)
     ST_RCV_SPEED      = 5'd15,  // Recovery.Speed (§4.2.7.4.3)
-    ST_RCV_EQ         = 5'd16   // Recovery.Equalization (§4.2.7.4.2)
+    ST_RCV_EQ         = 5'd16,  // Recovery.Equalization (§4.2.7.4.2)
+    ST_L1             = 5'd17,  // L1 (§4.2.7.7)
+    ST_L2             = 5'd18   // L2 (§4.2.7.8)
   } ltssm_t;
 
   // 64 GT/s: how a symbol is PAM4 coded (p6_pam4_enc, §4.2.3.1)

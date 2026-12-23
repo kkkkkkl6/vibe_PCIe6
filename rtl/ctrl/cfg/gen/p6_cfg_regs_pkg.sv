@@ -53,6 +53,14 @@ package p6_cfg_regs_pkg;
     } p6_cfg_regs__subsys__in_t;
 
     typedef struct {
+        logic hwset;
+    } rw1cr_f__in_t;
+
+    typedef struct {
+        rw1cr_f__in_t pme_status;
+    } p6_cfg_regs__pmcsr__in_t;
+
+    typedef struct {
         logic [2:0] next;
     } ro_hw_w3__in_t;
 
@@ -257,6 +265,7 @@ package p6_cfg_regs_pkg;
         p6_cfg_regs__cmd_sts__in_t cmd_sts;
         p6_cfg_regs__class_rev__in_t class_rev;
         p6_cfg_regs__subsys__in_t subsys;
+        p6_cfg_regs__pmcsr__in_t pmcsr;
         p6_cfg_regs__devcap__in_t devcap;
         p6_cfg_regs__devctl__in_t devctl;
         p6_cfg_regs__linkcap__in_t linkcap;
@@ -330,7 +339,13 @@ package p6_cfg_regs_pkg;
     } rw_f_w2__out_t;
 
     typedef struct {
+        logic value;
+    } rw1cr_f__out_t;
+
+    typedef struct {
         rw_f_w2__out_t power_state;
+        rw_f__out_t pme_en;
+        rw1cr_f__out_t pme_status;
     } p6_cfg_regs__pmcsr__out_t;
 
     typedef struct {

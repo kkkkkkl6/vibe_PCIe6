@@ -280,11 +280,40 @@ async def _reset(dut, d) -> None:
     dut.rst_n.value = 1
 
 
-async def run_stream(dut, rng: random.Random, n_tlps: int, tasks: list) -> None:
+def _in_d3(b: bytes, e: dict) -> dict:
+    """D3Hot: memory requests are Unsupported Requests, whatever they hit (§5.3.1.4.1); the rest is unchanged."""
+    core = b[4:] if e["prefix"] else b
+    ty = core[0]
+    if e.get("mal") or e.get("ur") or ty not in (0x03, 0x20, 0x40, 0x60):
+        return e
+    e = {k: v for k, v in e.items() if k not in ("reg", "h", "data", "err")}
+    e["ur"] = 1
+    if ty in (0x40, 0x60):
+        return dict(e, route="drop")
+    d0, w1 = fields.unpack("tlp_dw0", core[:4]), int.from_bytes(core[4:8], "big")
+    n = d0["length"] or 1024
+    k = fields.tlp_type_info(ty)["hdr_dw"]
+    a = int.from_bytes(core[8:4 * k], "big") & ~3
+    fbe, lbe = 0xF, 0 if n == 1 else 0xF
+    if d0["ohc"] & 1:
+        a1 = fields.unpack("ohc_a1", core[4 * k:4 * k + 4])
+        fbe, lbe = a1["first_be"], a1["last_be"]
+    first, total = read_span(a, n, fbe, lbe)
+    return dict(e, route="ic", ic=dict(kind=K_CPL, status=1, tag=w1 & 0x3FFF, req_id=w1 >> 16, bc=total, la=first & 0x7F))
+
+
+async def run_stream(dut, rng: random.Random, n_tlps: int, tasks: list, d3: bool = False) -> None:
     """Send n_tlps random TLPs and check everything that comes out (see the module docstring)."""
     d = _Ports(dut)
 
     tlps = [_gen(rng, i) for i in range(n_tlps)]
+    d.d3.value = int(d3)
+    if d3:
+        tlps = [(b, _in_d3(b, e)) for b, e in tlps]
+    # PM_Active_State_Nak and PME_Turn_Off, for p6_pm
+    pm_exp = {c: sum(b[4 * e["prefix"] + 7] == c for b, e in tlps if e["kind"] == "msg" and e.get("msg"))
+              for c in (0x14, 0x19)}
+    pm_got = {0x14: 0, 0x19: 0}
     # sender credits (what the DUT advertised), limits from the DUT's CREDITS_ALLOCATED outputs
     tx = {}
     for k, (ah0, ad0) in ADV.items():
@@ -412,6 +441,8 @@ async def run_stream(dut, rng: random.Random, n_tlps: int, tasks: list) -> None:
                 wr = int(d.reg_wr.value)
                 got_reg.append((wr, int(d.reg_addr.value), n, int(d.reg_be.value),
                                 int(d.reg_wdata.value).to_bytes(8, "little")[:4 * n] if wr else b""))
+            pm_got[0x14] += int(d.pm_nak.value)
+            pm_got[0x19] += int(d.turn_off.value)
             for k in ev:
                 ev[k] += int(getattr(d, "ev_" + k).value)
             if int(d.cpl_chk.value):
@@ -506,10 +537,11 @@ async def run_stream(dut, rng: random.Random, n_tlps: int, tasks: list) -> None:
     for k in ("malformed", "ur", "msg"):
         assert ev[k] == exp_ev[k], (k, ev, exp_ev)
     assert ev["prefix"] == exp_ev["prefix"] and ev["prefix"] > 0, (ev, exp_ev)
+    assert pm_got == pm_exp and (d3 or all(pm_exp.values())), (pm_got, pm_exp)
     # ---- BAR4 accesses, writes and reads each in order
     for wr in (0, 1):
         exp = [e["reg"] for _, e in tlps if e.get("reg") and e["reg"][0] == wr]
-        assert exp and [g for g in got_reg if g[0] == wr] == exp, ("write" if wr else "read", len(exp), len(got_reg))
+        assert (exp or d3) and [g for g in got_reg if g[0] == wr] == exp, ("write" if wr else "read", len(exp), len(got_reg))
     # ---- one error record per bad TLP, in order within each class
     assert unexp
     exp_err["unexp"] = deque((16, 1, h) for h in unexp)
@@ -543,6 +575,15 @@ async def tl_rx_random(dut):
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     await _reset(dut, _Ports(dut))
     await run_stream(dut, rng, int(os.environ.get("N_TLPS", "1500")), [])
+
+
+@cocotb.test(timeout_time=2, timeout_unit="ms")
+async def tl_rx_d3hot(dut):
+    """The same stream with the Function in D3Hot."""
+    rng = _seed(dut)
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    await _reset(dut, _Ports(dut))
+    await run_stream(dut, rng, 600, [], d3=True)
 
 
 @cocotb.test(timeout_time=2, timeout_unit="ms")       # a lost credit or TLP must not hang the test
@@ -579,5 +620,5 @@ def test_tl_rx():
     params = {"P_HDR": ADV["P"][0], "P_DATA": ADV["P"][1], "NP_HDR": ADV["NP"][0], "NP_DATA": ADV["NP"][1],
               "CPL_HDR": ADV["CPL"][0], "CPL_DATA": ADV["CPL"][1], "BAR0_BITS": BAR0_BITS, "BAR2_BITS": BAR2_BITS}
     run_cocotb(filelist="rtl/ctrl/tl/tl.f", toplevel="p6_tl_rx", test_module="dv.test.tl.test_tl_rx",
-               parameters=params, build_name="p6_tl_rx", expect_tests=2, defines={"P6_CHECKS": 1},
+               parameters=params, build_name="p6_tl_rx", expect_tests=3, defines={"P6_CHECKS": 1},
                build_args=["--assert"], extra_env={"RX_SEED": os.environ.get("SEED", "3")})

@@ -47,9 +47,9 @@ GOLDEN = {
     # §7.5.1.1.12-13 Interrupt Line RW; Interrupt Pin 1: INTA
     0x3C: (1 << 8, 0xFF, 0),
     # §7.5.2.1 PM Capability: ID 01h, next 50h, Version 011b, no D1 / D2, no PME
-    0x40: (0x01 | 0x50 << 8 | 0x3 << 16, 0, 0),
+    0x40: (0x01 | 0x50 << 8 | 0x3 << 16 | 1 << 27 | 1 << 30, 0, 0),       # PME from D0 and D3hot
     # §7.5.2.2 PMCSR: PowerState [1:0] RW (only D0 / D3hot accepted), No_Soft_Reset [3] = 1
-    0x44: (0x8, 0x3, 0),
+    0x44: (0x8, 0x103, 0x8000),
     # §7.5.3.1-2 PCI Express Capability: ID 10h, next 90h, Version 2, Endpoint (0000b), Flit Mode Supported [15]
     0x50: (0x10 | 0x90 << 8 | (0x2 | 1 << 15) << 16, 0, 0),
     # §7.5.3.3 Device Capabilities: MPS Supported 010b (512 B), Extended Tag [5], Role-Based Error
@@ -62,7 +62,7 @@ GOLDEN = {
     0x58: (1 << 4 | 1 << 8 | 1 << 11 | 0x2 << 12, 0x79FF, 0xF << 16),
     # §7.5.3.6 Link Capabilities: Max Link Speed 0110b (64.0 GT/s), Max Link Width, ASPM Optionality
     # Compliance [22] = 1, no ASPM, Port Number 0
-    0x5C: (0x6 | MAX_WIDTH << 4 | 1 << 22, 0, 0),
+    0x5C: (0x6 | MAX_WIDTH << 4 | 2 << 10 | 4 << 15 | 1 << 22, 0, 0),    # ASPM L1, exit latency 8 to 16 us
     # §7.5.3.7 Link Control: ASPM Control [1:0], RCB [3], Common Clock [6], Extended Synch [7] RW.
     # §7.5.3.8 Link Status: Current Link Speed, Negotiated Link Width from the link (set in the test)
     0x60: (None, 0xCB, 0),
@@ -188,7 +188,7 @@ async def cfg_golden(dut):
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     for s in ("req_valid_i", "req_wr_i", "req_reg_i", "req_be_i", "req_wdata_i", "req_dest_i", "tx_pending_i",
               "err_set_i", "poison_rx_i", "poison_cpl_i", "cpl_ur_i", "cpl_ca_i", "spl_valid_i", "spl_i",
-              "msi_pend_i", "intx_status_i", "req_seg_i", "dl_up_i", "link_sts_i", "eq_request_i", "flog_i"):
+              "msi_pend_i", "intx_status_i", "req_seg_i", "pme_set_i", "dl_up_i", "link_sts_i", "eq_request_i", "flog_i"):
         getattr(dut, s).value = 0
     dut.link_speed_i.value = LINK_SPEED
     dut.link_width_i.value = LINK_WIDTH
@@ -232,8 +232,21 @@ async def cfg_golden(dut):
     for ps in (0x1, 0x2):
         await c.wr(0x44, ps)
         assert await c.rd(0x44) & 0x3 == 0x3, f"PowerState {ps:02b} was not discarded"
+    assert int(dut.d3_o.value) == 1
     await c.wr(0x44, 0x0)
-    assert await c.rd(0x44) & 0x3 == 0x0
+    assert await c.rd(0x44) & 0x3 == 0x0 and int(dut.d3_o.value) == 0
+    # ---- PME_Status: set by an event whatever PME_En is, cleared by writing 1 (§7.5.2.2). ASPM Control
+    dut.pme_set_i.value = 1
+    await RisingEdge(dut.clk)
+    dut.pme_set_i.value = 0
+    assert await c.rd(0x44) == 0x8008 and (int(dut.pme_sts_o.value), int(dut.pme_en_o.value)) == (1, 0)
+    await c.wr(0x44, 0x100, 0x2)
+    assert await c.rd(0x44) == 0x8108 and int(dut.pme_en_o.value) == 1
+    await c.wr(0x44, 0x8000, 0x2)
+    assert await c.rd(0x44) == 0x0008 and int(dut.pme_sts_o.value) == 0
+    for v in (1, 2, 3, 0):
+        await c.wr(0x60, v, 0x1)
+        assert int(dut.aspm_l1_o.value) == v >> 1, f"ASPM Control {v}"
 
     # ---- Set_Slot_Power_Limit: captured value and scale (§2.2.8.5, §7.5.3.3)
     dut.spl_i.value, dut.spl_valid_i.value = 0x2A5, 1

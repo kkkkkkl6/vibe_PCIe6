@@ -15,6 +15,7 @@ Cases:
   interrupts (M9) INTx, MSI and MSI-X with the Root Complex as system software (intr_case.py)
   err_fatal  (M9) at 64 GT/s: Receiver Error (Framing Error in L0) and Receiver Overflow; the AER registers keep
              their values through a Hot Reset (err_matrix.py)
+  pm         (M10) L1 by ASPM and by D3Hot, PME, PME_Turn_Off and L2 (pm_case.py)
   hot_reset  (M8) the Root Port directs a Hot Reset after traffic: the Endpoint passes Hot Reset, its
              configuration registers return to their defaults (DL_Down of an Upstream Port, §2.9.1),
              the Link trains again, the Root Complex enumerates again and traffic is checked again
@@ -35,6 +36,7 @@ from pyuvm import ConfigDB, uvm_env, uvm_test
 from dv.common.runner import run_cocotb
 from dv.test.core.app_agent import AppMemory
 from dv.test.core.caps_case import EXT_CAPS, CapsCase
+from dv.test.core.pm_case import PmCase
 from dv.test.core.err_matrix import ErrMatrix, FatalCase
 from dv.test.core.intr_case import IntrCase
 from dv.vip.link.channel import ChannelConfig, LinkChannel
@@ -180,6 +182,7 @@ class CoreTest(uvm_test):
         dut.speed_req.value = 0
         dut.retrain_req.value = 0
         dut.app_irq.value = 0
+        dut.app_pme.value = 0
         dut.rst_n.value = 0
         await ClockCycles(dut.pclk, 5)
         dut.rst_n.value = 1
@@ -206,6 +209,10 @@ class CoreTest(uvm_test):
             await FatalCase(self).run()
             self.fatal_ev = dict(self.ev)
             self.ev.update(dict.fromkeys(self.ev, 0))
+        if c["case"] == "pm":
+            self.pm = PmCase(self)
+            await self.pm.run(c["bursts"])
+            self.ev.update(ur=0, msg=0)
         if c["case"] == "interrupts":
             self.intr = IntrCase(self)
             await self.intr.run()
@@ -309,7 +316,7 @@ class CoreTest(uvm_test):
         assert e["cap_order"] == [0x01, 0x10, 0x05, 0x11] and e["msix_bars"] == {4}, e
         assert e["ext_caps"] == EXT_CAPS
         # one DRS Message after every DL_Up (§6.22.1)
-        assert self.rc.drs == 1 + (c["case"] in ("hot_reset", "err_fatal")), self.rc.drs
+        assert self.rc.drs == 1 + (c["case"] in ("hot_reset", "err_fatal", "pm")), self.rc.drs
         assert not self.rc.messages, self.rc.messages       # error reporting is off after enumeration
         assert e["pcie_ver"] == 2 and e["port_type"] == 0 and e["flit_mode_supported"]
         assert e["devcap"] & 0x7 == 2 and e["devcap"] >> 15 & 1, hex(e["devcap"])      # MPS 512, RBER
@@ -338,6 +345,9 @@ class CoreTest(uvm_test):
             assert (len(r), sum(map(len, r.values()))) == want, r
             assert {x for v in r.values() for x in v} == {None, "COR", "NONFATAL", "FATAL"}, r
             assert self.app.stats["poisoned"] == (5 if c["part"] == "tlp" else 0), self.app.stats
+        elif c["case"] == "pm":
+            s = self.pm.pm.stats
+            assert s["l2"] == 1 and s["l1"] == self.pm.l1 and s["pm"] >= 3 and s["l23"] == 1, s
         elif c["case"] == "err_fatal":
             assert self.fatal_ev["rx_overflow"] > 0 and vip.stats["hot_resets"] == 1, self.fatal_ev
         elif c["case"] == "recovery":
@@ -376,6 +386,9 @@ CASES = {
     "x4_errors": dict(lanes=4, case="errors", n=200),
     "x4_err_tlp": dict(lanes=4, case="err_matrix", part="tlp", n=200),
     "x4_64g_err_fatal": dict(lanes=4, case="err_fatal", n=200, gt=64),
+    "x4_pm": dict(lanes=4, case="pm", bursts=40, n=200),
+    "x4_32g_pm": dict(lanes=4, case="pm", bursts=16, n=100, gt=32),
+    "x4_64g_pm": dict(lanes=4, case="pm", bursts=16, n=100, gt=64),
     "x4_interrupts": dict(lanes=4, case="interrupts", n=200),
     "x4_err_cpl": dict(lanes=4, case="err_matrix", part="cpl", n=200),
     "x4_err_link": dict(lanes=4, case="err_matrix", part="link", n=200),

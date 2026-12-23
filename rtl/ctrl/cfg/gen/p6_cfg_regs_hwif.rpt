@@ -12,6 +12,7 @@ hwif_in.class_rev.revision_id.next[7:0]
 hwif_in.class_rev.class_code.next[23:0]
 hwif_in.subsys.subsys_vendor_id.next[15:0]
 hwif_in.subsys.subsys_id.next[15:0]
+hwif_in.pmcsr.pme_status.hwset
 hwif_in.devcap.mps_supported.next[2:0]
 hwif_in.devcap.slot_power_value.next[7:0]
 hwif_in.devcap.slot_power_value.we
@@ -93,6 +94,8 @@ hwif_out.bar1.base.value[31:0]
 hwif_out.bar2.base.value[27:0]
 hwif_out.bar4.base.value[19:0]
 hwif_out.pmcsr.power_state.value[1:0]
+hwif_out.pmcsr.pme_en.value
+hwif_out.pmcsr.pme_status.value
 hwif_out.devctl.cor_err_en.value
 hwif_out.devctl.nonfatal_err_en.value
 hwif_out.devctl.fatal_err_en.value

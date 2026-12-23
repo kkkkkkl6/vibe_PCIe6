@@ -323,6 +323,14 @@ module p6_cfg_regs (
                 logic [1:0] next;
                 logic load_next;
             } power_state;
+            struct {
+                logic next;
+                logic load_next;
+            } pme_en;
+            struct {
+                logic next;
+                logic load_next;
+            } pme_status;
         } pmcsr;
         struct {
             struct {
@@ -817,6 +825,12 @@ module p6_cfg_regs (
             struct {
                 logic [1:0] value;
             } power_state;
+            struct {
+                logic value;
+            } pme_en;
+            struct {
+                logic value;
+            } pme_status;
         } pmcsr;
         struct {
             struct {
@@ -1573,6 +1587,55 @@ module p6_cfg_regs (
         end
     end
     assign hwif_out.pmcsr.power_state.value = field_storage.pmcsr.power_state.value;
+    // Field: p6_cfg_regs.pmcsr.pme_en
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.pmcsr.pme_en.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.pmcsr && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.pmcsr.pme_en.value & ~decoded_wr_biten[8:8]) | (decoded_wr_data[8:8] & decoded_wr_biten[8:8]);
+            load_next_c = '1;
+        end
+        field_combo.pmcsr.pme_en.next = next_c;
+        field_combo.pmcsr.pme_en.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.pmcsr.pme_en.value <= 1'h0;
+        end else begin
+            if(field_combo.pmcsr.pme_en.load_next) begin
+                field_storage.pmcsr.pme_en.value <= field_combo.pmcsr.pme_en.next;
+            end
+        end
+    end
+    assign hwif_out.pmcsr.pme_en.value = field_storage.pmcsr.pme_en.value;
+    // Field: p6_cfg_regs.pmcsr.pme_status
+    always_comb begin
+        automatic logic [0:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.pmcsr.pme_status.value;
+        load_next_c = '0;
+        if(hwif_in.pmcsr.pme_status.hwset) begin // HW Set
+            next_c = '1;
+            load_next_c = '1;
+        end else if(decoded_reg_strb.pmcsr && decoded_req_is_wr) begin // SW write 1 clear
+            next_c = field_storage.pmcsr.pme_status.value & ~(decoded_wr_data[15:15] & decoded_wr_biten[15:15]);
+            load_next_c = '1;
+        end
+        field_combo.pmcsr.pme_status.next = next_c;
+        field_combo.pmcsr.pme_status.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.pmcsr.pme_status.value <= 1'h0;
+        end else begin
+            if(field_combo.pmcsr.pme_status.load_next) begin
+                field_storage.pmcsr.pme_status.value <= field_combo.pmcsr.pme_status.next;
+            end
+        end
+    end
+    assign hwif_out.pmcsr.pme_status.value = field_storage.pmcsr.pme_status.value;
     // Field: p6_cfg_regs.devcap.slot_power_value
     always_comb begin
         automatic logic [7:0] next_c;
@@ -3847,15 +3910,15 @@ module p6_cfg_regs (
             readback_data_var[24:22] = 3'h0;
             readback_data_var[25] = 1'h0;
             readback_data_var[26] = 1'h0;
-            readback_data_var[31:27] = 5'h0;
+            readback_data_var[31:27] = 5'h9;
         end
         if(rd_mux_addr == 12'h44) begin
             readback_data_var[1:0] = field_storage.pmcsr.power_state.value;
             readback_data_var[3] = 1'h1;
-            readback_data_var[8] = 1'h0;
+            readback_data_var[8] = field_storage.pmcsr.pme_en.value;
             readback_data_var[12:9] = 4'h0;
             readback_data_var[14:13] = 2'h0;
-            readback_data_var[15] = 1'h0;
+            readback_data_var[15] = field_storage.pmcsr.pme_status.value;
         end
         if(rd_mux_addr == 12'h50) begin
             readback_data_var[7:0] = 8'h10;
@@ -3901,9 +3964,9 @@ module p6_cfg_regs (
         if(rd_mux_addr == 12'h5c) begin
             readback_data_var[3:0] = hwif_in.linkcap.max_link_speed.next;
             readback_data_var[9:4] = hwif_in.linkcap.max_link_width.next;
-            readback_data_var[11:10] = 2'h0;
+            readback_data_var[11:10] = 2'h2;
             readback_data_var[14:12] = 3'h0;
-            readback_data_var[17:15] = 3'h0;
+            readback_data_var[17:15] = 3'h4;
             readback_data_var[18] = 1'h0;
             readback_data_var[19] = 1'h0;
             readback_data_var[20] = 1'h0;

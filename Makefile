@@ -48,6 +48,7 @@ UNITS := \
   p6_err:rtl/ctrl/err/err.f \
   p6_flit_log:rtl/ctrl/err/err.f \
   p6_intr:rtl/ctrl/intr/intr.f \
+  p6_pm:rtl/ctrl/pm/pm.f \
   p6_tl_cpl_track:rtl/ctrl/tl/tl.f \
   p6_tl_tx:rtl/ctrl/tl/tl.f \
   p6_tl_rx:rtl/ctrl/tl/tl.f \
@@ -80,6 +81,7 @@ FORMAL_JOBS := \
   dv/formal/p6_ltssm.sby \
   dv/formal/p6_msgbus.sby \
   dv/formal/p6_eq.sby \
+  dv/formal/p6_pm.sby \
   dv/formal/p6_tx64.sby \
   dv/formal/p6_tx32.sby \
   dv/formal/p6_dll.sby \

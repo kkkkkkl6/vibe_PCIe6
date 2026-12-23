@@ -4,6 +4,7 @@ rtl/ctrl/err/p6_err_pkg.sv
 rtl/ctrl/intr/p6_intr_pkg.sv
 rtl/ctrl/err/p6_err.sv
 rtl/ctrl/err/p6_flit_log.sv
+rtl/ctrl/pm/p6_pm.sv
 rtl/ctrl/tl/p6_tl_pkg.sv
 rtl/ctrl/tl/p6_tl_arb.sv
 rtl/ctrl/tl/p6_tl_fc_tx.sv

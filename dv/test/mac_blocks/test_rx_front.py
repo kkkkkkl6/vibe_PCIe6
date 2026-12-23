@@ -22,7 +22,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
 
 from dv.common.runner import run_cocotb
-from dv.vip.link.codec import COM, ENC, K, PAD, SKP, TS1_ID, TS2_ID
+from dv.vip.link.codec import COM, EIOS, ENC, K, PAD, SKP, TS1_ID, TS2_ID
 from dv.vip.link.lane import LaneRx, LaneTx
 
 COMMAS = (0b1111100, 0b0000011)  # bits a..g of K28.5 with RD- / RD+ (bit 0 = a)
@@ -118,6 +118,48 @@ async def rx_align_random(dut):
         exp = m.clock(valid, idle, word, inv, unlock)
         compared += 1
     assert compared == len(words)
+
+
+@cocotb.test()
+async def rx_align_eios(dut):
+    """EIOS (Table 4-31) after a TS1 stream at every bit position, both disparities: found when the COM and at least two
+    of the three IDL are right (§4.2.5.3), also when it ends in a word that is partly idle. Never in other symbols."""
+    rng = random.Random(cocotb.RANDOM_SEED)
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    for s in ("valid_i", "idle_i", "bits_i", "invert_i", "unlock_i"):
+        getattr(dut, s).value = 0
+    found = {0: 0, 1: 0, 2: 0}
+    for k in range(240):
+        dut.rst_n.value = 0
+        await ClockCycles(dut.clk, 2)
+        await FallingEdge(dut.clk)
+        dut.rst_n.value = 1
+        tx, pos, inv = LaneTx(), k % 80, rng.random() < 0.5
+        bits, nb = 0, pos
+        for sym in [COM, PAD, PAD, 0, 2, 0] + [TS1_ID] * 10 + [rng.randrange(256) for _ in range(rng.randint(20, 41))]:
+            bits |= tx.encode(sym) << nb
+            nb += 10
+        os_ = [tx.encode(s) for s in EIOS]
+        bad = k // 80
+        for i in rng.sample([1, 2, 3], bad):
+            os_[i] ^= 1 << rng.randrange(10)
+        for c in os_:
+            bits |= c << nb
+            nb += 10
+        words = [bits >> 80 * i & M80 for i in range(-(-nb // 80))]
+        n = 0
+        for i, w in enumerate(words + [0, 0]):
+            dut.valid_i.value, dut.bits_i.value = 1, (w ^ M80) if inv else w
+            dut.invert_i.value, dut.idle_i.value = int(inv), int(i >= len(words))
+            await FallingEdge(dut.clk)
+            n += int(dut.eios_o.value)
+            assert not int(dut.eios_o.value) or i >= len(words) - 2, "EIOS found too early"
+        dut.valid_i.value = 0
+        await FallingEdge(dut.clk)
+        n += int(dut.eios_o.value)
+        assert n == (bad < 2), f"bit position {pos}, {bad} bad IDL: EIOS found {n} times"
+        found[bad] += n
+    assert found == {0: 80, 1: 80, 2: 0}
 
 
 def _false_lock_words(pos: int, invert: bool, link: int, ctrl: int, n_ts: int = 12) -> list[int]:
@@ -371,7 +413,7 @@ def test_rx_lane_stamps():
 
 def test_rx_align():
     run_cocotb(filelist="dv/test/mac_blocks/rx_align.f", toplevel="p6_rx_align",
-               test_module="dv.test.mac_blocks.test_rx_front", testcase="rx_align_.*", expect_tests=2)
+               test_module="dv.test.mac_blocks.test_rx_front", testcase="rx_align_.*", expect_tests=3)
 
 
 def test_ts_parse():

@@ -47,6 +47,11 @@ module p6_cfg
     output logic        eq_byp_dis_o,    // Equalization Bypass / No Equalization Needed Disable
     output logic        eq_noeq_dis_o,
     input  logic        tx_pending_i,    // Transactions Pending
+    input  logic        pme_set_i,       // a wake-up event: sets PME_Status
+    output logic        pme_sts_o,
+    output logic        pme_en_o,
+    output logic        d3_o,            // PowerState = D3Hot
+    output logic        aspm_l1_o,       // ASPM Control: L1 enabled
     // errors (p6_err, p6_tl_rx)
     output err_regs_t   err_regs_o,
     input  err_set_t    err_set_i,
@@ -271,6 +276,7 @@ module p6_cfg
       hwif_in.aer_log_hi[i].dw.we = err_set_i.log_we;
       hwif_in.aer_log_hi[i].dw.next = err_set_i.log[4+i];
     end
+    hwif_in.pmcsr.pme_status.hwset = pme_set_i;
     hwif_in.devctl.transactions_pending.next = tx_pending_i;
     hwif_in.linkcap.max_link_speed.next = 4'd6;          // 64.0 GT/s
     hwif_in.linkcap.max_link_width.next = 6'(MAX_WIDTH);
@@ -314,6 +320,10 @@ module p6_cfg
     intr_regs_o.msix_en = hwif_out.msix_cap.msix_en.value;
     intr_regs_o.msix_fmask = hwif_out.msix_cap.func_mask.value;
   end
+  assign d3_o         = hwif_out.pmcsr.power_state.value == 2'd3;
+  assign pme_en_o     = hwif_out.pmcsr.pme_en.value;
+  assign pme_sts_o    = hwif_out.pmcsr.pme_status.value;
+  assign aspm_l1_o    = hwif_out.linkctl.aspm_control.value[1];
   assign cto_dis_o    = hwif_out.devctl2.cpl_timeout_dis.value;
   assign ext_tag_en_o = hwif_out.devctl.ext_tag_en.value;
   assign tag10_en_o   = hwif_out.devctl2.tag10_requester_en.value;
