@@ -10,6 +10,8 @@ An open-source PCIe 6.0 controller IP (Transaction Layer, Data Link Layer, logic
 - Logical PHY (MAC) at 2.5 GT/s: LTSSM, lanes, PIPE: [docs/design/mac_arch.md](docs/design/mac_arch.md)
 - Flit layer (retry) and Data Link Layer: [docs/design/link_arch.md](docs/design/link_arch.md)
 - Transaction Layer and configuration space: [docs/design/tl_arch.md](docs/design/tl_arch.md)
+- Errors, interrupts, capabilities: [docs/design/err_arch.md](docs/design/err_arch.md)
+- Power management and L0p: [docs/design/pm_arch.md](docs/design/pm_arch.md)
 - Verification IP (PIPE agent, link partner, link channel, Transaction Layer, Root Complex): [docs/design/vip_arch.md](docs/design/vip_arch.md)
 - Field reference (generated from `defs/fields/`): [docs/gen/fields.md](docs/gen/fields.md)
 - Requirement tracking: [dv/reqs/summary.md](dv/reqs/summary.md)
@@ -39,4 +41,4 @@ make lint test formal syn  # run all checks
 
 ## Status
 
-M0 (setup), PH0 (PHY architecture), M1 (field definitions + requirement list), M2 (Python reference models), M3 (RTL primitives: 8b/10b, scramblers, flit CRC, FEC, FIFOs), M4 (VIP base: PIPE PHY agent, link partner with LTSSM, link channel), M5 (RTL MAC at 2.5 GT/s: LTSSM to L0, lane deskew, polarity, lane reversal) M6 (flit retry with Standard Nak, Data Link Layer to DL_Active; Payload Flits survive injected errors), M7 (Transaction Layer and config space: the VIP Root Complex enumerates the Endpoint and runs 1,000 random reads and writes with a clean scoreboard), M8 (32 and 64 GT/s with equalization, Recovery, Hot Reset, Selective Nak) and M9 (AER, error messages, INTx / MSI / MSI-X, Completion Timeout, 6.0 capabilities) done. Next: M10 (power management). See the milestone table in the plan.
+M0 (setup), PH0 (PHY architecture), M1 (field definitions + requirement list), M2 (Python reference models), M3 (RTL primitives: 8b/10b, scramblers, flit CRC, FEC, FIFOs), M4 (VIP base: PIPE PHY agent, link partner with LTSSM, link channel), M5 (RTL MAC at 2.5 GT/s: LTSSM to L0, lane deskew, polarity, lane reversal) M6 (flit retry with Standard Nak, Data Link Layer to DL_Active; Payload Flits survive injected errors), M7 (Transaction Layer and config space: the VIP Root Complex enumerates the Endpoint and runs 1,000 random reads and writes with a clean scoreboard), M8 (32 and 64 GT/s with equalization, Recovery, Hot Reset, Selective Nak), M9 (AER, error messages, INTx / MSI / MSI-X, Completion Timeout, 6.0 capabilities) and M10 (L1, L2, D3Hot, PME, L0p) done. Next: M11 (v1.0 sign-off). See the milestone table in the plan.
