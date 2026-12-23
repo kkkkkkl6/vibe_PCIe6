@@ -31,11 +31,11 @@ make lint test formal syn  # run all checks
 | Folder | Contents |
 |---|---|
 | `rtl/ctrl/` | Controller RTL: `common`, `tl`, `cfg`, `dll`, `flit`, `mac` (logical PHY: LTSSM, encoding, lanes), `pm`, `err`, `top` |
-| `rtl/phy/` | PHY RTL: `pcs`, `dsp`, `cdr`, `adapt`, `mcu` (RISC-V CPU subsystem), `ctrl`, `top` |
-| `simmodel/phy/` | PHY analog behavioral models (SystemVerilog `real`, simulation only) |
-| `fw/phy/` | PHY firmware (C) |
+| `phy/rtl/` | PHY RTL: `pcs`, `dsp`, `cdr`, `adapt`, `mcu` (RISC-V CPU subsystem), `ctrl`, `top` |
+| `phy/model/` | PHY analog behavioral models (SystemVerilog `real`, simulation only) |
+| `fw/` | PHY firmware (C) |
 | `defs/` | Single-source definitions: `fields/` (YAML bit-field tables), `regs/` (SystemRDL registers) |
-| `refmodel/` | Python reference models |
+| `refmodel/` | Python reference models; `phy` holds the PHY models |
 | `dv/` | Verification: `test` (**all tests**, one folder per block or area), `vip` (controller VIP), `common` (test runner), `formal` (proofs), `sva` (assertions), `phy` (PHY testbench), `reqs` (requirement tracking) |
 | `syn/` | Synthesis and timing scripts |
 | `scripts/` | Setup and generator scripts |
@@ -43,4 +43,4 @@ make lint test formal syn  # run all checks
 
 ## Status
 
-M0 (setup), PH0 (PHY architecture), M1 (field definitions + requirement list), M2 (Python reference models), M3 (RTL primitives: 8b/10b, scramblers, flit CRC, FEC, FIFOs), M4 (VIP base: PIPE PHY agent, link partner with LTSSM, link channel), M5 (RTL MAC at 2.5 GT/s: LTSSM to L0, lane deskew, polarity, lane reversal) M6 (flit retry with Standard Nak, Data Link Layer to DL_Active; Payload Flits survive injected errors), M7 (Transaction Layer and config space: the VIP Root Complex enumerates the Endpoint and runs 1,000 random reads and writes with a clean scoreboard), M8 (32 and 64 GT/s with equalization, Recovery, Hot Reset, Selective Nak), M9 (AER, error messages, INTx / MSI / MSI-X, Completion Timeout, 6.0 capabilities), M10 (L1, L2, D3Hot, PME, L0p) and M11 (v1.0 sign-off: coverage goals, requirement decisions, guides) done. What is not built is listed in [dv/reqs/summary.md](dv/reqs/summary.md). See the milestone table in the plan.
+M0 (setup), PH0 (PHY architecture), M1 (field definitions + requirement list), M2 (Python reference models), M3 (RTL primitives: 8b/10b, scramblers, flit CRC, FEC, FIFOs), M4 (VIP base: PIPE PHY agent, link partner with LTSSM, link channel), M5 (RTL MAC at 2.5 GT/s: LTSSM to L0, lane deskew, polarity, lane reversal) M6 (flit retry with Standard Nak, Data Link Layer to DL_Active; Payload Flits survive injected errors), M7 (Transaction Layer and config space: the VIP Root Complex enumerates the Endpoint and runs 1,000 random reads and writes with a clean scoreboard), M8 (32 and 64 GT/s with equalization, Recovery, Hot Reset, Selective Nak), M9 (AER, error messages, INTx / MSI / MSI-X, Completion Timeout, 6.0 capabilities), M10 (L1, L2, D3Hot, PME, L0p) and M11 (v1.0 sign-off: coverage goals, requirement decisions, guides) done. PHY track: PH1 (Python reference models of the whole Lane: the receiver opens a closed PAM4 eye on a 32 dB channel) done. What is not built is listed in [dv/reqs/summary.md](dv/reqs/summary.md). See the milestone table in the plan.

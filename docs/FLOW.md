@@ -8,9 +8,10 @@ How a feature goes from the spec to checked RTL, where every kind of file lives,
 |---|---|---|
 | `defs/fields/` | Bit-field tables from the spec (TLP headers, DLP, TS1/TS2): the single source for the generated code | YAML |
 | `defs/regs/` | Configuration registers; `make gen` turns them into `rtl/ctrl/cfg/gen/` with PeakRDL-regblock | SystemRDL |
-| `refmodel/` | Reference models: bit-exact behavior of 8b/10b, scramblers, flit CRC/FEC, flit packing, TLP codec, credits | Python |
+| `refmodel/` | Reference models: bit-exact behavior of 8b/10b, scramblers, flit CRC/FEC, flit packing, TLP codec, credits; `refmodel/phy/`: the PHY ([phy_model.md](design/phy_model.md)) | Python |
 | `rtl/ctrl/` | Controller RTL by layer: `common`, `mac` (logical PHY), `flit`, `dll`, `tl`, `cfg`, `pm`, `err`, `top` | SystemVerilog (synthesizable) |
-| `rtl/phy/`, `simmodel/phy/`, `fw/phy/` | PHY RTL, PHY analog models, PHY firmware (PHY track) | SV, SV real-number models, C |
+| `phy/` | The PHY: `phy/rtl/` (synthesizable), `phy/model/` (analog models, simulation only) | SV, SV real-number models |
+| `fw/` | PHY firmware | C |
 | `dv/test/` | **All tests**, one folder per block or area (§3) | Python (cocotb / pytest), small SV wrappers |
 | `dv/vip/` | Verification IP used by the tests: link partner, link channel, PIPE agents | Python (cocotb, pyuvm) |
 | `dv/formal/` | Formal proof setups (`.sby`) and wrappers | SymbiYosys config, SV |
@@ -44,7 +45,7 @@ All tests are in `dv/test/`, one folder per block or area. Every file named `tes
 | Folder | What it tests | Device under test | Kind |
 |---|---|---|---|
 | `smoke/` | The toolchain itself: a counter through Verilator + cocotb and a formal proof | `smoke_counter` | Toolchain check |
-| `refmodel/` | The Python reference models against spec tables and examples (App. B, C, J, K, Table 4-15; 64 GT/s coding: Tables 4-7, 4-8, 4-9) and the PCI-SIG reference RTL | `refmodel/*.py` | Model tests (some local only, §6) |
+| `refmodel/` | The Python reference models against spec tables and examples (App. B, C, J, K, Table 4-15; 64 GT/s coding: Tables 4-7, 4-8, 4-9) and the PCI-SIG reference RTL; the PHY models (`test_phy_*.py`) against Chapter 8 and error rate theory | `refmodel/*.py`, `refmodel/phy/` | Model tests (some local only, §6) |
 | `fields/` | Generated SV package vs. generated Python codec, bit for bit; hand-checked vectors from spec figures | `p6_fields_pkg` | Cross-check |
 | `enc8b10b/`, `scrambler/`, `flit/`, `fifo/`, `symalign/` | Each RTL block against the reference model | One RTL block | Block test |
 | `vip/` | The VIP against itself: link training x1–x16 with impairments, over PIPE, the PIPE monitor checks, flit layer, Selective Nak, the Transaction Layer (Root Complex vs Endpoint model), Recovery and Hot Reset, speed change, equalization | VIP | VIP self-test |
@@ -90,6 +91,7 @@ So the tests and testbenches are in Python; only the design and thin wrappers ar
 | `WAVES=1 make test ...` | Also writes `build/sim/<name>/dump.fst` for GTKWave / Surfer |
 | `COV=1 make test ...` | Also counts coverage (§5) |
 | `make lint`, `make formal`, `make syn` | Lint, formal proofs, synthesis (see [ENV_SETUP.md](ENV_SETUP.md)) |
+| `make phy-report` | Plots and tables of the PHY models, into `build/phy/` |
 | `make formal-ref` | CRC/FEC equivalence with the PCI-SIG reference RTL (local only) |
 
 ## 5. Coverage

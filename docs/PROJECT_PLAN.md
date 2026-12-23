@@ -270,10 +270,10 @@ p6phy_top                        N lanes + shared control                       
    ├─ phy_eye_mon       RTL      eye / error monitor                                             (PH4)
    └─ phy_pcs_rx        RTL      level → bits, RX gearbox, deserializer                          (PH3)
 dv/phy/channel           MODEL    the link between two PHYs (§6.3); part of the testbench, not the PHY (PH2)
-fw/phy/                  C        PHY firmware (§6.4)                                             (PH5)
+fw/                      C        PHY firmware (§6.4)                                             (PH5)
 ```
 
-**How the models run in Verilator:** Verilator has no analog solver and no continuous time. Each simulation clock tick is one **sample**, with `OSR` samples per symbol (parameter, default 16). Analog blocks are `real`-valued filters that update once per sample. The ADC picks one sample per symbol at the phase the CDR asks for. This is fast enough for x1–x4 lanes and short tests; long traffic tests keep using the simple PHY model in the VIP.
+**How the models run in Verilator:** every analog block between the TX DAC and the ADC is linear, so the voltage at an ADC sample time is a sum over the last 64 symbol edges, read from a step response table (32 points per symbol) made by the Python model. No waveform is computed between the sample times ([design/phy_arch.md](design/phy_arch.md) §9). This is fast enough for x1–x4 lanes and short tests; long traffic tests keep using the simple PHY model in the VIP.
 
 ### 6.3 The channel: noise you control
 
@@ -304,7 +304,7 @@ Because the noise comes from a physical model, errors arrive the way they would 
 | Rate change and power state sequences (re-calibrate, re-adapt) | **Firmware** | Order of steps matters more than speed |
 | Lane Margining steps, health logging | **Firmware** | Slow, step-by-step procedures |
 
-**Firmware layout (`fw/phy/`):**
+**Firmware layout (`fw/`):**
 
 | Folder | Contents |
 |---|---|
@@ -407,7 +407,7 @@ These run alongside the controller milestones. Only PH6 needs the controller (M8
 | Milestone | Content | Done when | Status |
 |---|---|---|---|
 | PH0 | PHY architecture doc: PIPE signal list (both sides), fixed-point formats, `OSR`, channel parameters | Doc reviewed; PIPE interface frozen for v1 | ✅ |
-| PH1 | Python reference models: PAM4 level map, channel FIR, CTLE, fixed-point FFE/DFE, LMS, CDR; eye and BER plots | With AWGN only, measured PAM4 symbol error rate matches the textbook formula; FFE+DFE open the eye on a lossy channel | ⬜ |
+| PH1 | Python reference models: PAM4 level map, channel FIR, CTLE, fixed-point FFE/DFE, LMS, CDR; eye and BER plots | With AWGN only, measured PAM4 symbol error rate matches the textbook formula; FFE+DFE open the eye on a lossy channel | ✅ |
 | PH2 | TX PCS + TX FFE (RTL), TX driver + channel (models), ideal RX slicer; channel knobs from cocotb | TX output matches the Python model sample by sample; zero errors on a clean channel; with AWGN, BER follows the PH1 curve | ⬜ |
 | PH3 | RX AFE (model), RX DSP + CDR + RX PCS (RTL), fixed taps | On a lossy channel with hand-set taps, the CDR locks (incl. ppm offset) and BER meets target; DSP matches the Python model bit for bit | ⬜ |
 | PH4 | Adaptation engines (LMS, CTLE choice), figure of merit, eye monitor, PHY registers, `phy_ctrl`; PIPE MAC agent + register agent in the testbench | With the **testbench** running the sequences through the registers, adaptation converges from reset on a set of channels and the figure of merit ranks presets the same way as the Python model | ⬜ |

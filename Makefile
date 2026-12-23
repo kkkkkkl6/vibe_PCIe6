@@ -2,6 +2,7 @@
 #   make setup     install the toolchain (scripts/setup_oss_tools.sh)
 #   make gen       regenerate code from defs/ (gen-check: fail if out of date)
 #   make coverage  tests with coverage, compared with the goals (long: some hours one after the other)
+#   make phy-report  plots and tables of the PHY models, into build/phy/
 #   make reqs      extract spec requirements into dv/reqs/ (needs the local spec text)
 #   make lint      Verilator lint + Verible lint
 #   make test      all cocotb/pytest tests      (TEST=dv/test/smoke to pick a folder, WAVES=1, SEED=n)
@@ -95,7 +96,7 @@ FORMAL_JOBS := \
   dv/formal/p6_tl_ring.sby
 
 # All SystemVerilog files checked by Verible (generated register blocks excepted).
-SV_FILES = $(shell find rtl simmodel dv \( -name '*.sv' -o -name '*.svh' \) -not -path '*/cfg/gen/*' 2>/dev/null)
+SV_FILES = $(shell find rtl phy dv \( -name '*.sv' -o -name '*.svh' \) -not -path '*/cfg/gen/*' 2>/dev/null)
 
 # Configuration space registers: SystemRDL -> PeakRDL-regblock
 RDL_GEN = peakrdl regblock $(ROOT)/defs/regs/p6_cfg.rdl --cpuif passthrough --default-reset arst_n --addr-width 12 --hwif-report
@@ -103,10 +104,10 @@ RDL_GEN = peakrdl regblock $(ROOT)/defs/regs/p6_cfg.rdl --cpuif passthrough --de
 unit_top  = $(word 1,$(subst :, ,$(1)))
 unit_list = $(word 2,$(subst :, ,$(1)))
 
-.PHONY: help setup gen gen-check reqs reqs-summary formal-ref lint lint-verilator lint-verible test coverage formal syn format clean
+.PHONY: phy-report help setup gen gen-check reqs reqs-summary formal-ref lint lint-verilator lint-verible test coverage formal syn format clean
 
 help:
-	@sed -n '2,11p' $(ROOT)/Makefile | sed 's/^# //'
+	@sed -n '2,12p' $(ROOT)/Makefile | sed 's/^# //'
 
 setup:
 	bash $(ROOT)/scripts/setup_oss_tools.sh
@@ -126,6 +127,9 @@ gen-check:
 
 reqs:
 	$(PY) $(ROOT)/scripts/extract_reqs.py
+
+phy-report:
+	$(PY) $(ROOT)/scripts/phy_report.py
 
 reqs-summary:
 	$(PY) $(ROOT)/scripts/extract_reqs.py --summary
