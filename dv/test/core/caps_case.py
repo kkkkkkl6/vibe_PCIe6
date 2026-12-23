@@ -45,6 +45,20 @@ class CapsCase:
         assert rd[0x224] == 0x2E and rd[0x22C] == WENC[nl] | 3 << 3, f"Device 3: {rd[0x224]:08x} {rd[0x22C]:08x}"
         assert rd[0x234] == 0 and rd[0x238 + 4 * (nl - 1)] == 0x9C38 and (nl == 16 or rd[0x238 + 4 * nl] == 0)
 
+        # writes: read-only and Reserved registers keep their value, the Disable bits of the 32.0 GT/s Control Register
+        # change (No Equalization Needed Disable only where that is supported)
+        def writes():
+            for off in (0x168, 0x1C8, 0x234):
+                old = (yield rc.cfg_rd(off)).dw
+                yield rc.cfg_wr(off, ~old & 0xFFFFFFFF)
+                new = (yield rc.cfg_rd(off)).dw
+                assert new == old, f"{off:03x}h: {old:08x}, after a write {new:08x}"
+            for v in (3, 0):
+                yield rc.cfg_wr(0x198, v, be=0x1)
+                new = (yield rc.cfg_rd(0x198)).dw
+                assert new == v & (3 if noeq else 1), f"198h: wrote {v}, read {new:08x}"
+        await t._run_seq(writes(), 400_000)
+
         def start():
             yield rc.cfg_wr(0x1E4, 1)                       # errors before L0 may be in the log: read them out
             for _ in range(5):

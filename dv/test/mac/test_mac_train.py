@@ -86,6 +86,8 @@ class MacEnv(uvm_env):
                                                            lane_reversal=c["vip_reversal"],
                                                            eq_precode=tuple(c["vip_precode"]),
                                                            eq_reject=tuple(c["vip_reject"]),
+                                                           eq_partner_preset=c["vip_preset"], eq_mute=c["vip_mute"],
+                                                           eq_fs=rng.choice([24, 48]),
                                                            eq_seed=rng.getrandbits(32)))
         self.phy_agent = PipePhyAgent("phy_agent", self)
         self.vip = LinkPartnerComp("vip", self)
@@ -131,7 +133,7 @@ class MacTrain(uvm_test):
         await ClockCycles(dut.pclk, 5)
         dut.rst_n.value = 1
         vip = self.env.vip.partner
-        if self.cfg["eq"] == "fail":
+        if self.cfg["eq"] == "fail" and not self.cfg["vip_mute"]:
             if self.cfg["dut_dsp"]:
                 vip.eq._request = lambda: False           # stays in Phase 2
             else:
@@ -274,6 +276,13 @@ class MacTrain(uvm_test):
                 while vip.state != HOT_RESET:
                     await ClockCycles(dut.pclk, 1)
                 vip.set_hot_reset(False)
+        elif act == "reset":
+            # Fundamental Reset of the DUT alone, in L0: the partner sees the Link go away, and both train again
+            dut.rst_n.value = 0
+            await ClockCycles(dut.pclk, 40)
+            assert int(dut.ltssm_state.value) == 0 and not int(dut.link_up.value) and not int(dut.reset_n.value)
+            assert int(dut.tx_elec_idle.value) == (1 << 4 * self.cfg["lanes"]) - 1, "transmits during reset"
+            dut.rst_n.value = 1
         elif act == "burst":
             # errors towards the DUT only, longer than a Data Stream interval: a Framing Error must start Recovery
             wires = self.env.channel.wire_ba
@@ -284,6 +293,11 @@ class MacTrain(uvm_test):
                 w.ber = 0.0
         await self._both_l0(vip, n0)
         self.after = [STATES[s] for s in self.visited[n0:]]
+        if act == "reset":
+            self.vip_after = [str(w) for w in vip.warnings]             # it lost the Link: expected here
+            vip.warnings.clear()
+            vip.stats.update(l0_errors=0, flits_bad=0)
+            self.dut_bad = self.dut_misalign = 0
         self.logger.info("DUT path after %s: %s; VIP %s, %s", act, self.after, vip.history[-8:], vip.stats)
 
     def check_phase(self):
@@ -357,7 +371,13 @@ class MacTrain(uvm_test):
             want |= RCV_STATES | {STATES.index("Recovery.Speed")}
         if eq:
             want.add(STATES.index("Recovery.Equalization"))
-        if act:
+        if act == "reset":
+            # the partner needs its time-outs to give the old Link up: until then the DUT polls and goes back to Detect
+            seq = STATES[:ST_L0 + 1]
+            early = self.after[:-len(seq)]
+            assert self.after[-len(seq):] == seq and set(early) <= set(STATES[:3]), self.after
+            assert vip.state == L0 and self.vip_after, "the partner did not notice the reset"
+        elif act:
             want |= RCV_STATES
             rcv = ["Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Idle"]
             assert self.after[:3] == rcv, f"DUT path after {act}: {self.after}"
@@ -384,13 +404,13 @@ def _case(lanes, dut_dsp=False, impaired=True, reversal=False, vip_lanes=None, v
           dut_reversal=True, vip_reversal=True, expect_l0=True, expect_width=None, action=None, speed=0,
           starter="dut", vip_enh=2, expect_speed=True, eq=None, byp_dis=False, noeq_dis=False,
           dut_precode=0, vip_precode=(False, False),
-          vip_reject=()):
+          vip_reject=(), vip_preset=None, vip_mute=False):
     return dict(lanes=lanes, vip_lanes=vip_lanes or lanes, dut_dsp=dut_dsp, impaired=impaired, reversal=reversal,
                 vip_flit=vip_flit, dut_reversal=dut_reversal, vip_reversal=vip_reversal, expect_l0=expect_l0,
                 expect_width=expect_width or min(lanes, vip_lanes or lanes), action=action, speed=speed,
                 starter=starter, vip_enh=vip_enh, expect_speed=expect_speed, eq=eq, byp_dis=byp_dis, noeq_dis=noeq_dis,
                 dut_precode=dut_precode,
-                vip_precode=vip_precode, vip_reject=vip_reject)
+                vip_precode=vip_precode, vip_reject=vip_reject, vip_preset=vip_preset, vip_mute=vip_mute)
 
 
 CASES = {
@@ -434,7 +454,16 @@ CASES = {
     "x1_dsp_eq": _case(1, dut_dsp=True, speed=64, vip_enh=1, eq="ok", action="vip_retrain"),
     "x4_usp_eq": _case(4, speed=64, vip_enh=2, eq="ok", reversal=True),
     "x4_dsp_eq": _case(4, dut_dsp=True, speed=64, vip_enh=2, eq="ok", reversal=True),
-    "x16_usp_eq": _case(16, speed=64, vip_enh=1, eq="ok"),
+    "x16_usp_eq": _case(16, speed=64, vip_enh=1, eq="ok", dut_precode=3, vip_precode=(True, True)),
+    "x2_usp_eq": _case(2, speed=64, vip_enh=1, eq="ok", reversal=True),
+    "x8_usp_eq": _case(8, speed=64, vip_enh=1, eq="ok", dut_precode=3, vip_precode=(True, True), reversal=True),
+    "x8_dsp_eq": _case(8, dut_dsp=True, speed=64, vip_enh=1, eq="ok"),
+    "x16_dsp_eq": _case(16, dut_dsp=True, speed=64, vip_enh=1, eq="ok", reversal=True),
+    # a preset with a Reserved value in the EQ TS2: the Port uses its own and says so in its TS1 (§4.2.4)
+    "x4_usp_eq_rsvd_preset": _case(4, speed=64, vip_enh=1, eq="ok", vip_preset=13),
+    "x16_usp_rev_reset": _case(16, reversal=True, action="reset"),
+    "x4_dsp_reset": _case(4, dut_dsp=True, action="reset"),
+    "x16_usp_rev_hot_reset": _case(16, reversal=True, action="hot_reset"),
     "x4_usp_eq_32g": _case(4, speed=32, vip_enh=1, eq="ok"),
     "x1_usp_eq_prec": _case(1, speed=64, vip_enh=1, eq="ok", dut_precode=3, vip_precode=(True, True)),
     "x1_dsp_eq_prec": _case(1, dut_dsp=True, speed=64, vip_enh=1, eq="ok", dut_precode=2, vip_precode=(True, False)),
@@ -442,6 +471,8 @@ CASES = {
     "x1_dsp_eq_reject": _case(1, dut_dsp=True, speed=64, vip_enh=1, eq="ok", vip_reject=(0, 9)),
     "x1_usp_eq_fail": _case(1, speed=64, vip_enh=1, eq="fail"),
     "x1_dsp_eq_fail": _case(1, dut_dsp=True, speed=64, vip_enh=1, eq="fail"),
+    "x1_usp_eq_mute": _case(1, speed=64, vip_enh=1, eq="fail", vip_mute=True),        # no answer that fits, in Phase 2 ...
+    "x1_dsp_eq_mute": _case(1, dut_dsp=True, speed=64, vip_enh=1, eq="fail", vip_mute=True),       # ... or 3
     "x1_usp_eq_hang": _case(1, speed=32, vip_enh=1, eq="hang"),
     "x4_dsp_eq_hot_reset": _case(4, dut_dsp=True, speed=32, vip_enh=1, eq="ok", action="hot_reset"),
 }

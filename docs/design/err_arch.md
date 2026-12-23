@@ -157,7 +157,6 @@ Every error type of §3 that can happen in Flit Mode has been made over the link
 | Lane Error Status, Perform Equalization, Control SKP parity count, Longest / First Burst | Read 0 |
 | Physical Layer 16.0 GT/s capability | 16 GT/s is not supported (Tier 2) |
 | Target Link Speed has no effect | It limits a Downstream Port; on an Endpoint it is the speed for Polling.Compliance, which is not built (7.5.3.19) |
-| Tag, Relaxed Ordering and No Snoop enables | Registers only: the application does not see them yet |
 | Receiver Error and Receiver Overflow over the link with one setting only; all settings at block level (`test_err`) | — |
 | Completion Timeout does not log the header of the request (Completion Timeout Prefix/Header Log Capable = 0) | Optional |
 | Reads are the only Non-Posted requests of the application (no AtomicOps, DMWr) | Tier 2 |

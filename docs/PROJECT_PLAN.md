@@ -99,8 +99,8 @@ The controller v1.0 is an **Endpoint** that runs in **Flit Mode** up to **64 GT/
 | Testbench framework | Drives inputs, checks outputs, random tests | **cocotb + pyuvm + pytest** | VCS + **UVM** (SV) |
 | Protocol VIP | A ready-made PCIe link partner and protocol checker | **Our own VIP** (built in this project) | **Synopsys PCIe VIP** |
 | Waveform viewer | Looks at signals over time for debugging | **Surfer** (new, fast) or **GTKWave**. Reads FST/VCD files | **Verdi** (reads FSDB) |
-| Code coverage | Which lines, toggles and FSM states the tests reached | **verilator_coverage** | VCS coverage + **URG** / Verdi Coverage |
-| Functional coverage | Which protocol cases happened (e.g. every TLP type × size) | **cocotb-coverage** (covergroups in Python) | SV covergroups in VCS |
+| Code coverage | Which lines, toggles and FSM states the tests reached | Verilator (`--coverage`), summed by `scripts/coverage.py` | VCS coverage + **URG** / Verdi Coverage |
+| Functional coverage | Which protocol cases happened (e.g. every TLP type × size) | Own list of cases in Python (`dv/cov/func.py`), added up over all runs | SV covergroups in VCS |
 | Lint | Finds coding problems before simulating (width mismatch, latches, unused signals) | **Verible** lint + **Verilator `--lint-only -Wall`** | **SpyGlass Lint** / VC SpyGlass |
 | Code formatting | Keeps the RTL style consistent | **Verible formatter** | (none, usually an editor setting) |
 | CDC check | Finds unsafe clock-domain crossings | No good free tool. We keep few clock domains, use standard sync cells, and review by hand | **SpyGlass CDC** |
@@ -132,7 +132,7 @@ The controller v1.0 is an **Endpoint** that runs in **Flit Mode** up to **64 GT/
       ├─► Lint ............. Verible, Verilator --lint-only       (≈ SpyGlass)
       ├─► Simulation ....... Verilator + cocotb/pyuvm tests       (≈ VCS + UVM)
       │       └─ debug ..... FST waves in Surfer / GTKWave        (≈ Verdi)
-      │       └─ coverage .. verilator_coverage, cocotb-coverage  (≈ URG)
+      │       └─ coverage .. Verilator, scripts/coverage.py       (≈ URG)
       ├─► Formal ........... SymbiYosys on small blocks           (≈ VC Formal)
       └─► Synthesis ........ Yosys → netlist                      (≈ Design Compiler)
               ├─ EQY ......... RTL vs netlist equivalence         (≈ Formality)

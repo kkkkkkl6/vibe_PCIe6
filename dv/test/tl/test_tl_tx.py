@@ -22,6 +22,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, ReadOnly, RisingEdge
 
 from dv.common.runner import run_cocotb
+from dv.cov import func
 from dv.test.core.app_agent import BEAT_DW, K_CPL, K_CPLD, K_MRD, K_MSG, K_MWR, hdr_pack, hdr_unpack
 from dv.vip.tl.tl import fc_class, tlp_credits
 from refmodel import fields
@@ -30,7 +31,7 @@ from refmodel import tlp as tlpmod
 from refmodel.fc import SharedRx
 from refmodel.tlp import size_dw
 
-OWN = 0x0100
+OWN = 0x0100               # Requester / Completer ID and Segment are drawn again in each run
 G = dict(cap=True)         # Segment Captured in this run
 SEG = 0xA7                 # our Segment: in every completion with OHC-A5 (§2.2.9.2)
 
@@ -137,7 +138,9 @@ def _check_packing(area: bytes, rem: int, errs: list) -> int:
 async def tl_tx_random(dut):
     d = _Ports(dut)
     seed = int(os.environ.get("TX_SEED", "5"))
+    global OWN, SEG
     G["cap"] = os.environ.get("TX_CAP", "1") == "1"
+    OWN, SEG = random.Random(seed + 77).getrandbits(16), random.Random(seed + 78).getrandbits(8)
     dut._log.info("seed %d (rerun with SEED=n)", seed)
     rng = random.Random(seed)
     n_app = int(os.environ.get("N_TLPS", "800"))
@@ -342,6 +345,7 @@ async def tl_tx_random(dut):
                 assert len(errs) < 20, errs[:5]          # the stream makes no sense any more: stop here
                 for t in ext.feed(area):
                     got.append(t)
+                    func.tlp("tx", t)
                     k = fc_class(t)
                     h, dd = tlp_credits(t)
                     okh = rx[(k, "H")].receive(h) if adv[k][0] else True

@@ -85,7 +85,10 @@ class LinkDll(uvm_test):
 
     def connect_phase(self):
         c = self.cfg
-        self.fl = FlitLink(FlitLinkConfig(sel_nak=0.6, seed=c["seed"]), name="vip")
+        self.fl = FlitLink(FlitLinkConfig(
+            sel_nak=0.6, seed=c["seed"], shared_fc={k: (self.rng.randint(1, 127), self.rng.randint(1, 2047)) for k in FC_TYPES},
+            # the Reserved bits of the Feature Supported field are recorded as they come (Table 3-1)
+            feature_support=1 | self.rng.getrandbits(12) << 11), name="vip")
         self.env.vip.partner.flit_link = self.fl
         self.l0p = L0p(self.env.vip.partner, seed=c["seed"])
         self.l0p_done = not c.get("l0p")

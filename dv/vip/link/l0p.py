@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import random
 
+from dv.cov import func
 from refmodel import fields
 from refmodel.fields_gen import DllpType
 
@@ -39,8 +40,8 @@ class L0p:
         self.peer_may_ask = True               # what software allowed the other Port ...
         self.peer_may_shrink = True            # ... Hardware Autonomous Width Disable
         self.errors: list[str] = []
-        self.stats = dict(down=0, up=0, requests_rx=0, naks_tx=0, naks_rx=0, retries=0, abandoned=0, lost_races=0, won_races=0,
-                          implied_acks=0, train_timeouts=0, rx_blocked=0)
+        self.stats = func.Stats("l0p_event", dict(down=0, up=0, requests_rx=0, naks_tx=0, naks_rx=0, retries=0, abandoned=0, lost_races=0, won_races=0,
+                          implied_acks=0, train_timeouts=0, rx_blocked=0))
         self.drop_tx = 0                       # tests: this many of our DLLPs are lost
         self.drop_rx = 0                       # ... or of the other Port's
         self.no_train = False                  # tests: agree to more width, then do not train
@@ -254,4 +255,7 @@ class L0p:
         if self.state in (DOWN, UP) and len(tx.act) == self.target == self.width:
             self.stats["down" if self.state == DOWN else "up"] += 1
             self.widths.append(self.target)
+            if self.target <= 4:
+                func.hit("l0p", f"{func.RATE[p.rate]}/x{self.target}/{self.state.lower()}/" +
+                         ("partner asks" if self.mine else "dut asks"))
             self.state, self.t_done = IDLE, self.now

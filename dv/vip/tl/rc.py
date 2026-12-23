@@ -20,6 +20,7 @@ import random
 from collections import deque
 from dataclasses import dataclass, field
 
+from dv.cov import func
 from refmodel import fields
 from refmodel import tlp as tlpmod
 from dv.vip.tl.completer import Memory, read_completions, read_span, write_request
@@ -94,6 +95,7 @@ class RootComplex:
         self.drs = 0                  # DRS Messages received
         self.need_drs = False         # the Endpoint supports DRS: checks its place
         self.seg_rng = random.Random(5)
+        tl.cov_segment, tl.cov_mps = self.cfg.segment, self.cfg.mps // 4
         self.flit_ep = False          # the Endpoint captures its Segment: check the Completer Segment
         self.cpl_hook = None          # completion to the Endpoint -> changed one, or None: not sent (error injection)
         self.messages: list[tuple[int, int]] = []     # (Message Code, Requester ID) in order of arrival
@@ -138,6 +140,8 @@ class RootComplex:
         else:
             raise ValueError(r.kind)
         self.stats[r.kind] += 1
+        if r.kind.startswith("cfg"):
+            func.cfg(4 * r.addr[1], r.kind == "cfgwr")
         self.tl.send(t)
         return r
 

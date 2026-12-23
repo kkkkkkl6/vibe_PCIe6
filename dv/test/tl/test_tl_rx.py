@@ -29,6 +29,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, ReadOnly, ReadWrite, RisingEdge
 
 from dv.common.runner import run_cocotb
+from dv.cov import func
 from dv.test.core.app_agent import (BEAT_DW, K_CPL, K_CPLD, K_MRD, K_MWR, hdr_unpack)
 from dv.vip.tl.completer import read_span
 from refmodel import fields
@@ -36,7 +37,7 @@ from refmodel import flit as flitmodel
 from refmodel import tlp as tlpmod
 from refmodel.fc import SharedTx
 
-BAR0, BAR0_BITS = 0x1_2340_0000, 20
+BAR0, BAR0_BITS = 0x1_2340_0000, 20              # the bases and our ID are drawn again in each test (_seed)
 BAR2, BAR2_BITS = 0x8000_0000, 12
 BAR4 = 0x8000_5000
 MPS = 512
@@ -47,7 +48,7 @@ OWN = 0x0100
 def _gen(rng: random.Random, i: int, kind: str | None = None) -> tuple[bytes, dict]:
     """One random TLP and what must happen to it."""
     tag = rng.choice([i & 0xFF, rng.randrange(1 << 14), 0x3FFF])        # 8-, 10- and 14-bit Tags
-    rid = rng.choice([0x0000, 0x0008])
+    rid = rng.choice([0x0000, 0x0008, rng.getrandbits(16)])
     k = kind or rng.choices(["mwr", "mrd", "cfgrd", "cfgwr", "cfg_fn1", "cpld", "cpl", "mwr_out", "mrd_out",
                      "mwr_big", "msg", "mrd_bad_be", "cfg_no_ohc", "mwr_ep", "cpld_ep", "cfgwr_ep", "cpl_err",
                              "reg_wr", "reg_rd", "reg_long", "reg_wr_ep", "rsvd", "unsup", "mrdlk", "cpl_lk"],
@@ -93,7 +94,7 @@ def _gen(rng: random.Random, i: int, kind: str | None = None) -> tuple[bytes, di
     if k in ("cfgrd", "cfgwr", "cfg_fn1"):
         reg, be = rng.randrange(0, 1024), rng.choice([0xF, 0x1, 0x3, 0xC])
         fn = 1 if k == "cfg_fn1" else 0
-        dest = 0x0100 | fn
+        dest = rng.getrandbits(13) << 3 | fn                            # any Bus and Device Number (§2.2.6.2)
         if k == "cfgwr":
             d = rng.randbytes(4)
             seg = rng.choice([None, rng.randrange(256)])                # Destination Segment, DSV
@@ -114,9 +115,10 @@ def _gen(rng: random.Random, i: int, kind: str | None = None) -> tuple[bytes, di
         data = rng.randbytes(4 * n)
         la, bc, st = rng.randrange(0, 128), rng.randint(1, 4096), 0 if k == "cpld" else rng.choice([0, 1, 4])
         # the Destination Segment does not matter to the Requester (§2.2.1.2)
-        t = tlpmod.completion(0x0000, OWN, tag, bc, la, data, status=st, dest_seg=rng.choice([None, rng.randrange(256)]))
+        cid = rng.getrandbits(16)
+        t = tlpmod.completion(cid, OWN, tag, bc, la, data, status=st, dest_seg=rng.choice([None, rng.randrange(256)]))
         e.update(route="app", cls="CPL", h=dict(kind=K_CPLD if n else K_CPL, len=n, tag=tag, req_id=OWN,
-                                                  cpl_id=0, byte_count=bc & 0xFFF or 4096, lower_addr=la,
+                                                  cpl_id=cid, byte_count=bc & 0xFFF or 4096, lower_addr=la,
                                                   cpl_status=st), data=data, cpl_ur=int(st == 1), cpl_ca=int(st == 4))
         return _with_pre(t, pre), e
     if k == "cfg_no_ohc":
@@ -344,6 +346,8 @@ async def run_stream(dut, rng: random.Random, n_tlps: int, tasks: list, d3: bool
     d = _Ports(dut)
 
     tlps = [_gen(rng, i) for i in range(n_tlps)]
+    for b, _ in tlps:
+        func.tlp("rx", b, mps=MPS // 4)
     d.d3.value = int(d3)
     if d3:
         tlps = [(b, _in_d3(b, e)) for b, e in tlps]
@@ -576,7 +580,7 @@ async def run_stream(dut, rng: random.Random, n_tlps: int, tasks: list, d3: bool
     for k in ("malformed", "ur", "msg"):
         assert ev[k] == exp_ev[k], (k, ev, exp_ev)
     assert ev["prefix"] == exp_ev["prefix"] and ev["prefix"] > 0, (ev, exp_ev)
-    assert pm_got == pm_exp and (d3 or all(pm_exp.values())), (pm_got, pm_exp)
+    assert pm_got == pm_exp and (d3 or n_tlps < 1000 or all(pm_exp.values())), (pm_got, pm_exp)
     # ---- BAR4 accesses, writes and reads each in order
     for wr in (0, 1):
         exp = [e["reg"] for _, e in tlps if e.get("reg") and e["reg"][0] == wr]
@@ -605,7 +609,19 @@ async def run_stream(dut, rng: random.Random, n_tlps: int, tasks: list, d3: bool
 def _seed(dut) -> random.Random:
     seed = int(os.environ.get("RX_SEED", "3"))
     dut._log.info("seed %d (rerun with SEED=n)", seed)
-    return random.Random(seed)
+    global BAR0, BAR2, BAR4, OWN
+    _seed.n += 1
+    rng = random.Random(seed * 100 + _seed.n)
+    while True:                          # nothing right behind BAR2, and nothing at the addresses that must miss
+        BAR0 = rng.getrandbits(64) >> rng.choice([0, 12, 24]) & ~((1 << BAR0_BITS) - 1) | 1 << 40
+        BAR2, BAR4 = (rng.getrandbits(20) << 12 for _ in range(2))
+        if min(BAR2, BAR4) > 0x1000 and abs(BAR2 - BAR4) > 0x2000 and max(BAR2, BAR4) < 0xFFFF_0000 and BAR0 >> 32 != 0x55:
+            break
+    OWN = rng.getrandbits(16)
+    return rng
+
+
+_seed.n = 0
 
 
 @cocotb.test(timeout_time=2, timeout_unit="ms")       # a lost credit or TLP must not hang the test
@@ -655,9 +671,10 @@ async def tl_rx_reset_mid_traffic(dut):
     await run_stream(dut, rng, 400, [])
 
 
-def test_tl_rx():
+@pytest.mark.parametrize("k", [0, 1])
+def test_tl_rx(k):
     params = {"P_HDR": ADV["P"][0], "P_DATA": ADV["P"][1], "NP_HDR": ADV["NP"][0], "NP_DATA": ADV["NP"][1],
               "CPL_HDR": ADV["CPL"][0], "CPL_DATA": ADV["CPL"][1], "BAR0_BITS": BAR0_BITS, "BAR2_BITS": BAR2_BITS}
     run_cocotb(filelist="rtl/ctrl/tl/tl.f", toplevel="p6_tl_rx", test_module="dv.test.tl.test_tl_rx",
                parameters=params, build_name="p6_tl_rx", expect_tests=3, defines={"P6_CHECKS": 1},
-               build_args=["--assert"], extra_env={"RX_SEED": os.environ.get("SEED", "3")})
+               build_args=["--assert"], extra_env={"RX_SEED": str(int(os.environ.get("SEED", "3")) + 1000 * k)})

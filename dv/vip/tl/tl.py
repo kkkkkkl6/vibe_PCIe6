@@ -22,6 +22,7 @@ import random
 from collections import deque
 from dataclasses import dataclass, field
 
+from dv.cov import func
 from refmodel import fields
 from refmodel import flit as flitmodel
 from refmodel import tlp as tlpmod
@@ -79,6 +80,7 @@ class TransactionLayer:
         self.sent_log: list[bytes] = []      # TLPs in the order they went into flits
         self.queued_log: list[bytes] = []    # TLPs in the order send() was called
         self.on_tx = None                    # callback(tlp bytes) when a TLP goes into a flit
+        self.cov_mps, self.cov_segment = 128, None      # for functional coverage: Max_Payload_Size in DW, our Segment
         fl = flitlink
         fl.tlp_pull = self._pull_area
         fl.on_deliver = self._rx_area
@@ -179,6 +181,7 @@ class TransactionLayer:
                         self.tx_fc[(k, part)].consume(n)
                 if k == "P":
                     self.p_sent += 1
+                func.tlp("rx", b, mps=self.cov_mps, segment=self.cov_segment)
                 return b
         return None
 
@@ -219,6 +222,7 @@ class TransactionLayer:
                 self._err(f"Receiver Overflow: {k} TLP over the advertised credits")
                 continue
             self.stats["rx_tlps"] += 1
+            func.tlp("tx", t, mps=self.cov_mps)
             self.rx_q.append(t)
 
     def service(self) -> list[bytes]:

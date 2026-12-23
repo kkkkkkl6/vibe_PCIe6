@@ -1,6 +1,7 @@
 # vibe_PCIe6 top-level Makefile. Run from WSL / Linux.
 #   make setup     install the toolchain (scripts/setup_oss_tools.sh)
 #   make gen       regenerate code from defs/ (gen-check: fail if out of date)
+#   make coverage  tests with coverage, compared with the goals (long: some hours one after the other)
 #   make reqs      extract spec requirements into dv/reqs/ (needs the local spec text)
 #   make lint      Verilator lint + Verible lint
 #   make test      all cocotb/pytest tests      (TEST=dv/test/smoke to pick a folder, WAVES=1, SEED=n)
@@ -102,7 +103,7 @@ RDL_GEN = peakrdl regblock $(ROOT)/defs/regs/p6_cfg.rdl --cpuif passthrough --de
 unit_top  = $(word 1,$(subst :, ,$(1)))
 unit_list = $(word 2,$(subst :, ,$(1)))
 
-.PHONY: help setup gen gen-check reqs reqs-summary formal-ref lint lint-verilator lint-verible test formal syn format clean
+.PHONY: help setup gen gen-check reqs reqs-summary formal-ref lint lint-verilator lint-verible test coverage formal syn format clean
 
 help:
 	@sed -n '2,11p' $(ROOT)/Makefile | sed 's/^# //'
@@ -148,6 +149,12 @@ lint-verible:
 
 test:
 	$(PY) -m pytest $(if $(TEST),$(TEST),)
+
+# Goals: line 95 %, toggle 90 %, state machines 100 %, protocol cases 95 % (docs/FLOW.md §5)
+coverage:
+	rm -rf $(BUILD)/cov
+	COV=1 $(MAKE) test
+	$(PY) $(ROOT)/scripts/coverage.py --missing $(BUILD)/cov/missing.txt --report $(ROOT)/docs/gen/coverage.md --goal
 
 formal:
 	@for job in $(FORMAL_JOBS); do \

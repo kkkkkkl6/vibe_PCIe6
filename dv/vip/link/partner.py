@@ -25,6 +25,7 @@ from dataclasses import replace
 from itertools import islice
 from typing import Callable, Protocol
 
+from dv.cov import func
 from refmodel import flit as flitmodel
 from refmodel.tlp import NOP_DW
 
@@ -93,9 +94,9 @@ class LinkPartner:
         self.history: list[tuple[int, str]] = []
         self.transitions: set[tuple[str, str]] = set()
         self.warnings: list[str] = []
-        self.stats = dict(polarity_flips=0, rx_os_errors=0, flits_rx=0, flits_bad=0, idle_flits_rx=0,
+        self.stats = func.Stats("ltssm", dict(polarity_flips=0, rx_os_errors=0, flits_rx=0, flits_bad=0, idle_flits_rx=0,
                           flits_tx=0, lane_misaligned=0, flit_cut=0, l0_errors=0, deskews=0, recoveries=0,
-                          hot_resets=0, speed_changes=0, eq_runs=0, framing_errors=0, streams_rx=0, eios_rx=0)
+                          hot_resets=0, speed_changes=0, eq_runs=0, framing_errors=0, streams_rx=0, eios_rx=0))
         self.on_state: list[Callable[[str, str], None]] = []
         self.l0p = None         # optional L0p controller (l0p.py): Link width changes in L0
         self.pm = None          # optional power manager (pm.py): agrees to enter L1 or L2
@@ -265,6 +266,8 @@ class LinkPartner:
         elif self.hs_tx is not None and new in (RCV_LOCK, CFG_LW_START):
             self.hs_tx.eieos_due = True            # §4.2.5.3: an EIEOSQ before the first TS1
             self.hs_tx.four = new == RCV_LOCK and old in (RCV_SPEED, L1) and self.rate == R64G
+        if new == L0:
+            func.hit("width", f"{func.RATE[self.rate]}/x{self.width}")
         for fn in self.on_state:
             fn(old, new)
 
@@ -1102,6 +1105,7 @@ class LinkPartner:
         if exit_ or (self.pm is not None and self.pm.wake()):
             if not exit_ and self.pm is not None:
                 self.pm.stats["wakes"] += 1
+                func.hit("pm_event", "wakes")
             self._goto(RCV_LOCK)
 
     def _st_l2(self) -> None:

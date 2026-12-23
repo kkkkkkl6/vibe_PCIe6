@@ -15,6 +15,7 @@ How a feature goes from the spec to checked RTL, where every kind of file lives,
 | `dv/vip/` | Verification IP used by the tests: link partner, link channel, PIPE agents | Python (cocotb, pyuvm) |
 | `dv/formal/` | Formal proof setups (`.sby`) and wrappers | SymbiYosys config, SV |
 | `dv/common/` | Test helpers: `runner.py` builds and runs a cocotb test from pytest; `spec.py` finds the local spec | Python |
+| `dv/cov/` | Coverage: legal transitions of the state machines, list of protocol cases, exceptions with their reasons (§5) | Python, YAML |
 | `dv/reqs/` | Requirement list from the spec: ID, priority and the decision for each one (tested, with the files; true by construction; not for this design; gap) | CSV, YAML |
 | `scripts/` | Generators, spec extraction, tool setup, formal helpers | Python, Bash |
 | `docs/` | Plan, flow, design documents (`docs/design/`), generated reference (`docs/gen/`) | Markdown |
@@ -32,7 +33,7 @@ How a feature goes from the spec to checked RTL, where every kind of file lives,
 | 6. Formal (where it pays off) | Properties proven for all inputs: FIFOs, CRC/FEC equivalence, later counters and state machines | `dv/formal/`, inside the RTL under `` `ifdef FORMAL `` | `make formal`, `make formal-ref` |
 | 7. Integration test | The RTL in a larger test against the VIP (for example the MAC training with the VIP link partner over PIPE) | `dv/test/<area>/` | `make test` |
 | 8. Design doc | Blocks, interfaces, spec mapping, what is not built yet, tests | `docs/design/` | Review |
-| 9. Commit and push | All checks pass locally first | — | GitHub Actions CI (§6) |
+| 9. Commit and push | All checks pass locally first | — | GitHub Actions CI (§7) |
 
 The VIP is built one milestone ahead of the RTL, so each RTL block has a partner to test against (M4 VIP before M5 MAC).
 
@@ -43,7 +44,7 @@ All tests are in `dv/test/`, one folder per block or area. Every file named `tes
 | Folder | What it tests | Device under test | Kind |
 |---|---|---|---|
 | `smoke/` | The toolchain itself: a counter through Verilator + cocotb and a formal proof | `smoke_counter` | Toolchain check |
-| `refmodel/` | The Python reference models against spec tables and examples (App. B, C, J, K, Table 4-15; 64 GT/s coding: Tables 4-7, 4-8, 4-9) and the PCI-SIG reference RTL | `refmodel/*.py` | Model tests (some local only, §5) |
+| `refmodel/` | The Python reference models against spec tables and examples (App. B, C, J, K, Table 4-15; 64 GT/s coding: Tables 4-7, 4-8, 4-9) and the PCI-SIG reference RTL | `refmodel/*.py` | Model tests (some local only, §6) |
 | `fields/` | Generated SV package vs. generated Python codec, bit for bit; hand-checked vectors from spec figures | `p6_fields_pkg` | Cross-check |
 | `enc8b10b/`, `scrambler/`, `flit/`, `fifo/`, `symalign/` | Each RTL block against the reference model | One RTL block | Block test |
 | `vip/` | The VIP against itself: link training x1–x16 with impairments, over PIPE, the PIPE monitor checks, flit layer, Selective Nak, the Transaction Layer (Root Complex vs Endpoint model), Recovery and Hot Reset, speed change, equalization | VIP | VIP self-test |
@@ -87,10 +88,29 @@ So the tests and testbenches are in Python; only the design and thin wrappers ar
 | `make test TEST="dv/test/mac -k x16"` | Tests whose name contains `x16` |
 | `SEED=7 make test ...` | Fixed random seed (otherwise picked and printed in the log) |
 | `WAVES=1 make test ...` | Also writes `build/sim/<name>/dump.fst` for GTKWave / Surfer |
+| `COV=1 make test ...` | Also counts coverage (§5) |
 | `make lint`, `make formal`, `make syn` | Lint, formal proofs, synthesis (see [ENV_SETUP.md](ENV_SETUP.md)) |
 | `make formal-ref` | CRC/FEC equivalence with the PCI-SIG reference RTL (local only) |
 
-## 5. Local-only checks
+## 5. Coverage
+
+`make coverage` runs all tests with `COV=1` and compares the sum with the goals. The last full result is [gen/coverage.md](gen/coverage.md). (Synopsys: VCS coverage with URG.)
+
+| Kind | What is counted | Where it is described | Goal |
+|---|---|---|---|
+| Line | Blocks and branches of `rtl/ctrl/` | Verilator | 95 % |
+| Toggle | Each bit of each signal, 0 to 1 and 1 to 0 | Verilator | 90 % |
+| State machines | Each state and each legal transition | `dv/cov/fsm.py`: written from the design documents. A bound checker also stops the simulation at any other transition | 100 % |
+| Protocol cases (functional) | TLP types, sizes, errors and their reports, widths and rates, retry, power management, ... | `dv/cov/func.py`: the list of cases; the VIP reports them | 95 % |
+
+| Rule | |
+|---|---|
+| Sum | A point counts when any instance in any test reached it |
+| Exceptions | `dv/cov/exceptions.yaml`, each with a reason. An exception that matches nothing any more is an error |
+| Not counted | Generated files (`gen/`, `p6_fields_pkg.sv`), test benches |
+| One test | `COV=1 make test TEST=...`, then `python3 scripts/coverage.py --missing build/missing.txt` |
+
+## 6. Local-only checks
 
 The spec PDF and the files attached to it are copyrighted and stay out of git (`pcie6_base_spec/`, git-ignored). Tests that need them are marked `requires_spec` / `requires_attachments` (`dv/common/spec.py`) and are skipped where the folder is missing, such as in CI.
 
@@ -100,19 +120,19 @@ The spec PDF and the files attached to it are copyrighted and stay out of git (`
 | `make formal-ref` | `pcie6_base_spec/attachments/` |
 | `make reqs` (requirement extraction) | `pcie6_base_spec/txt/` |
 
-## 6. Continuous integration
+## 7. Continuous integration
 
 Every push runs `.github/workflows/ci.yml` on GitHub Actions (Ubuntu 24.04), as parallel jobs (each installs the pinned toolchain from the cache, `scripts/setup_oss_tools.sh`):
 
 | Job | Steps |
 |---|---|
 | `check` | `make gen-check` (generated files up to date; every P0 to P2 requirement has a decision), `make lint`, `make formal` |
-| `tests` (four parallel jobs) | `make test` (spec-vector tests skipped) in four parts: `dv/test/mac`, `dv/test/vip`, `dv/test/link` + `dv/test/core`, and everything else |
+| `tests` (seven parallel jobs) | `make test` (spec-vector tests skipped) in parts: `dv/test/mac`, `dv/test/vip`, `dv/test/link`, `dv/test/core` (power management, the rest of 64 GT/s, the others), and everything else |
 | `synthesis` (three parallel jobs) | `make syn PART=blocks`, `PART=link`, `PART=core`: together every unit of `make syn` |
 
 On failure, `build/` is uploaded as a CI artifact (logs, waveforms if enabled).
 
-## 7. Adding a block: checklist
+## 8. Adding a block: checklist
 
 | # | Item |
 |---|---|

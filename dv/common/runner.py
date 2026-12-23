@@ -9,7 +9,7 @@ Usage inside a test file:
 Environment variables:
     WAVES=1     dump an FST waveform (build/sim/<toplevel>/dump.fst)
     SEED=<n>    fix the random seed (otherwise cocotb picks one and logs it)
-    COV=1       line, toggle and state machine coverage: one file per run in build/cov/ (merged by scripts/coverage.py)
+    COV=1       line, toggle, state machine and functional coverage: files in build/cov/, merged by scripts/coverage.py
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from typing import Mapping, Sequence
 
 from cocotb_tools.runner import get_results, get_runner
 
+from dv.cov import func
 from dv.cov.fsm import write_checkers
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -79,6 +80,12 @@ def run_cocotb(
         waves=waves,
         timescale=("1ns", "1ps"),
     )
+    cov_env = {}
+    if cov:
+        cov_dir = REPO_ROOT / "build" / "cov"
+        cov_dir.mkdir(parents=True, exist_ok=True)
+        func.write_empty(cov_dir)
+        cov_env["P6_FUNC_COV"] = str(cov_dir)
     results_xml = build_dir / "results.xml"
     results_xml.unlink(missing_ok=True)  # a crash must not reuse old results
     runner.test(
@@ -91,13 +98,10 @@ def run_cocotb(
         waves=waves,
         results_xml=str(results_xml),
         extra_env={"PYTHONPATH": os.pathsep.join(filter(None, [str(REPO_ROOT), os.environ.get("PYTHONPATH")])),
-                   **(extra_env or {})},
+                   **cov_env, **(extra_env or {})},
     )
     if cov:
-        dat = build_dir / "coverage.dat"
-        out = REPO_ROOT / "build" / "cov"
-        out.mkdir(parents=True, exist_ok=True)
-        dat.rename(out / f"{build_name or toplevel}.{uuid.uuid4().hex[:8]}.dat")
+        (build_dir / "coverage.dat").rename(cov_dir / f"{build_name or toplevel}.{uuid.uuid4().hex[:8]}.dat")
     # The runner does not raise on failing cocotb tests, so check the results here.
     num_tests, num_failed = get_results(results_xml)
     if num_tests == 0 or num_failed:

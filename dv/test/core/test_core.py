@@ -82,13 +82,18 @@ class CoreTest(uvm_test):
 
     def connect_phase(self):
         c = self.cfg
-        adv = c.get("rc_adv") or {"P": [32, 256], "NP": [32, 4], "CPL": [0, 0]}   # Root Port: infinite Cpl
+        frng = random.Random(c["seed"] + 6)            # Root Port: infinite Cpl; the others at least one TLP of each size
+        adv = c.get("rc_adv") or {"P": [frng.randint(16, 127), frng.randint(64, 2047)],
+                                  "NP": [frng.randint(16, 127), frng.randint(4, 2047)], "CPL": [0, 0]}
         adv = {k: tuple(v) for k, v in adv.items()}
         self.fl = FlitLink(FlitLinkConfig(shared_fc=adv, sel_nak=0.6, seed=self.cfg["seed"]), name="vip")
         self.env.vip.partner.flit_link = self.fl
         self.tl = TransactionLayer(self.fl, TlConfig(adv=adv, idle_prob=c.get("idle_prob", 0.2),
                                                      seed=c["seed"]), "rc")
-        self.rc = RootComplex(self.tl, RcConfig(timeout=200_000))
+        arng = random.Random(c["seed"] + 5)            # IDs, Segment and addresses that software gives out
+        self.rc = RootComplex(self.tl, RcConfig(
+            timeout=200_000, rid=arng.getrandbits(8) << 3, ep_bus=arng.randint(1, 255), segment=arng.getrandbits(8),
+            mem64_base=arng.getrandbits(22) << 41 | arng.getrandbits(20) << 20, mem32_base=arng.randint(1, 0xDF) << 24 | arng.getrandbits(4) << 20))
         self.rc.ep_init = lambda i: Memory()
         self.rc.need_drs = self.rc.flit_ep = True
         self.app = AppMemory(cocotb.top, random.Random(c["seed"] + 2), BAR_BITS,
@@ -327,7 +332,7 @@ class CoreTest(uvm_test):
         assert e["linksts2"] >> 10 & 1, "Flit Mode Status"
         assert [(b["index"], b["size"], b["is64"], b["pref"]) for b in e["bars"]] == \
             [(0, 1 << 20, True, True), (2, 1 << 12, False, False), (4, 1 << 12, False, False)], e["bars"]
-        assert int(dut.cfg_own_id.value) == 0x0100 and int(dut.cfg_mse.value) and int(dut.cfg_bme.value)
+        assert int(dut.cfg_own_id.value) == self.rc.cfg.ep_bus << 8 and int(dut.cfg_mse.value) and int(dut.cfg_bme.value)
         assert int(dut.cfg_mps.value) == 2 and int(dut.cfg_mrrs.value) == 2
         assert self.app.stats["dma_rd"] >= c["n"] // 8 and self.app.stats["dma_wr"] > c["n"] // 8, self.app.stats
         assert not self.app.reads and len(self.app.timeouts) == (3 if c.get("part") == "cpl" else 0), self.app.timeouts

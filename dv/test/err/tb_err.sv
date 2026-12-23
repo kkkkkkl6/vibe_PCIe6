@@ -111,7 +111,11 @@ module tb_err
       .intx_status_i(1'b0),
       .cto_dis_o   (),
       .ext_tag_en_o(),
-      .tag10_en_o  ()
+      .tag10_en_o  (),
+      .tag14_en_o  (),
+      .ro_en_o     (),
+      .ns_en_o     (),
+      .rcb128_o    ()
   );
   /* verilator lint_on PINCONNECTEMPTY */
 endmodule

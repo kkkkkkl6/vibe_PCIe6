@@ -248,7 +248,9 @@ module p6_ltssm
         match[l] = !t.ts2 && !t.link_pad && t.lane_pad && (!IS_DSP || t.link == LINK_NUM);
         ST_CFG_LW_ACCEPT: match[l] = !t.ts2 && !t.link_pad && t.link == link_q && (IS_DSP || !t.lane_pad);
         ST_CFG_LN_WAIT:
-        match[l] = (!IS_DSP && t.ts2) || (!t.ts2 && !t.link_pad && {t.lane_pad, t.lane} != entry_lane_q[l]);
+        // another Lane number than at the entry; or, on a Downstream Port, the numbers that it transmits (§4.2.7.3.4.1)
+        match[l] = (!IS_DSP && t.ts2) || (!t.ts2 && !t.link_pad && {t.lane_pad, t.lane} != entry_lane_q[l]) ||
+                   (IS_DSP && !t.ts2 && !t.link_pad && t.link == link_q && !t.lane_pad && t.lane == 8'(txl_q[l]));
         ST_CFG_LN_ACCEPT:
         match[l] = IS_DSP ? (!t.ts2 && !t.link_pad && t.link == link_q && !t.lane_pad)
                           : (t.ts2 && !t.link_pad && t.link == link_q && !t.lane_pad && t.lane == 8'(txl_q[l]));
@@ -405,7 +407,10 @@ module p6_ltssm
         settled_cond_all = IS_DSP ? act_c2 == active_q : act_c2 == lw_lanes_q;
       end
       ST_CFG_LN_WAIT: begin
-        settled_cond_any = |(c2 & cfg_q);
+        // our own numbers count only when they come on all Lanes
+        for (int l = 0; l < int'(NL); l++)
+          if (c2[l] && cfg_q[l] && (!IS_DSP || {last_q[l].lane_pad, last_q[l].lane} != entry_lane_q[l]))
+            settled_cond_any = 1'b1;
         settled_cond_all = IS_DSP ? (c2 & cfg_q) == cfg_q : 1'b1;
       end
       ST_CFG_LN_ACCEPT: begin

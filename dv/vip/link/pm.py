@@ -13,6 +13,7 @@ from __future__ import annotations
 import random
 from typing import Callable
 
+from dv.cov import func
 from refmodel import tlp as tlpmod
 from refmodel.fields_gen import DllpType
 
@@ -27,7 +28,8 @@ class DspPm:
         self.rng = random.Random(seed)
         self.nak_prob = nak_prob
         self.errors: list[str] = []
-        self.stats = dict(aspm=0, pm=0, l23=0, naks=0, wakes=0, interrupted=0, l1=0, l2=0)
+        self.stats = func.Stats("pm", dict(aspm=0, pm=0, l23=0, wakes=0, naks=0, interrupted=0, l1=0, l2=0),
+                                lambda: func.RATE[partner.rate])
         # what software allowed, set by the test or the Root Complex
         self.aspm_ok: Callable[[], bool] = lambda: False
         self.d3: Callable[[], bool] = lambda: False
@@ -72,6 +74,7 @@ class DspPm:
         if name == "ASPM" and self.rng.random() < self.nak_prob:
             self.naked = True
             self.stats["naks"] += 1
+            func.hit("pm_event", "naks")
             self.tl.send(tlpmod.message(0x14, route=4))
             return
         self.state, self.kind = BLOCK, name

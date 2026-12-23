@@ -171,7 +171,7 @@ Each end has its own line rate. A wire keeps line time, so delays in ns stay the
 | `link_speeds` | Advertised Supported Link Speeds | up to 64 GT/s |
 | `enh_link` | Enhanced Link Behavior Control sent (Table 4-25) | 10b, No Equalization Needed |
 | `eq_auto` | A Downstream Port takes the Link to the highest rate by itself (§4.2.4) | on |
-| `eq_fs`, `eq_precode`, `eq_usp_ts2`, `eq_partner_preset`, `eq_requests`, `eq_reject`, `eq_answer_ticks`, `eq_seed` | Equalization: own FS, precoding asked for, EQ TS2 sent by an Upstream Port, starting preset given, number of requests, presets to reject, wait for an answer, seed | see `config.py` |
+| `eq_fs`, `eq_precode`, `eq_usp_ts2`, `eq_partner_preset`, `eq_requests`, `eq_reject`, `eq_mute` (its answers fit no request), `eq_answer_ticks`, `eq_seed` | Equalization: own FS, precoding asked for, EQ TS2 sent by an Upstream Port, starting preset given, number of requests, presets to reject, wait for an answer, seed | see `config.py` |
 | `link_number` | Link number a Downstream Port sends | 0 |
 | `lane_reversal` | Lane reversal supported | on |
 | `fast_sim` | Short LTSSM timeouts (Detect.Quiet 2 µs, 2 ms timers 40 µs, ...) | on |

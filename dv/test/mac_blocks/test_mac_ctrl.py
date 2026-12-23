@@ -447,6 +447,8 @@ class Partner:
         self.enh = 0              # Enhanced Link Behavior Control sent in Configuration (Table 4-25)
         self.eqts = None          # Recovery.RcvrCfg with speed_change: EQ TS2 on "all" lanes or on "one"
         self.rl_eq = None         # Recovery.RcvrLock above 2.5 GT/s: "ec" (TS1 with EC = 01b) or "ts0"
+        self.no_idle = False      # Configuration.Idle: sends nothing
+        self.fix = None           # fix(state, lane, ts) -> another TS or None
         self.dk_delay = 0         # Recovery.RcvrCfg: lane-to-lane deskew done only after this many PCLKs
 
     def rid(self):
@@ -564,11 +566,13 @@ async def ltssm_env(dut, partner: Partner, det_masks: list[int], log: list, hs: 
         dut.idle_word_i.value = 0
         if k % 4 == 2 and not partner.silent and not partner.ei:
             tss = [partner.ts_for(st, l) for l in range(NL)]
+            if partner.fix is not None:
+                tss = [partner.fix(st, l, t) for l, t in enumerate(tss)]
             mask = sum(1 << l for l, t in enumerate(tss) if t is not None)
             if mask:
                 dut.ts_i.value = sum((t or 0) << (TS_W * l) for l, t in enumerate(tss))
                 dut.ts_valid_i.value = mask
-            elif st in ("IDLE", "L0") or (st == "RI" and partner.ri == "flits"):
+            elif (st in ("IDLE", "L0") and not partner.no_idle) or (st == "RI" and partner.ri == "flits"):
                 flit = partner.rate & 1
                 dut.idle_flit_i.value = flit
                 dut.idle_word_i.value = 1 - flit
@@ -734,6 +738,66 @@ async def _to_l0(dut, partner, log, hs=None):
 def _tx(dut):
     return (int(dut.tx_mode_o.value), int(dut.tx_link_pad_o.value), int(dut.tx_lane_pad_o.value),
             int(dut.tx_link_o.value), int(dut.tx_lane_o.value), int(dut.ctrl_o.value), int(dut.tx_on_o.value))
+
+
+async def _path(dut, partner, det, done, limit=60_000) -> list[tuple[str, int]]:
+    """The states from reset until done(visits); the visits."""
+    await ltssm_reset(dut)
+    log = Log()
+    env = cocotb.start_soon(ltssm_env(dut, partner, det, log))
+    await _until(dut, log, lambda: done(log.v), limit, "the end of the case")
+    env.kill()
+    return list(log.v)
+
+
+@cocotb.test()
+async def ltssm_rare(dut):
+    """Ways out of the training states that a normal partner never causes (Upstream Port)."""
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    up = ["DQ", "DA", "PA", "PC", "LWS", "LWA", "LNW", "LNA", "COMPLETE", "IDLE"]
+    # ---- 1. no Idle data, twice: Recovery after the first time-out, once (idle_to_rlock_transitioned); there the TS on
+    #         one Lane only lead to Configuration after 24 ms; Detect after the second time-out (§4.2.7.3.6, §4.2.7.4.1)
+    p = Partner(dut)
+    p.no_idle, p.rl = True, "lane0"
+    v = await _path(dut, p, [0xF], lambda v: len(v) > 10 and v[-1][0] == "DQ")
+    assert [s for s, _ in v] == up + ["RL"] + up[4:] + ["DQ"], v
+    assert v[10][1] - v[9][1] == v[-1][1] - v[-2][1] == T["CFG"] + 1, v
+    # ---- 2. no receiver on any Lane, then on all (§4.2.7.1.2)
+    v = await _path(dut, Partner(dut, stop="PA"), [0, 0xF], lambda v: v[-1][0] == "PA")
+    assert [s for s, _ in v] == ["DQ", "DA", "DQ", "DA", "PA"], v
+    # ---- 3. two TS1 with PAD Link and Lane numbers on all Lanes in the Lanenum states: Detect
+    for st in ("LNW", "LNA"):
+        p = Partner(dut)
+        p.fix = lambda s, l, t, st=st: ts_pack(0, None, None) if s == st else t
+        v = await _path(dut, p, [0xF], lambda v: len(v) > 5 and v[-1][0] == "DQ")
+        assert v[-2][0] == st and v[-1][1] - v[-2][1] < 100, v
+    # ---- 4. Lane numbers that are not ours on two Lanes, in Lanenum.Accept: an Upstream Port cannot use them: Detect
+    p = Partner(dut)
+    p.fix = lambda s, l, t: ts_pack(1, LINK, l ^ 1, p.rate) if s in ("LNA", "COMPLETE") and l > 1 else t
+    v = await _path(dut, p, [0xF], lambda v: len(v) > 5 and v[-1][0] == "DQ")
+    assert v[-2][0] == "LNA", v
+    # ---- 5. eight TS1 on one Lane only, but every Lane left Electrical Idle: Polling.Configuration after 24 ms, and a
+    #         Link of the Lanes that answer (§4.2.7.2.1)
+    p = Partner(dut)
+    p.fix = lambda s, l, t: t if l == 0 else None
+    v = await _path(dut, p, [0xF], lambda v: v[-1][0] == "L0")
+    assert [s for s, _ in v] == up + ["L0"] and v[3][1] - v[2][1] == TIMEOUT["PA"] + 1, v
+    assert int(dut.wlog2_o.value) == 0 and int(dut.cfg_mask_o.value) == 1, "not a x1 Link"
+
+
+@cocotb.test()
+async def ltssm_dsp_narrow(dut):
+    """Downstream Port: Lanes 2 and 3 do not answer with their Lane numbers in Lanenum.Accept. The Port offers a narrower
+    Link in Lanenum.Wait again and trains to x2 (§4.2.7.3.3.1)."""
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    p = Partner(dut)
+    p.dsp = True
+    p.fix = lambda s, l, t: ts_pack(0, LINK, None, p.rate) if s in ("LNW", "LNA") and l > 1 else \
+        None if s in ("COMPLETE",) and l > 1 else t
+    v = await _path(dut, p, [0xF], lambda v: v[-1][0] in ("L0", "DQ") and len(v) > 4)
+    names = [s for s, _ in v]
+    assert names[-1] == "L0" and names[4:].count("LNW") >= 2 and ("LNA", "LNW") in zip(names, names[1:]), " ".join(names)
+    assert int(dut.wlog2_o.value) == 1 and int(dut.cfg_mask_o.value) == 0b0011, "not a x2 Link"
 
 
 @cocotb.test()
@@ -1336,7 +1400,8 @@ async def tx_eios(dut):
                 dut.tick_i.value = t
                 dut.mode_i.value, dut.lane_on_i.value = mode, on
 
-    entries = 0
+    entries = after_skp = 0
+    U_SKP = 1                                 # p6_tx, unit_t
     for mode in (TX_TS1, TX_TS2, TX_IDLE, TX_FLIT) * 6:
         on, w = rng.choice(((0xF, 4), (0x3, 2), (0x1, 1)))
         dut.wlog2_i.value = w.bit_length() - 1
@@ -1346,6 +1411,12 @@ async def tx_eios(dut):
         await run(mode, on, 40 + rng.randrange(40))
         await run(TX_EI, 0, 60)
         await run(mode, on, 40 + rng.randrange(40))
+        if (entries // 4) % 2:                # Electrical Idle is asked for while a SKP goes out
+            for _ in range(500):
+                await run(mode, on, 1)
+                if int(dut.unit_q.value) == U_SKP:
+                    after_skp += 1
+                    break
         blip = 40                             # leave TX_EI again as soon as the EIOS is out
         while blip:
             await run(TX_EI, 0, 1)
@@ -1370,7 +1441,7 @@ async def tx_eios(dut):
                         ev += ps.feed(s, 0)
                 assert ev[-1] == ("EIOS",), f"mode {mode} lane {l}: {ev[-3:]} before Electrical Idle"
                 entries += 1
-    assert entries > 40
+    assert entries > 40 and after_skp > 4, (entries, after_skp)
 
 
 @cocotb.test()
@@ -1520,6 +1591,19 @@ def test_ltssm_low():
     run_cocotb(filelist="dv/test/mac_blocks/ltssm.f", toplevel="p6_ltssm",
                parameters={"NL": NL, "FAST_SIM": 1}, test_module="dv.test.mac_blocks.test_mac_ctrl",
                testcase="ltssm_low", expect_tests=1, defines={"P6_CHECKS": 1}, build_args=["--assert"])
+
+
+def test_ltssm_rare():
+    run_cocotb(filelist="dv/test/mac_blocks/ltssm.f", toplevel="p6_ltssm",
+               parameters={"NL": NL, "FAST_SIM": 1}, test_module="dv.test.mac_blocks.test_mac_ctrl",
+               testcase="ltssm_rare", expect_tests=1, defines={"P6_CHECKS": 1}, build_args=["--assert"])
+
+
+def test_ltssm_dsp_narrow():
+    run_cocotb(filelist="dv/test/mac_blocks/ltssm.f", toplevel="p6_ltssm",
+               parameters={"NL": NL, "FAST_SIM": 1, "IS_DSP": 1, "LINK_NUM": LINK, "EQ_CTRL": 1},
+               test_module="dv.test.mac_blocks.test_mac_ctrl", testcase="ltssm_dsp_narrow", build_name="p6_ltssm_dsp",
+               expect_tests=1, defines={"P6_CHECKS": 1}, build_args=["--assert"])
 
 
 def test_ltssm_recovery():

@@ -28,7 +28,7 @@ RX_CTL1, RX_CTL3, TX_CM1, TX_C0, TX_CP1, TX_PRESET, TX_FS, TX_LF, TX_CM2 = (
     0x004, 0x006, 0x402, 0x403, 0x404, 0x405, 0x406, 0x407, 0x409)
 M_FOM, M_FS32, M_LF32, M_CM1, M_C0, M_CP1, M_CM2, M_FS64, M_LF64 = (
     0x00A, 0x00C, 0x00D, 0x400, 0x401, 0x402, 0x407, 0x408, 0x409)
-FS, LF = 24, 8
+FS = 24
 # LocalPresetIndex -> preset (PIPE Table 7-17; 100010b is not used, phy_arch.md §6.2 note)
 PRESET_INDEX = {22 + k: PRESET_24[R32G][k] for k in range(11)}
 PRESET_INDEX |= {33: PRESET_24[R64G][0], **{34 + k: PRESET_24[R64G][k] for k in range(1, 11)}}
@@ -129,6 +129,8 @@ class PhyEq:
         self.started = 0
         self.hang: set[int] = set()         # evaluations (by number, from 1) that never finish by themselves
         self.connected = ch.receiver_present(side, lane)
+        self.fs = FS * (1 + ch.cfg.seed % 2)    # 24 or 48, the same on all Lanes; LF = FS / 3, presets in the same ratio
+        self.lf = self.fs // 3
         self.reset()
 
     def reset(self) -> None:
@@ -155,11 +157,11 @@ class PhyEq:
         if self.eval is not None:
             self.err("rate change during an evaluation")
         if rate == R32G:
-            self.bus.write([(M_FS32, FS), (M_LF32, LF)])
+            self.bus.write([(M_FS32, self.fs), (M_LF32, self.lf)])
         elif rate == R64G:
-            self.bus.write([(M_FS64, FS), (M_LF64, LF)])
+            self.bus.write([(M_FS64, self.fs), (M_LF64, self.lf)])
         if rate != R2G5:
-            self.ch.fs_lf[self.side][rate] = (FS, LF)
+            self.ch.fs_lf[self.side][rate] = (self.fs, self.lf)
 
     @property
     def restricted(self) -> bool:
@@ -190,7 +192,7 @@ class PhyEq:
             self.err(f"write to register {a:03X}h, which phy_arch.md §6.1 does not have")
         if addrs & {TX_CM1, TX_C0, TX_CP1, TX_CM2} and self.rate != R2G5:
             c = self.coef()
-            if not coef_legal(c, FS, LF) or (self.rate == R32G and c[0]):
+            if not coef_legal(c, self.fs, self.lf) or (self.rate == R32G and c[0]):
                 self.err(f"TxDeemph {c} is not legal")
             self.need_tx = False
             ns = self.rng.uniform(20, DEEMPH_NS - 10)
@@ -200,6 +202,7 @@ class PhyEq:
             if c is None:
                 self.err(f"LocalPresetIndex {self.reg[TX_PRESET] & 0x3F}")
             else:
+                c = tuple(x * self.fs // FS for x in c)
                 # no 128 ns check: the MAC reads the table ahead of time (PIPE §9.9)
                 self.bus.write([(M_CM1, c[1]), (M_C0, c[2]), (M_CP1, c[3]), (M_CM2, c[0])])
         if TX_FS in addrs or TX_LF in addrs:

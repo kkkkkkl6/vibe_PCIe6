@@ -248,6 +248,16 @@ async def cfg_golden(dut):
     for v in (0x80, 0):                                             # Extended Synch
         await c.wr(0x60, v, 0x1)
         assert int(dut.ext_synch_o.value) == v >> 7
+    # ---- what the application may use: Device Control (8-bit Tags, Relaxed Ordering, No Snoop), Device Control 2 and 3
+    #      (10- and 14-bit Tags), Link Control (Read Completion Boundary)
+    for off, be, bit, port in ((0x58, 0x2, 8, "ext_tag_en_o"), (0x58, 0x1, 4, "ro_en_o"), (0x58, 0x2, 11, "ns_en_o"),
+                               (0x78, 0x2, 12, "tag10_en_o"), (0x228, 0x1, 2, "tag14_en_o"), (0x60, 0x1, 3, "rcb128_o")):
+        old = await c.rd(off)
+        for v in (1, 0, old >> bit & 1):
+            await c.wr(off, old & ~(1 << bit) | v << bit, be)
+            others = [int(getattr(dut, p).value) for p in ("ext_tag_en_o", "tag10_en_o", "tag14_en_o", "ro_en_o", "ns_en_o",
+                                                           "rcb128_o") if p != port]
+            assert int(getattr(dut, port).value) == v, (port, v, others)
     # ---- L0p: Hardware Autonomous Width Disable, L0p Enable, a request with each write of Target Link Width
     for v in (2, 0):
         await c.wr(0x60, v << 8, 0x2)

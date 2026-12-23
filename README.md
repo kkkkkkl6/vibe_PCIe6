@@ -3,6 +3,8 @@
 An open-source PCIe 6.0 controller IP (Transaction Layer, Data Link Layer, logical Physical Layer up to the PIPE interface), a PHY (SerDes digital RTL + analog behavioral models + firmware), and the verification environment for both. Built only with free, open-source tools (Verilator, cocotb/pyuvm, SymbiYosys, Yosys, Verible).
 
 - Plan, scope, tools and milestones: [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md)
+- User guide (run, watch, debug, registers): [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+- Integration guide (parameters, clocks, resets, application duties): [docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md)
 - Development and test flow (where things live, how tests run): [docs/FLOW.md](docs/FLOW.md)
 - Tool setup: [docs/ENV_SETUP.md](docs/ENV_SETUP.md)
 - PHY architecture and PIPE interface: [docs/design/phy_arch.md](docs/design/phy_arch.md)
@@ -14,7 +16,7 @@ An open-source PCIe 6.0 controller IP (Transaction Layer, Data Link Layer, logic
 - Power management and L0p: [docs/design/pm_arch.md](docs/design/pm_arch.md)
 - Verification IP (PIPE agent, link partner, link channel, Transaction Layer, Root Complex): [docs/design/vip_arch.md](docs/design/vip_arch.md)
 - Field reference (generated from `defs/fields/`): [docs/gen/fields.md](docs/gen/fields.md)
-- Requirement tracking: [dv/reqs/summary.md](dv/reqs/summary.md)
+- Requirement tracking: [dv/reqs/summary.md](dv/reqs/summary.md); coverage: [docs/gen/coverage.md](docs/gen/coverage.md)
 - Short PCIe primer: [docs/explainers/pcie_layers.md](docs/explainers/pcie_layers.md)
 
 ## Quick start (Linux / WSL2)

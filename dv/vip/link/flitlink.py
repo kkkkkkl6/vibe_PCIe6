@@ -32,6 +32,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
 
+from dv.cov import func
 from refmodel import fields
 from refmodel import flit as flitmodel
 from refmodel.fields_gen import DllpFcKind, DllpType, FcScale, FlitUsage, ReplayCmd
@@ -119,11 +120,11 @@ class FlitLink:
         self.on_fc: Callable[[str, int], None] | None = None       # ("dllp" | "opt", value) FC update received
         self.dl_history: list[str] = []
         self.errors: list[str] = []
-        self.stats = dict(tx_flits=0, tx_payload=0, tx_nop=0, tx_replayed=0, tx_acks=0, tx_naks=0, tx_sel_naks=0,
+        self.stats = func.Stats("flit", dict(tx_flits=0, tx_payload=0, tx_nop=0, tx_replayed=0, tx_acks=0, tx_naks=0, tx_sel_naks=0,
                           rx_flits=0, rx_invalid=0, rx_payload_ok=0, rx_naks=0, rx_sel_naks=0, rx_acks=0, replays=0,
                           sel_replays=0, sel_to_std=0, stored=0, overflows=0, sel_done=0, sel_lost=0, duplicates=0,
                           replay_timeouts=0, discarded=0, protocol_errors=0, rollovers=0, seq_timeouts=0,
-                          idle_handshakes=0, blind=0)
+                          idle_handshakes=0, blind=0))
         self.late_nak = False
         self.pm = None              # optional power manager (pm.py)
         self.l0p = None             # optional L0p controller (l0p.py)

@@ -79,7 +79,7 @@ All signals are on PCLK. A TLP is one or more beats; the header is valid with th
 | `app_rx_data` | 512 | Payload, as on TX; DW past the end of the payload read as 0 |
 | `app_rx_np_ok` | 1 | Input: the application can take a memory read now. While low, Posted requests and completions still pass (§2.4) |
 
-**Config / status / events:** `cfg_own_id`, `cfg_mse`, `cfg_bme`, `cfg_mps`, `cfg_mrrs`; link and DL state; `tx_tlp_count`; pulses `ev_malformed`, `ev_ur`, `ev_msg`, `ev_rx_overflow`, `ev_prefix`, `ev_fc_err`, `ev_err_msg` (an error message was sent) and the M6 link events. The errors also go to AER and to the Root Complex as messages ([err_arch.md](err_arch.md)).
+**Config / status / events:** `cfg_own_id`, `cfg_mse`, `cfg_bme`, `cfg_mps`, `cfg_mrrs`; what requests may use: `cfg_ext_tag_en`, `cfg_tag10_en`, `cfg_tag14_en`, `cfg_ro_en`, `cfg_ns_en`, `cfg_rcb128`; link and DL state; `tx_tlp_count`; pulses `ev_malformed`, `ev_ur`, `ev_msg`, `ev_rx_overflow`, `ev_prefix`, `ev_fc_err`, `ev_err_msg` (an error message was sent) and the M6 link events. The errors also go to AER and to the Root Complex as messages ([err_arch.md](err_arch.md)).
 
 ## 4. Transmit path (`p6_tl_tx`)
 
@@ -179,5 +179,5 @@ The TL block tests and the core tests are built with `P6_CHECKS` defined and `--
 |---|---|
 | Merged credits (Table 3-2 rows 5–8) and dedicated credits not used | P2; flagged on `ev_fc_err` |
 | TX packs one TLP segment, at most 16 DW, per clock, and the application interface is 16 DW wide. x16 at 64 GT/s needs 30 DW per clock, so about half of the flit is NOPs | Kept at 16 DW for now (project decision); full rate needs a wider application interface. Receive keeps up with the line |
-| Receive rings are flip-flops (`p6_core` about 1.3M cells) | SRAM macros when a target library is chosen |
+| Receive rings are flip-flops (`p6_core` about 1.8M cells) | SRAM macros when a target library is chosen ([integration guide](../INTEGRATION_GUIDE.md) §8) |
 | `p6_tl_tx` and `p6_tl_rx` as a whole are not formally proven | Large packer / parser datapaths: dense random simulation with the §7.1 assertions instead (DoD §5) |

@@ -72,6 +72,7 @@ class LinkConfig:
     eq_requests: int = 4                     # presets tried on each Lane
     eq_special: bool = True                  # ... and coefficients, and requests that must be rejected
     eq_reject: tuple[int, ...] = ()          # presets this transmitter does not support
+    eq_mute: bool = False                    # its answers fit no request: the other side runs into its time limit
     eq_answer_ticks: int = 2_000             # longest wait for the answer to a request
     eq_seed: int = 1
     l0p: bool = True                         # advertise the L0p Capability (TS2 of Configuration.Complete)

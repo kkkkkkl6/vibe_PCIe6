@@ -253,6 +253,9 @@ class Equalizer:
             want = self.sent_pre[rate].get(i)
             if want is not None and want <= 10 and (e.preset != want or coef != preset_coef(rate, want, e.fs)):
                 self.p._warn(f"lane {i}: starting preset {e.preset} with {coef}, asked for {want}")
+            if want is not None and want > 10 and e.preset != want:
+                # any setting may be used for a Reserved preset, but its number must be sent back (§4.2.4)
+                self.p._warn(f"lane {i}: starting preset {e.preset} sent back, the Reserved {want} was given")
             if self.p.hist[i][-1].kind == 1 and e.coef[3] != coef[3]:
                 self.p._warn(f"lane {i}: post-cursor {e.coef[3]} in Phase 1, the transmitter has {coef[3]}")
 
@@ -395,8 +398,8 @@ class Equalizer:
         k0 = 0 if rate == R64G else 1
         if n < 2:
             base.update(fs=self.fs, lf=self.lf)
-            if n == 0 and i in self.bad_given:
-                base.update(preset=self.bad_given[i], reject=True)
+            if i in self.bad_given:                    # sent back in Phases 0 and 1 (§4.2.4)
+                base.update(preset=self.bad_given[i], reject=n == 0)
             return k0, EqInfo(1 if n == 1 and (self.ext_ok or not self.dsp or k0) else 0, **base)
         if n == (3 if self.dsp else 2):
             (kind, v), rst = self.req[i]
@@ -405,6 +408,8 @@ class Equalizer:
         a = self.ans.get(i)
         if a:
             base.update(preset=a[0], coef=a[1], reject=a[2])
+        if self.cfg.eq_mute:
+            base.update(preset=15)                 # never the preset that was asked for
         return 1 if self.ts1 else k0, EqInfo(n, **base)
 
     # ================================================================ checks of the other Port in Recovery

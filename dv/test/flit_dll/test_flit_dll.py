@@ -33,6 +33,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 
 from dv.common.runner import run_cocotb
+from dv.cov import func
 from dv.vip.link.flitcheck import FlitChecker
 from dv.vip.link.flitlink import DL_ACTIVE, FC_TYPES, FlitLink, FlitLinkConfig
 from refmodel import fields
@@ -53,7 +54,10 @@ class Env:
         self.dut, self.cfg = dut, cfg
         self.rng = random.Random(cfg["seed"])
         self.vip = FlitLink(FlitLinkConfig(replay_timeout=cfg.get("rto", 1500), sel_nak=cfg.get("sel", 0.0),
-                                           rx_retry_depth=cfg.get("vip_depth", 16), seed=cfg["seed"]), name="vip")
+                                           rx_retry_depth=cfg.get("vip_depth", 16), seed=cfg["seed"],
+                                           shared_fc={k: (self.rng.choice([0, self.rng.randint(1, 127)]),
+                                                          self.rng.choice([0, self.rng.randint(1, 2047)]))
+                                                      for k in ("P", "NP", "CPL")}), name="vip")
         self.vip.rate64 = cfg.get("gt", 2.5) == 64
         self.vip.flit_ns = {2.5: 96.0, 32: 12.0, 64: 6.0}[cfg.get("gt", 2.5)]     # SLOT PCLKs
         self.lost: dict[str, list[int]] = {"to_dut": [], "from_dut": []}
@@ -172,6 +176,7 @@ async def flit_dll(dut):
     built = dict(dl=0, l0=False, normal=False)   # what the flit now on tx_flit was built with
     slot = 0
     drop_at = cfg.get("drop")
+    drop_dl = list(cfg.get("drop_dl", ()))            # LinkUp = 0 when the DUT reaches these DL states, one after the other
     blackout_at = cfg.get("blackout")
     l0_slot = 8
     rcv_slots = list(cfg.get("recover", ()))
@@ -198,7 +203,10 @@ async def flit_dll(dut):
             assert int(dut.flit_phase.value) == 0, "DUT not back in the IDLE Flit Handshake Phase"
             built = dict(dl=int(dut.dl_state.value), l0=False, normal=False)
             l0_slot = slot + 6
-        if drop_at and slot == drop_at:                        # Physical LinkUp = 0 in the middle of traffic
+        now = int(dut.dl_state.value)
+        if (drop_at and slot == drop_at) or (drop_dl and now == drop_dl[0]):       # Physical LinkUp = 0 in the middle of traffic
+            if drop_dl:
+                drop_dl.pop(0)
             env.link_up = 0
             await FallingEdge(dut.clk)
             dut.link_up.value = 0
@@ -262,7 +270,7 @@ async def flit_dll(dut):
         if cfg.get("rollover"):
             if env.ev["rollover"]:
                 break
-        elif done_in and (not drop_at or env.epoch >= 1):
+        elif done_in and (not drop_at or env.epoch >= 1) and not drop_dl:
             break
     await ClockCycles(dut.clk, 10 + 60 * bool(cfg.get("stall")))
     dut._log.info("DUT events %s; VIP stats %s; checker %s", env.ev, env.vip.stats, env.chk.counts)
@@ -281,6 +289,7 @@ async def flit_dll(dut):
     assert env.ev["protocol_err"] == 0 and env.ev["rollover"] == 0, env.ev
     if cfg.get("seq_block"):
         # one request, right after the 256th flit sent in the phase
+        func.hit("flit", "dut_seq_timeout")
         assert env.ev["seq_tmo"] == 1 and tmo_at == (512 if cfg.get("gt") == 64 else 256), (env.ev, tmo_at)
     else:
         assert env.ev["seq_tmo"] == 0, env.ev
@@ -340,6 +349,7 @@ CASES = {
     "wrap_errors": dict(flits=1100, wrap=1, rate=0.04, max_slots=12_000),
     "timeout": dict(flits=300, blackout=200, blackout_len=96, max_slots=6_000, rto=64),
     "link_drop": dict(flits=300, drop=250, max_slots=6_000),
+    "link_drop_init": dict(flits=60, drop_dl=[1, 2, 3, 2, 3], max_slots=3_000),      # Feature, FC_INIT1, FC_INIT2
     "recovery": dict(flits=400, recover=[120, 260, 270, 420], max_slots=6_000),
     "recovery_errors": dict(flits=600, rate=0.04, recover=[150, 300, 450], max_slots=8_000),
     "seq_timeout": dict(flits=100, seq_block=300, max_slots=4_000),

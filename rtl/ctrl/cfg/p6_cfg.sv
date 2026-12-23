@@ -82,8 +82,13 @@ module p6_cfg
     input  logic [31:0] msi_pend_i,
     input  logic        intx_status_i,   // Interrupt Status: a source needs service
     output logic        cto_dis_o,       // Completion Timeout Disable
-    output logic        ext_tag_en_o,
-    output logic        tag10_en_o
+    // what the application may use in its requests
+    output logic        ext_tag_en_o,    // 8-bit Tags (else 5 bits)
+    output logic        tag10_en_o,      // 10-bit Tags
+    output logic        tag14_en_o,      // 14-bit Tags
+    output logic        ro_en_o,         // Relaxed Ordering
+    output logic        ns_en_o,         // No Snoop
+    output logic        rcb128_o         // Read Completion Boundary of the Root Port: 128 bytes (else 64)
 );
 
   import p6_cfg_regs_pkg::*;
@@ -339,6 +344,10 @@ module p6_cfg
   assign cto_dis_o    = hwif_out.devctl2.cpl_timeout_dis.value;
   assign ext_tag_en_o = hwif_out.devctl.ext_tag_en.value;
   assign tag10_en_o   = hwif_out.devctl2.tag10_requester_en.value;
+  assign tag14_en_o   = hwif_out.dev3_ctl.tag14_requester_en.value;
+  assign ro_en_o      = hwif_out.devctl.relaxed_ordering_en.value;
+  assign ns_en_o      = hwif_out.devctl.no_snoop_en.value;
+  assign rcb128_o     = hwif_out.linkctl.rcb.value;
   always_comb begin
     err_regs_o = '0;
     err_regs_o.unc_status[4] = hwif_out.aer_unc_status.dl_protocol.value;

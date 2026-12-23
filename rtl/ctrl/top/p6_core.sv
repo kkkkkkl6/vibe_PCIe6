@@ -30,6 +30,10 @@ module p6_core
     // configuration space
     parameter logic [15:0] VENDOR_ID      = 16'h1234,
     parameter logic [15:0] DEVICE_ID      = 16'h0006,
+    parameter logic [15:0] SUBSYS_VID     = VENDOR_ID,
+    parameter logic [15:0] SUBSYS_ID      = DEVICE_ID,
+    parameter logic [7:0]  REVISION_ID    = 8'h01,
+    parameter logic [23:0] CLASS_CODE     = 24'hFF0000,
     parameter int unsigned BAR0_BITS      = 20,
     parameter int unsigned BAR2_BITS      = 12,
     parameter int unsigned NUM_IRQ        = 16      // interrupt sources and vectors: 1, 2, 4, 8, 16 or 32
@@ -96,6 +100,12 @@ module p6_core
     output logic                     cfg_bme,
     output logic [2:0]               cfg_mps,
     output logic [2:0]               cfg_mrrs,
+    output logic                     cfg_ext_tag_en, // 8-bit Tags (else 5 bits), 10-bit, 14-bit
+    output logic                     cfg_tag10_en,
+    output logic                     cfg_tag14_en,
+    output logic                     cfg_ro_en,      // Relaxed Ordering, No Snoop allowed in requests
+    output logic                     cfg_ns_en,
+    output logic                     cfg_rcb128,
     output ltssm_t                   ltssm_state,
     output logic                     link_up,
     output logic [4:0]               link_width,
@@ -311,8 +321,10 @@ module p6_core
   p6_cfg #(
       .VENDOR_ID (VENDOR_ID),
       .DEVICE_ID (DEVICE_ID),
-      .SUBSYS_VID(VENDOR_ID),
-      .SUBSYS_ID (DEVICE_ID),
+      .SUBSYS_VID(SUBSYS_VID),
+      .SUBSYS_ID (SUBSYS_ID),
+      .REVISION_ID(REVISION_ID),
+      .CLASS_CODE(CLASS_CODE),
       .BAR0_BITS (BAR0_BITS),
       .BAR2_BITS (BAR2_BITS),
       .MAX_WIDTH (NUM_LANES),
@@ -374,8 +386,12 @@ module p6_core
       .msi_pend_i   (msi_pend),
       .intx_status_i(|app_irq || flog_sts.cnt_int),
       .cto_dis_o    (cto_dis),
-      .ext_tag_en_o (),
-      .tag10_en_o   ()
+      .ext_tag_en_o (cfg_ext_tag_en),
+      .tag10_en_o   (cfg_tag10_en),
+      .tag14_en_o   (cfg_tag14_en),
+      .ro_en_o      (cfg_ro_en),
+      .ns_en_o      (cfg_ns_en),
+      .rcb128_o     (cfg_rcb128)
   );
   /* verilator lint_on PINCONNECTEMPTY */
 

@@ -860,7 +860,7 @@ R-4.2.4-ae01e4,4.2.4,399,P1,,tested,dv/test/vip/test_link_eq.py;dv/test/mac/test
 R-4.2.4-12d008,4.2.4,400,P1,,tested,dv/test/mac/test_mac_train.py;dv/test/vip/test_link_eq.py,
 R-4.2.4-427549,4.2.4,400,P1,,tested,dv/test/mac/test_mac_train.py;dv/test/vip/test_link_eq.py,
 R-4.2.4-5086d4,4.2.4,400,P1,,tested,dv/test/mac/test_mac_train.py;dv/test/vip/test_link_eq.py,
-R-4.2.4-7463b8,4.2.4,400,P1,,tested,dv/test/mac_blocks/test_eq_bus.py,
+R-4.2.4-7463b8,4.2.4,400,P1,,tested,dv/test/vip/test_link_eq.py;dv/test/mac/test_mac_train.py,
 R-4.2.4-0266b7,4.2.4,401,P1,,gap,,Polling.Compliance and the compliance patterns are not built
 R-4.2.4.1-393422,4.2.4.1,406,P1,,tested,dv/test/vip/test_link_eq.py;dv/test/mac_blocks/test_eq_bus.py,
 R-4.2.4.1-5707e3,4.2.4.1,407,P1,,n-a,,Analog PHY (Chapter 8); see the PHY track
@@ -1064,7 +1064,7 @@ R-4.2.7.3.3.2-32d6f7,4.2.7.3.3.2,474,P0,,tested,dv/test/mac/test_mac_train.py,
 R-4.2.7.3.3.2-b5762f,4.2.7.3.3.2,474,P0,,tested,dv/test/mac/test_mac_train.py,
 R-4.2.7.3.4-64d036,4.2.7.3.4,474,P0,,n-a,,Modified TS1/TS2 and Alternate Protocols are not supported (optional)
 R-4.2.7.3.4-616791,4.2.7.3.4,474,P0,,n-a,,Modified TS1/TS2 and Alternate Protocols are not supported (optional)
-R-4.2.7.3.4.1-331d3e,4.2.7.3.4.1,474,P0,,tested,dv/test/mac/test_mac_train.py,
+R-4.2.7.3.4.1-331d3e,4.2.7.3.4.1,474,P0,,tested,dv/test/mac_blocks/test_mac_ctrl.py;dv/test/mac/test_mac_train.py,
 R-4.2.7.3.5-307042,4.2.7.3.5,475,P0,,tested,dv/test/mac/test_mac_train.py,
 R-4.2.7.3.5-7b9b32,4.2.7.3.5,475,P0,,n-a,,Upconfigure is a Non-Flit Mode feature; Flit Mode uses L0p
 R-4.2.7.3.5-47aa54,4.2.7.3.5,475,P0,,tested,dv/test/mac/test_mac_train.py,

@@ -19,6 +19,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 
 from dv.common.runner import run_cocotb
+from dv.cov import func
 from dv.test.core.app_agent import K_MSG, K_MWR, hdr_unpack
 
 # intr_regs_t, most significant field first
@@ -186,6 +187,10 @@ async def intr_random(dut):
         assert await t.access(0x800, False) == (bits if mode == "msix" else 0), f"step {step}: PBA"
     dut._log.info("%s", seen)
     assert min(seen.values()) > 20, seen
+    for k, v in dict(msi="msi", msix="msix", masked="masked", dropped="dropped", bme_wait="waits for bme").items():
+        func.hit("interrupt", v)
+    func.hit("interrupt", "inta_assert")
+    func.hit("interrupt", "inta_deassert")
 
 
 @cocotb.test(timeout_time=1, timeout_unit="ms")

@@ -54,6 +54,8 @@ class AppMemory:
         self.errors: list[str] = []
         self.stats = dict(poisoned=0, mwr=0, mrd=0, cpl_rx=0, dma_rd=0, dma_wr=0, cpl_tx=0, other=0, beats_rx=0)
         self.received: list[dict] = []                 # every request header, in order
+        # host memory that the application uses: above or below 4 GB
+        self.host_base = rng.choice([rng.getrandbits(40) << 24 | 1 << 63, rng.randrange(1, 0xF0) << 24])
 
     def _err(self, m: str) -> None:
         self.errors.append(m)
@@ -155,9 +157,10 @@ class AppMemory:
         self.stats["dma_wr"] += 1
         self.tx_q.append((dict(kind=K_MWR, addr=addr, len=n & 0x3FF, first_be=0xF, last_be=0 if n == 1 else 0xF), data))
 
-    async def dma(self, n: int, base: int = 0x40_0000, size: int = 0x4000, max_reads: int = 24) -> None:
+    async def dma(self, n: int, base: int | None = None, size: int = 0x4000, max_reads: int = 24) -> None:
         """n random reads and writes of host memory. The space is written once first, so every read has a known result."""
         rng, host, inflight = self.rng, bytearray(size), []
+        base = self.host_base if base is None else base
         mps, mrrs = (128 << int(self.dut.cfg_mps.value)), (128 << int(self.dut.cfg_mrrs.value))
         todo = [("wr", a, mps // 4) for a in range(0, size, mps)] + [None] * n
         for t in todo:

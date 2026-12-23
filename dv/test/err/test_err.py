@@ -18,6 +18,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 
 from dv.common.runner import run_cocotb
+from dv.cov import func
 from refmodel.aer import ANFE, COR_MASK_DEFAULT, FEP_NONE, SEVERITY_DEFAULT, UR, Aer
 
 CMD, DEVCTL, AER = 0x04, 0x58, 0x100
@@ -138,9 +139,11 @@ async def err_random(dut):
         seen["full"] += m.fep_valid
         if tlp:
             exp.append(m.error(bit, adv, hdr[:dw]))
+            func.error(bit, exp[-1])
         for p, cor, b in PULSES:
             if pulse >> p & 1:
                 exp.append(m.correctable(b) if cor else m.error(b))
+                func.error(b, exp[-1], cor)
         exp = [e for e in exp if e]
         # messages of one kind may be merged, at least one of each kind is sent (§6.2.3.2)
         assert set(t.msgs) == set(exp) and len(t.msgs) <= len(exp), f"burst {n}: sent {t.msgs}, model {exp}"

@@ -6,6 +6,8 @@ the interrupt must arrive after every write that the application sent before it 
 
 from __future__ import annotations
 
+import random
+
 from cocotb.triggers import ClockCycles, RisingEdge
 
 from dv.vip.tl.rc import Request
@@ -63,7 +65,8 @@ class IntrCase:
         await self.irq(0)
         await self.expect([], [DEASSERT], "INTx deassert")
         # ---- MSI, 16 vectors
-        addr, data = 0x0000_00FE_E000_1000, 0x4310
+        rng = random.Random(self.t.cfg["seed"] + 9)              # software chooses the addresses and the data
+        addr, data = rng.getrandbits(54) << 8 | 0xF << 60, rng.getrandbits(12) << 4
         rc.msi_ranges.append((addr, 4))
         ctl = (await self.seq(rc.cfg_rd(msi)))[0] >> 16
         assert ctl >> 1 & 7 == 4 and ctl >> 7 & 3 == 3, f"MSI Message Control {ctl:04x}"
@@ -101,9 +104,9 @@ class IntrCase:
         assert tbl[0] >> 16 & 0x7FF == NV - 1
         bar = {b["index"]: b["base"] for b in e["bars"]}
         table, pba = bar[tbl[1] & 7] + (tbl[1] & ~7), bar[tbl[2] & 7] + (tbl[2] & ~7)
-        rc.msi_ranges.append((0xFEE0_0000, 0x1000))
-        vec = [((0x12_0000_0000 if v & 1 else 0) + 0xFEE0_0000 + 16 * v, 0xA5000000 | v * 0x111) for v in range(NV)]
-        rc.msi_ranges.append((0x12_FEE0_0000, 0x1000))
+        lo, hi = 0xF000_0000 | rng.getrandbits(14) << 12, 0xE << 60 | rng.getrandbits(46) << 12      # 32- and 64-bit
+        rc.msi_ranges += [(lo, 0x1000), (hi, 0x1000)]
+        vec = [((hi if v & 1 else lo) + 16 * v, rng.getrandbits(32)) for v in range(NV)]
         w = lambda a, x, n: Request("mwr", a, n, x.to_bytes(4 * n, "little"), last_be=0xF * (n > 1))  # noqa: E731
         for v, (a, d) in enumerate(vec):
             if v % 3:                                     # QWORD writes, or DWORD writes
