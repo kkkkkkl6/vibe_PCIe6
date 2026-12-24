@@ -9,7 +9,8 @@ Phase detectors: a positive result means "sample later".
   sign-sign      sum of sign(e[n]) * sign(s[n-1]) - sign(e[n-1]) * sign(s[n]) with the slicer error e. Depends on
                  the taps: use only with frozen taps.
 
-Loop filter: integ += pd << ki;  phase += (pd << kp) + (integ >> 8). One phase step is 2^16.
+Loop filter: integ += pd << ki;  phase += (pd << kp) + (integ >> 8). One phase step is 2^16. Each result keeps the gains
+it was measured with on its way through the pipeline, so detector and gains can change at any time.
 Phase code: 64 steps per UI (6 bits); upper bits count whole UIs.
 """
 
@@ -49,20 +50,20 @@ class LoopFilter:
     """kp, ki: gain shifts. latency: blocks between a phase detector result and the new phase."""
     kp: int
     ki: int
-    latency: int = 4
+    latency: int = 6
     phase: int = 0                  # 2^-16 phase steps
     integ: int = 0
     _pipe: list = field(default_factory=list)
 
     def __post_init__(self):
-        self._pipe = [0] * self.latency
+        self._pipe = [(0, 0)] * self.latency
 
     def step(self, pd: int) -> int:
         """Take one phase detector result; returns the phase (in steps) for the next block."""
-        self._pipe.append(pd)
-        d = self._pipe.pop(0)
-        self.integ = max(-INT_MAX - 1, min(INT_MAX, self.integ + (d << self.ki)))
-        self.phase += (d << self.kp) + (self.integ >> INT_FRAC)
+        self._pipe.append((pd << self.kp, pd << self.ki))
+        p, i = self._pipe.pop(0)
+        self.integ = max(-INT_MAX - 1, min(INT_MAX, self.integ + i))
+        self.phase += p + (self.integ >> INT_FRAC)
         return self.steps
 
     @property

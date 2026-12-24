@@ -55,7 +55,12 @@ UNITS := \
   p6_tl_tx:rtl/ctrl/tl/tl.f \
   p6_tl_rx:rtl/ctrl/tl/tl.f \
   p6_core:rtl/ctrl/top/p6_core.f \
-  p6_phy_tx:phy/rtl/phy_tx.f
+  p6_phy_tx:phy/rtl/phy_tx.f \
+  p6_phy_rx:phy/rtl/phy_rx.f
+
+# Units synthesized module by module. read_slang flattens by default, and mapping the sums of products of the PHY
+# receiver in one piece takes far too long (module by module: half a minute).
+HIER_UNITS := p6_phy_rx
 
 # Synthesis in parts (PART = blocks, link or core), for the parallel CI jobs. Without PART: every unit.
 SYN_LINK := $(filter p6_link:%,$(UNITS))
@@ -72,7 +77,8 @@ TB_UNITS := \
   tb_flit_ecc:dv/test/flit/tb.f \
   tb_vip_pipe:dv/test/vip/tb.f \
   tb_err:dv/test/err/tb.f \
-  tb_phy_lane:dv/phy/tb_phy_lane.f
+  tb_phy_lane:dv/phy/tb_phy_lane.f \
+  tb_phy_rx_lane:dv/phy/tb_phy_rx_lane.f
 
 # SymbiYosys jobs (.sby files).
 FORMAL_JOBS := \
@@ -96,7 +102,8 @@ FORMAL_JOBS := \
   dv/formal/p6_tl_fc_tx.sby \
   dv/formal/p6_tl_fc_rx.sby \
   dv/formal/p6_tl_ring.sby \
-  dv/formal/p6_phy_tx_unpack.sby
+  dv/formal/p6_phy_tx_unpack.sby \
+  dv/formal/p6_phy_rx_gearbox.sby
 
 # All SystemVerilog files checked by Verible (generated register blocks excepted).
 SV_FILES = $(shell find rtl phy dv \( -name '*.sv' -o -name '*.svh' \) -not -path '*/cfg/gen/*' 2>/dev/null)
@@ -147,7 +154,7 @@ lint-verilator:
 	@for u in $(UNITS) $(TB_UNITS); do \
 	  top=$${u%%:*}; fl=$${u#*:}; \
 	  echo "[lint] verilator $$top"; \
-	  verilator --lint-only -Wall $(ROOT)/rtl/lint_waivers.vlt --top-module $$top -f $$fl; \
+	  verilator --lint-only -Wall --timing $(ROOT)/rtl/lint_waivers.vlt --top-module $$top -f $$fl; \
 	done
 
 lint-verible:
@@ -177,8 +184,9 @@ syn:
 	@for u in $(SYN_UNITS); do \
 	  top=$${u%%:*}; fl=$${u#*:}; \
 	  echo "[syn] yosys $$top"; \
-	  yosys -q -l $(BUILD)/syn/$$top.log -p "plugin -i slang; read_slang --max-constexpr-steps 200000000 -f $$fl --top $$top; synth -top $$top; tee -o $(BUILD)/syn/$$top.stat stat; check -assert"; \
-	  grep -E "cells$$|Chip area" $(BUILD)/syn/$$top.stat | head -3; \
+	  case " $(HIER_UNITS) " in *" $$top "*) h=--keep-hierarchy;; *) h=;; esac; \
+	  yosys -q -l $(BUILD)/syn/$$top.log -p "plugin -i slang; read_slang $$h --max-constexpr-steps 200000000 -f $$fl --top $$top; synth -top $$top; tee -o $(BUILD)/syn/$$top.stat stat; check -assert"; \
+	  grep -E "cells$$|Chip area" $(BUILD)/syn/$$top.stat | tail -n 3; \
 	done
 
 format:

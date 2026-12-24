@@ -1,7 +1,7 @@
 // MODEL (simulation only): the wires between two PHYs, one Lane, including the CTLE (it is linear, phy_arch.md §9).
 //
 // TX side: 32 volts per tx_clk, symbol n is launched at t = n (UI of the transmitter), plus jitter.
-// RX side: on rx_clk, the voltage at 32 times rx_t_i. The sum runs over the edges of the last 64 UI:
+// RX side: on rx_clk, the voltages at the times rx_t_i. The sum runs over the edges of the last 64 UI:
 //     v(t) = (level before them) * step(end) + sum of (a[k] - a[k-1]) * step(t - k - jitter[k])
 // step() is a table made by refmodel/phy/channel.py (write_tables), 32 points per UI, linear in between; table_i
 // selects rate, channel and CTLE setting and may change at any time.
@@ -14,16 +14,17 @@
 //   skew_i           delay in UI                        burst_i      this block of 32 symbols has its sign flipped
 //   xt_i, xt_v_i     crosstalk: gain, and the clean voltage of another Lane at the same times (clean_v_o there)
 module p6_phy_channel #(
-    parameter int unsigned HIST = 1024
+    parameter int unsigned HIST = 1024,
+    parameter int unsigned RX_SAMPLES = 32       // per rx_clk
 ) (
     input logic tx_clk,
     input logic rst_n,
     input real  tx_v_i[32],
 
     input  logic rx_clk,
-    input  real  rx_t_i   [32],
-    output real  rx_v_o   [32],
-    output real  clean_v_o[32],
+    input  real  rx_t_i   [RX_SAMPLES],
+    output real  rx_v_o   [RX_SAMPLES],
+    output real  clean_v_o[RX_SAMPLES],
 
     input int unsigned        seed_i,
     input int unsigned        table_i,
@@ -37,7 +38,7 @@ module p6_phy_channel #(
     input logic               loss_i,
     input logic               burst_i,
     input real                xt_i,
-    input real                xt_v_i[32],
+    input real                xt_v_i[RX_SAMPLES],
     output longint            tx_n_o       // symbols launched so far
 );
 
@@ -132,12 +133,12 @@ module p6_phy_channel #(
 
   always @(posedge rx_clk or negedge rst_n) begin
     if (!rst_n) begin
-      for (int s = 0; s < 32; s++) begin
+      for (int s = 0; s < int'(RX_SAMPLES); s++) begin
         rx_v_o[s] = 0.0;
         clean_v_o[s] = 0.0;
       end
     end else begin
-      for (int s = 0; s < 32; s++) begin
+      for (int s = 0; s < int'(RX_SAMPLES); s++) begin
         clean_v_o[s] = clean(rx_t_i[s]);
         rx_v_o[s] = clean_v_o[s] + xt_i * xt_v_i[s];
         if (noise_i != 0.0) rx_v_o[s] += noise_i * gauss();

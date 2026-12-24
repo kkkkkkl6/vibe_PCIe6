@@ -1,0 +1,9 @@
+phy/rtl/dsp/p6_phy_sum4.sv
+phy/rtl/dsp/p6_phy_mul.sv
+phy/rtl/dsp/p6_phy_rx_fir.sv
+phy/rtl/dsp/p6_phy_rx_slice4.sv
+phy/rtl/dsp/p6_phy_rx_dsp.sv
+phy/rtl/cdr/p6_phy_cdr_pd4.sv
+phy/rtl/cdr/p6_phy_cdr.sv
+phy/rtl/pcs/p6_phy_rx_gearbox.sv
+phy/rtl/top/p6_phy_rx.sv

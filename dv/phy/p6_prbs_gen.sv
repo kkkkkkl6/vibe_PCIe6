@@ -10,6 +10,10 @@ module p6_prbs_gen (
     output logic        tx_data_valid_o
 );
 
+  // A mixed start value. From all ones, PRBS31 has a stretch about 2^18 bits later in which neighboring symbols are
+  // strongly alike (10 sigma), which moves the clock recovery: not a property of scrambled data.
+  localparam logic [30:0] START = 31'd123456789;
+
   logic [30:0] h_q, h_d;       // last 31 bits, newest in [0]
   logic [79:0] data_d;
   logic phase_q, send;
@@ -32,7 +36,7 @@ module p6_prbs_gen (
 
   always_ff @(posedge pclk or negedge rst_n) begin
     if (!rst_n) begin
-      h_q <= '1;
+      h_q <= START;
       phase_q <= 1'b0;
       tx_data_o <= '0;
       tx_data_valid_o <= 1'b0;

@@ -78,18 +78,19 @@ The Mueller-Müller detector takes the samples before the FFE, so the taps can a
 | Gain setting (`kp`, `ki` shifts) | Value |
 |---|---|
 | Bang-bang | 13, 13 |
-| Mueller-Müller | 7, 9 |
+| Mueller-Müller, PAM4 | 7, 9 |
+| Mueller-Müller, two levels (NRZ, TS0) | 6, 8. The symbol power is 9 instead of 5, so the same shifts would give 1.8 times the loop gain |
 
-Limits found for the Mueller-Müller gains, with 4 blocks of loop latency:
+**Loop delay:** 6 blocks between a detector result and its phase in the model (`LoopFilter.latency`), the same as the RTL pipeline ([phy_rx.md](phy_rx.md) §2). Limits found on the `short` channel (the highest loop gain) and with the Sj mask on `long`:
 
 | Setting | Result |
 |---|---|
-| `kp` = 8 | Loses lock on `short` while training on levels 0 and 3: larger symbols raise the loop gain about 1.8 times |
-| `kp` = 9 | Loses lock on `long` |
-| `ki` = 8 | Symbol errors with the 1 MHz tone of the Sj mask on `long` |
-| 7, 9 | No errors with the tones tested: 400 kHz to 20 MHz on the three channels, 100 MHz on `long` |
+| Delay 6, gains above | No errors with the tones tested: 10 and 20 MHz on `short`, 20 MHz on `medium`, 400 kHz to 100 MHz on `long` |
+| Delay 8, gain 7, 9 also for two levels | Loses lock on `short` during training |
+| Delay 8 to 10, gains above | Keeps lock; 1 to 98 errors in 80,000 symbols on `short` with the 20 MHz tone |
+| `kp` = 6 for PAM4 | Errors with the 2 or 4 MHz tone on `long` |
 
-**For the RTL and firmware:** results still in the loop pipeline keep the scale of the old detector. Empty the pipeline when the detector is switched.
+**Changing the detector:** each result keeps the gains it was measured with on its way through the loop pipeline, so detector and gains can change at any time.
 
 ## 6. Bring-up sequence
 

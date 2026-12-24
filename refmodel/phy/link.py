@@ -122,8 +122,7 @@ class Link:
                 pd = cdr.pd_sign_sign(d["e"], d["s"], self.e_prev, self.s_prev)
             else:
                 pd = 0
-            if r.detector != "off":
-                r.loop.step(pd)
+            r.loop.step(pd)                                  # detector off: the loop keeps its frequency
             self.x_prev = x[-1]
             self.xa_prev, self.s_prev, self.e_prev = int(d["x"][-1]), int(d["s"][-1]), int(d["e"][-1])
             for key in out:
@@ -152,7 +151,9 @@ def align(res: Result, sent: np.ndarray, search: int = 12) -> tuple[int, np.ndar
 # Bring-up at 64 and 32 GT/s: the order the firmware will use (phy_arch.md §7, §10)
 T_LOCK, T_NRZ, T_PAM4 = 600, 3000, 4000        # blocks of 32 symbols
 BB_GAIN = (13, 13)                             # kp, ki shifts for the bang-bang detector
-MM_GAIN = (7, 9)                               # kp, ki shifts for the Mueller-Müller detector
+MM_GAIN = (7, 9)                               # kp, ki shifts for the Mueller-Müller detector, PAM4
+# Two levels (NRZ, TS0): the mean symbol power is 9 instead of 5, so the same shifts would give 1.8 times the loop gain
+MM_GAIN_NRZ = (6, 8)
 BETA = 4
 
 
@@ -170,10 +171,12 @@ def bring_up(wire: Wire, pam4: bool = True, beta: int = BETA) -> Link:
     link = Link(wire, rcv)
     link.run(T_LOCK)
     rcv.detector, rcv.beta = "mm", beta
-    rcv.loop.kp, rcv.loop.ki = MM_GAIN
+    rcv.loop.kp, rcv.loop.ki = MM_GAIN_NRZ
     rcv.dsp.adapt = True
     link.run(T_NRZ)
     rcv.dsp.pam4, rcv.dsp.mu = pam4, 9
+    if pam4:
+        rcv.loop.kp, rcv.loop.ki = MM_GAIN
     link.run(T_PAM4)
     rcv.dsp.mu = 11
     return link
