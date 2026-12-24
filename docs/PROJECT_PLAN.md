@@ -433,6 +433,6 @@ A digital-only test tape-out on an open PDK (SkyWater 130, IHP SG13G2) is possib
 
 ## 10. Notes
 
-- **Spec copyright.** The spec is © PCI-SIG, and no license is granted to copy it. It stays out of git (`.gitignore` excludes `pcie6_base_spec/`). Code and docs cite section and table numbers instead of copying long passages. Our own code is open source (Apache-2.0).
+- **Spec copyright.** The spec is © PCI-SIG, and no license is granted to copy it. It stays out of git (`.gitignore` excludes `pcie6_base_spec/`). Code and docs cite section and table numbers instead of copying long passages.
 - **PCI-SIG membership.** Anyone can implement the spec, but compliance testing, use of the PCIe logo, and the members' patent license come with PCI-SIG membership. That only matters if this is ever sold or certified.
 - **Scale.** Ch.2–7 contain about 3,900 "must" statements. Commercial PCIe 6 controllers take teams years. The tiers and milestones keep the work in finished, testable steps.

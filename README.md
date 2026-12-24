@@ -1,6 +1,14 @@
 # vibe_PCIe6
 
-An open-source PCIe 6.0 controller IP (Transaction Layer, Data Link Layer, logical Physical Layer up to the PIPE interface), a PHY (SerDes digital RTL + analog behavioral models + firmware), and the verification environment for both. Built only with free, open-source tools (Verilator, cocotb/pyuvm, SymbiYosys, Yosys, Verible).
+A personal, educational PCIe 6.0 controller design (Transaction Layer, Data Link Layer, logical Physical Layer up to the PIPE interface), a PHY (SerDes digital RTL + analog behavioral models + firmware), and the verification environment for both. Built only with free, open-source tools (Verilator, cocotb/pyuvm, SymbiYosys, Yosys, Verible).
+
+> [!IMPORTANT]
+> **Disclaimer: this is an independent, personal, open-source project for education and research. It is not a product.**
+>
+> - **No PCI-SIG connection.** This project is **not** affiliated with PCI-SIG, and PCI-SIG has not endorsed, sponsored or certified it. PCI, PCI Express, PCIe and PCI-SIG are trademarks or registered trademarks of PCI-SIG, used here only to name the technology.
+> - **Not a compliant device.** "PCIe 6.0" is the specification this design is written against. It has not been through PCI-SIG compliance testing and is not on the Integrators List. All results in this repository come from the project's own simulation, formal and synthesis runs, not from silicon.
+> - **No specification content.** The PCI Express and PIPE specifications are copyrighted by their owners. The documents and the reference files attached to them are not included here.
+> - **For study and experiments only.** Everything is as-is, without any warranty. No patent or other third-party IP license comes with it. Do not use it commercially without the PCI-SIG membership, patent licenses and compliance testing that such use needs.
 
 - Plan, scope, tools and milestones: [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md)
 - User guide (run, watch, debug, registers): [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
