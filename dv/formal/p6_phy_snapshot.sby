@@ -1,0 +1,21 @@
+# Clock crossing by snapshots (p6_phy_snapshot): with any ratio of the two clocks, the held word does not change while
+# the destination may take it, and the destination has exactly that word afterwards. Proof by k-induction.
+[tasks]
+prove
+
+[options]
+prove: mode prove
+prove: depth 12
+multiclock on
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+read -formal p6_sync_2ff.sv p6_phy_snapshot.sv
+chparam -set WIDTH 3 p6_phy_snapshot
+prep -top p6_phy_snapshot
+
+[files]
+../../rtl/ctrl/common/p6_sync_2ff.sv
+../../phy/rtl/csr/p6_phy_snapshot.sv

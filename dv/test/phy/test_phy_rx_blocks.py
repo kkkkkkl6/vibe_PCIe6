@@ -96,7 +96,7 @@ def test_phy_rx_dsp():
 async def cdr_random(dut):
     rng = np.random.default_rng(cocotb.RANDOM_SEED)
     Clock(dut.clk, 1000, unit="ps").start()
-    for name in ("det_i", "beta_i", "kp_i", "ki_i", "code_neg_i", "edge_neg_i", "level_i", "x_i", "e_i"):
+    for name in ("det_i", "beta_i", "kp_i", "ki_i", "code_neg_i", "edge_neg_i", "level_i", "x_i", "e_i", "load_i", "load_integ_i"):
         getattr(dut, name).value = 0
     await reset(dut)
     loop = cdr.LoopFilter(0, 0, latency=2)                  # partial sums, result, phase
@@ -129,7 +129,12 @@ async def cdr_random(dut):
               3: cdr.pd_sign_sign(e, s, last["e"], last["s"])}[det]
         last = dict(x=int(x[-1]), s=int(s[-1]), e=int(e[-1]))
         loop.kp, loop.ki = kp, ki
+        load = rng.random() < 0.002
+        value = int(rng.integers(-cdr.INT_MAX - 1, cdr.INT_MAX + 1))
+        dut.load_i.value, dut.load_integ_i.value = int(load), value & 0x7FFFFFF
         loop.step(pd)
+        if load:                                            # the phase still takes the step of this clock
+            loop.integ = value
         await FallingEdge(dut.clk)
         assert int(dut.phase_code_o.value) == loop.code, (clk, det, kp, ki)
         assert dut.integ_o.value.to_signed() == loop.integ, (clk, det)

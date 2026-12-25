@@ -56,11 +56,15 @@ UNITS := \
   p6_tl_rx:rtl/ctrl/tl/tl.f \
   p6_core:rtl/ctrl/top/p6_core.f \
   p6_phy_tx:phy/rtl/phy_tx.f \
-  p6_phy_rx:phy/rtl/phy_rx.f
+  p6_phy_rx:phy/rtl/phy_rx.f \
+  p6_phy_lane_csr:phy/rtl/phy_csr.f \
+  p6_phy_pipe_regs:phy/rtl/phy_pipe.f \
+  p6_phy_ctrl:phy/rtl/phy_ctrl.f \
+  p6_phy:phy/rtl/phy.f
 
 # Units synthesized module by module. read_slang flattens by default, and mapping the sums of products of the PHY
 # receiver in one piece takes far too long (module by module: half a minute).
-HIER_UNITS := p6_phy_rx
+HIER_UNITS := p6_phy_rx p6_phy
 
 # Synthesis in parts (PART = blocks, link or core), for the parallel CI jobs. Without PART: every unit.
 SYN_LINK := $(filter p6_link:%,$(UNITS))
@@ -78,7 +82,9 @@ TB_UNITS := \
   tb_vip_pipe:dv/test/vip/tb.f \
   tb_err:dv/test/err/tb.f \
   tb_phy_lane:dv/phy/tb_phy_lane.f \
-  tb_phy_rx_lane:dv/phy/tb_phy_rx_lane.f
+  tb_phy_rx_lane:dv/phy/tb_phy_rx_lane.f \
+  tb_phy_ctrl:dv/phy/tb_phy_ctrl.f \
+  tb_phy_pair:dv/phy/tb_phy_pair.f
 
 # SymbiYosys jobs (.sby files).
 FORMAL_JOBS := \
@@ -103,13 +109,16 @@ FORMAL_JOBS := \
   dv/formal/p6_tl_fc_rx.sby \
   dv/formal/p6_tl_ring.sby \
   dv/formal/p6_phy_tx_unpack.sby \
-  dv/formal/p6_phy_rx_gearbox.sby
+  dv/formal/p6_phy_rx_gearbox.sby \
+  dv/formal/p6_phy_snapshot.sby \
+  dv/formal/p6_phy_ctrl.sby
 
 # All SystemVerilog files checked by Verible (generated register blocks excepted).
-SV_FILES = $(shell find rtl phy dv \( -name '*.sv' -o -name '*.svh' \) -not -path '*/cfg/gen/*' 2>/dev/null)
+SV_FILES = $(shell find rtl phy dv \( -name '*.sv' -o -name '*.svh' \) -not -path '*/cfg/gen/*' -not -path '*/csr/gen/*' 2>/dev/null)
 
-# Configuration space registers: SystemRDL -> PeakRDL-regblock
+# Configuration space and PHY Lane registers: SystemRDL -> PeakRDL-regblock
 RDL_GEN = peakrdl regblock $(ROOT)/defs/regs/p6_cfg.rdl --cpuif passthrough --default-reset arst_n --addr-width 12 --hwif-report
+PHY_RDL_GEN = peakrdl regblock $(ROOT)/defs/regs/phy_csr.rdl --cpuif passthrough --default-reset arst_n --hwif-report
 
 unit_top  = $(word 1,$(subst :, ,$(1)))
 unit_list = $(word 2,$(subst :, ,$(1)))
@@ -125,14 +134,18 @@ setup:
 gen:
 	$(PY) $(ROOT)/scripts/gen_fields.py
 	$(RDL_GEN) -o $(ROOT)/rtl/ctrl/cfg/gen
+	$(PHY_RDL_GEN) -o $(ROOT)/phy/rtl/csr/gen
 
 gen-check:
 	$(PY) $(ROOT)/scripts/gen_fields.py --check
-	@rm -rf $(BUILD)/gen_check && mkdir -p $(BUILD)/gen_check
+	@rm -rf $(BUILD)/gen_check $(BUILD)/gen_check_phy && mkdir -p $(BUILD)/gen_check $(BUILD)/gen_check_phy
 	@$(RDL_GEN) -o $(BUILD)/gen_check
 	@diff -r $(BUILD)/gen_check $(ROOT)/rtl/ctrl/cfg/gen > /dev/null || \
 	  { echo "rtl/ctrl/cfg/gen is out of date: run make gen"; exit 1; }
-	@echo "[gen-check] register block up to date"
+	@$(PHY_RDL_GEN) -o $(BUILD)/gen_check_phy
+	@diff -r $(BUILD)/gen_check_phy $(ROOT)/phy/rtl/csr/gen > /dev/null || \
+	  { echo "phy/rtl/csr/gen is out of date: run make gen"; exit 1; }
+	@echo "[gen-check] register blocks up to date"
 	$(PY) $(ROOT)/scripts/extract_reqs.py --check
 
 reqs:

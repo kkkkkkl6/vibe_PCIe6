@@ -1,6 +1,6 @@
 # PHY receive path (PH3)
 
-One Lane from the voltage at the receiver to PIPE `RxData`, with clock recovery. All settings (taps, gains, mode) are inputs; adaptation and registers follow in PH4. Architecture: [phy_arch.md](phy_arch.md) §8. Reference model: [phy_model.md](phy_model.md).
+One Lane from the voltage at the receiver to PIPE `RxData`, with clock recovery. Adaptation and registers: [phy_top.md](phy_top.md), [phy_csr.md](phy_csr.md). Architecture: [phy_arch.md](phy_arch.md) §8. Reference model: [phy_model.md](phy_model.md).
 
 ```
  volts ─► p6_phy_rx_afe ─► p6_phy_rx_dsp ─► p6_phy_rx_gearbox ─► RxData, RxCLK, RxValid
@@ -92,8 +92,6 @@ Bench: `dv/phy/tb_phy_rx_lane.sv`. The receiver runs on the clock of the interpo
 
 | Item | Milestone |
 |---|---|
-| Adaptation of taps, VGA and CTLE; eye monitor; figure of merit | PH4 |
-| Registers, `RxStandby`, electrical idle and receiver detection, source of RxValid | PH4 |
 | ADC gain and offset errors and their calibration (the front end has an offset input, not used yet) | PH5 |
 | Timing: each stage of §2 is one clock at 1 GHz. No timing analysis has been made. The loop has room for about two more stages with the same gains (phy_model.md §5) | Timing work of the plan (M12) |
 | 33 kHz tone of the Sj mask | Not simulated (phy_model.md §9) |

@@ -1,0 +1,132 @@
+// PHY registers of one Lane (docs/design/phy_csr.md). Used by the firmware, and by the testbench before it exists.
+// Generated into phy/rtl/csr/gen/ with PeakRDL-regblock (make gen).
+//
+// Settings go to the receiver, and status comes back, through p6_phy_snapshot: always a whole set, a few clocks later.
+// A command (a bit that is written 1 and clears itself) reaches the receiver together with the settings of that moment.
+// While RX_STATUS.busy is 1, the last command or setting may not have arrived yet, and status may be old.
+
+field ctl_f { sw = rw; hw = r; reset = 0; };          // setting
+field sts_f { sw = r;  hw = w; };                     // status from hardware
+field cmd_f { sw = w;  hw = r; singlepulse; reset = 0; };
+
+addrmap phy_csr {
+    name = "PHY Lane registers";
+    default regwidth = 32;
+    default accesswidth = 32;
+
+    reg {
+        name = "RX control";
+        ctl_f det[1:0];                               // 0 off, 1 bang-bang, 2 Mueller-Mueller, 3 sign-sign
+        ctl_f pam4[2:2];
+        ctl_f run_ffe[3:3];
+        ctl_f run_dfe[4:4];
+        ctl_f run_agc[5:5];
+        ctl_f stable[6:6];                            // clock recovery has locked: RxValid
+        ctl_f mu[11:8];
+        ctl_f kp[15:12];
+        ctl_f ki[19:16];
+        ctl_f beta[24:20];                            // signed
+    } rx_ctrl @ 0x00;
+
+    reg {
+        name = "RX commands";
+        cmd_f load[0:0];                              // taps, d1, gain and frequency from the registers into the receiver
+        cmd_f eye_start[1:1];
+    } rx_cmd @ 0x04;
+
+    reg {
+        name = "FFE tap start values, 4 per register: tap 0 is the newest sample, tap 3 the main tap";
+        ctl_f t0[7:0];
+        ctl_f t1[15:8];
+        ctl_f t2[23:16];
+        ctl_f t3[31:24];
+    } rx_taps[3] @ 0x08;
+
+    reg {
+        name = "DFE tap and gain start values, CTLE setting";
+        ctl_f d1[5:0];                                // signed, -17 .. 17
+        ctl_f vga[13:8];
+        ctl_f ctle[19:16];                            // takes effect at once, no load needed
+    } rx_start @ 0x14;
+
+    reg { name = "Gain loop, upper limit"; ctl_f total[17:0]; } agc_hi @ 0x18;
+    reg { name = "Gain loop, lower limit"; ctl_f total[17:0]; } agc_lo @ 0x1C;
+
+    reg {
+        name = "Eye monitor settings";
+        ctl_f len[3:0];                               // 2^len blocks of 32 symbols
+        ctl_f off[14:8];
+    } eye_ctrl @ 0x20;
+
+    reg {
+        name = "RX status";
+        sts_f busy[0:0];                              // settings or a command on the way
+        sts_f eye_done[1:1];                          // the measurement of the last eye_start has ended
+        sts_f agc_settled[2:2];
+    } rx_status @ 0x24;
+
+    reg {
+        name = "FFE taps now";
+        sts_f t0[7:0];
+        sts_f t1[15:8];
+        sts_f t2[23:16];
+        sts_f t3[31:24];
+    } rx_taps_now[3] @ 0x28;
+
+    reg {
+        name = "DFE tap, gain and phase code now";
+        sts_f d1[5:0];
+        sts_f vga[13:8];
+        sts_f phase[21:16];
+    } rx_now @ 0x34;
+
+    reg { name = "Gain loop: sum of the last window"; sts_f total[17:0]; } agc_level @ 0x38;
+    reg { name = "Clock recovery: frequency, signed, 2^24 = 1/64 UI per block"; sts_f integ[26:0]; } cdr_freq @ 0x3C;
+
+    reg {
+        name = "Eye opening, bottom to top: smallest distance above and below the threshold";
+        sts_f up[9:0];
+        sts_f down[25:16];
+    } eye[3] @ 0x40;
+    reg { name = "Eye monitor: sum of squared errors, low part";  sts_f mse[31:0]; } eye_mse_lo @ 0x4C;
+    reg { name = "Eye monitor: sum of squared errors, high part"; sts_f mse[1:0]; } eye_mse_hi @ 0x50;
+    reg { name = "Eye monitor: samples near a threshold"; sts_f count[20:0]; } eye_near @ 0x54;
+
+    reg { name = "Clock recovery: frequency start value, taken by load"; ctl_f integ[26:0]; } rx_freq @ 0x58;
+
+    // ------------------------------------------------------------------ PIPE side (PCLK)
+    reg {
+        name = "PIPE requests and state";
+        sts_f eval[0:0];                              // RxEqEval: a figure of merit is wanted
+        sts_f invalid[1:1];                           // InvalidRequest
+        sts_f restricted[2:2];                        // PAM4RestrictedLevels: the partner sends levels 0 and 3
+        sts_f train[3:3];                             // RxEqTraining, until pipe_cmd.train_done
+        sts_f cal[4:4];                               // calibrate for `rate`, until pipe_cmd.cal_done
+        sts_f p0[5:5];
+        sts_f standby[6:6];                           // RxStandby
+        sts_f rx_idle[7:7];                           // Electrical Idle at the receiver
+        sts_f rate[11:8];                             // PIPE Rate in effect: 0, 4, 5
+        sts_f eval_seq[15:12];                        // number of the evaluation
+        sts_f busy[16:16];                            // a command on the way
+        sts_f eq[17:17];                              // RxEqInProgress: equalization phase 2 or 3
+    } pipe_status @ 0x60;
+
+    reg {
+        name = "FS and LF of the partner";
+        sts_f fs[5:0];
+        sts_f lf[13:8];
+    } pipe_far @ 0x64;
+
+    reg {
+        name = "PIPE commands";
+        cmd_f fom[0:0];                               // send pipe_fom as the answer to the evaluation
+        cmd_f train_done[1:1];
+        cmd_f cal_done[2:2];
+    } pipe_cmd @ 0x68;
+
+    reg {
+        name = "Figure of merit";
+        ctl_f value[7:0];
+        ctl_f seq[11:8];                              // eval_seq of the evaluation it belongs to
+    } pipe_fom @ 0x6C;
+};

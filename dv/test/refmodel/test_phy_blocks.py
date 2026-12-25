@@ -234,7 +234,8 @@ def test_adc_and_slicer():
 class PlainRx:
     """FFE, DFE, slicer and LMS written symbol by symbol with Python integers (no shared code)."""
 
-    def __init__(self, taps, d1, mu, pam4):
+    def __init__(self, taps, d1, mu, pam4, latency):
+        self.late = [([0] * 12, 0)] * latency
         self.t = [t * 16384 for t in taps]
         self.d = d1 * 16384
         self.mu, self.pam4 = mu, pam4
@@ -260,6 +261,8 @@ class PlainRx:
             gd += sg * (1 if self.prev > 0 else -1)
             out.append((s, z, e, self.x[3]))
             self.prev = s
+        self.late.append((gt, gd))
+        gt, gd = self.late.pop(0)
         self.t = [max(-128 * 16384, min(128 * 16384 - 1, t - g * 2 ** (14 - self.mu))) for t, g in zip(self.t, gt)]
         self.d = max(-17 * 16384, min(18 * 16384 - 1, self.d + gd * 2 ** (14 - self.mu)))
         return out
@@ -274,8 +277,8 @@ def test_rx_dsp(pam4):
         taps = rng.choice((-128, 127), 12) if big else rng.integers(-20, 20, 12) + 60 * (np.arange(12) == 3)
         d1 = int(rng.choice((-17, 17)) if big else rng.integers(-17, 18))
         mu = int(rng.integers(0 if big else 4, 12))
-        dut = rx.RxDsp(pam4=pam4, taps=taps, d1=d1, mu=mu, adapt=True)
-        ref = PlainRx(taps.tolist(), d1, mu, pam4)
+        dut = rx.RxDsp(pam4=pam4, taps=taps, d1=d1, mu=mu, adapt=True, latency=run % 5)
+        ref = PlainRx(taps.tolist(), d1, mu, pam4, run % 5)
         for _ in range(30):
             x = 2 * rng.integers(-32, 32, 32) + 1
             got, want = dut.step(x), ref.block(x.tolist())
@@ -292,6 +295,68 @@ def test_rx_dsp(pam4):
     frozen = rx.RxDsp(taps=taps, d1=3)
     frozen.step(2 * rng.integers(-32, 32, 32) + 1)
     assert np.array_equal(frozen.taps, np.clip(taps, -128, 127)) and frozen.d1 == 3
+
+
+def test_agc():
+    """Gain steps by hand: one window left out at the start and after each step, one step per window, then settled."""
+    a = rx.Agc(vga=5, hi=2000, lo=1000, window=2)
+    seen = []
+    for amp in [40] * 8 + [10] * 8 + [23] * 6:              # sums per window: 2560, 640, 1472
+        a.step(np.array([amp, -amp] * 16))
+        seen.append((a.vga, a.settled))
+    assert [v for v, _ in seen] == [5] * 3 + [4] * 4 + [3] * 4 + [4] * 4 + [5] * 7
+    assert [s for _, s in seen] == [False] * 19 + [True] * 3
+    # the default limits hold VGA_TARGET: PAM4 with some ISI, 125 mV rms at the ADC
+    rng = np.random.default_rng(SEED)
+    s = rng.choice((-3, -1, 1, 3), 64 * 32 + 4)
+    v = np.convolve(s, (0.15, 1.0, 0.45, 0.2, 0.1))[2:-2]
+    total = int(np.sum(np.abs(rx.adc(v / v.std() * rx.VGA_TARGET)[:64 * 32])))
+    assert rx.AGC_LO < total < rx.AGC_HI and rx.AGC_HI / rx.AGC_LO > 10 ** (0.5 / 20)
+
+
+def test_eye_monitor():
+    # by hand: thresholds -64, 0, 64
+    z = np.array([-100, -70, -50, -3, 0, 40, 60, 64, 90])
+    s = np.array([-3, -3, -1, -1, 1, 1, 1, 3, 3])
+    r = rx.eye_monitor(z, s, True, 5)
+    assert (r.up, r.down) == ([14, 0, 0], [6, 3, 4]) and r.height() == 3
+    assert r.mse == sum(int(a - 32 * b) ** 2 for a, b in zip(z, s))
+    assert r.near == 4                                      # -3, 0, 60, 64
+    assert r.smallest_eye() == round(255 * 3 / 64)
+    r = rx.eye_monitor(np.array([-90, -20, 15, 99]), np.array([-3, -3, 3, 3]), False, 20)
+    assert (r.up, r.down, r.near, r.height(False)) == ([1023, 15, 1023], [1023, 20, 1023], 1, 35)
+    assert r.smallest_eye(False) == round(255 * 35 / 192)
+    # with right decisions it is the eye height of analysis.eye_heights
+    rng = np.random.default_rng(SEED)
+    s = rng.choice((-3, -1, 1, 3), 5000)
+    z = 32 * s + np.clip(np.round(rng.normal(0, 5, 5000)), -20, 20).astype(int)
+    r = rx.eye_monitor(z, s, True, 10)
+    assert [u + d for u, d in zip(r.up, r.down)] == analysis.eye_heights(z, s)
+    assert abs(r.smallest_eye() - analysis.smallest_eye(z, s, 32)) <= 1
+    # figure of merit by hand: rms error 4 -> 255 * (1 - 4.75 * 4 / 32) = 103.6; 0 -> 255; 8 -> below 0
+    for mse, pam4, want in ((16 * 1000, True, 103), (0, True, 255), (64 * 1000, True, 0), (16 * 1000, False, 204)):
+        assert rx.EyeResult([0] * 3, [0] * 3, mse, 0, 1000).figure_of_merit(pam4) == want
+    assert analysis.q_func(4.75) == pytest.approx(1e-6, rel=0.03)
+
+
+def test_figure_of_merit_ranks_presets():
+    """Short measurements on the 32 dB channel: each run ranks clearly different presets as the ideal receiver does."""
+    st = channel.step_response("64", channel.CHANNELS["long"], 13)
+    one = np.zeros(80, dtype=int)
+    one[10] = 1
+    ideal, seen = {}, {}
+    for q in (0, 5, 9):
+        h = link.Wire(one, tx.Q[q], st, link.Impairments())
+        ideal[q] = min(rx.Equalizer(h.sample(np.arange(5, 75) + ph), m, 1e-3, 10.0).best_error()
+                       for ph in np.arange(0, 1, 0.125) for m in range(5, 13))
+        for seed in range(2):
+            sym = link.training_symbols(np.random.default_rng(SEED + seed), True, 512)
+            res = link.bring_up(link.Wire(sym, tx.Q[q], st, link.Impairments(noise=1e-3), seed=seed)).run(512)
+            seen[q, seed] = rx.eye_monitor(res.z, res.s, True, 0).figure_of_merit()
+    print("ideal error", ideal, "figure of merit", seen)
+    assert ideal[0] < ideal[5] < ideal[9]
+    for a, b in ((0, 5), (5, 9)):
+        assert min(seen[a, s] for s in range(2)) > max(seen[b, s] for s in range(2))
 
 
 def test_mmse_is_the_minimum():
@@ -388,8 +453,8 @@ def test_analysis():
     y = np.array([-3.5, -3, -1.5, -1, 0, 1, 3.0])
     sent = np.array([-3, -3, -1, -1, 1, 1, 3])
     assert analysis.eye_heights(y, sent) == [1.5, 1.0, 2.0]
-    assert analysis.figure_of_merit(y, sent, 1) == 128
-    assert analysis.figure_of_merit(-y, sent, 1) == 0
+    assert analysis.smallest_eye(y, sent, 1) == 128
+    assert analysis.smallest_eye(-y, sent, 1) == 0
     # residual ISI of two terms: every combination by hand
     isi, sigma = np.array([0.1, -0.05]), 0.2
     want = np.mean([1.5 * analysis.q_func((1 - 0.1 * a + 0.05 * b) / sigma)

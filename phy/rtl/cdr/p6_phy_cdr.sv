@@ -15,6 +15,8 @@ module p6_phy_cdr (
     input logic signed [ 4:0] beta_i,
     input logic        [ 3:0] kp_i,
     input logic        [ 3:0] ki_i,
+    input logic               load_i,            // take load_integ_i: a frequency learned before
+    input logic signed [26:0] load_integ_i,
 
     input logic [31:0]             code_neg_i,   // sign of the ADC codes
     input logic [31:0]             edge_neg_i,   // sign of the edge samples
@@ -182,7 +184,7 @@ module p6_phy_cdr (
       pd_q         <= pd_d;
       kp_q         <= kp_s;
       ki_q         <= ki_s;
-      integ_q      <= integ_d;
+      integ_q      <= load_i ? load_integ_i : integ_d;
       phase_q      <= phase_d;
     end
   end

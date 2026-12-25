@@ -21,6 +21,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, Timer
 
 from dv.common.runner import REPO_ROOT, run_cocotb
+from dv.phy.csr import PhyCsr
 from dv.test.phy.test_phy_rx_blocks import pack, unpack
 from refmodel.phy import cdr, channel, levels, link, rx, tx
 
@@ -68,7 +69,10 @@ class Bench:
         knobs = dict(ppm=0.0, noise=NOISE, rj=RJ * jit, dj=DJ * jit, sj_amp=0.0, sj_freq=0.0, ui_ps=ui)
         ints = dict(rate=code, order=order, levels03=int(rate == "64"), loss=0, clear=0, dump=0, stable=0, pam4=0,
                     seed=(cocotb.RANDOM_SEED + salt) & 0x7FFFFFFF, table=channel.table_index(rate, name, setting),
-                    cm2=c.cm2, cm1=-c.cm1, c0=c.c0, cp1=-c.cp1, vga=vga, taps=pack(taps, 8), d1=d1 & 0x3F)
+                    cm2=c.cm2, cm1=-c.cm1, c0=c.c0, cp1=-c.cp1, vga=vga, taps=pack(taps, 8), d1=d1 & 0x3F,
+                    load=0, run_ffe=0, run_dfe=0, run_agc=0, mu=0, agc_hi=rx.AGC_HI, agc_lo=rx.AGC_LO, eye_start=0,
+                    eye_len=0, eye_off=0, use_csr=0)
+        d.csr_req_i.value = 0
         self.set(**{**knobs, **ints, **kw})
         self.gains(OFF)
         self.clocks = [Clock(d.pclk, pclk, unit="ps"), Clock(d.dsp_clk, dsp, unit="ps")]
@@ -89,6 +93,7 @@ class Bench:
         """Bang-bang on two levels, Mueller-Müller, then PAM4 at 64 GT/s (link.bring_up without the LMS)."""
         d = self.dut
         d.rx_rst_n.value = 1
+        await self.load()
         await self.blocks(6)
         self.gains(BB)
         await self.blocks(link.T_LOCK)
@@ -104,6 +109,12 @@ class Bench:
         self.set(stable=1)
         await self.blocks(200)
         assert int(d.locked_o.value) == 1 and int(d.pipe_locked_o.value) == 1, "no lock"
+
+    async def load(self) -> None:
+        """Taps, d1 and VGA from the inputs into the receiver."""
+        self.dut.load_i.value = 1
+        await self.blocks(1)
+        self.dut.load_i.value = 0
 
     def pipe(self) -> tuple[int, int]:
         return int(self.dut.pipe_errors_o.value), int(self.dut.pipe_bits_o.value)
@@ -145,7 +156,9 @@ class Bench:
                     edge=[unpack(int(r[3], 16), 1, False) for r in rows],
                     level=[unpack(int(r[4], 16), 2, False) for r in rows],
                     z=[unpack(int(r[5], 16), 11) for r in rows], t=[float(r[6]) for r in rows],
-                    cfg=[tuple(int(x) for x in r[7:]) for r in rows])
+                    cfg=[tuple(int(x) for x in r[7:12]) for r in rows],
+                    taps=[unpack(int(r[12], 16), 8, n=12) for r in rows], d1=[int(r[13]) for r in rows],
+                    vga=[int(r[14]) for r in rows], lms=[tuple(int(x) for x in r[15:]) for r in rows])
 
 
 @cocotb.test()
@@ -351,8 +364,198 @@ async def lost_signal_and_holdover(dut):
     assert (await b.count(2000))[0] == 0
 
 
+async def self_tuning(b: Bench, blocks: tuple[int, int, int] = (link.T_LOCK, link.T_NRZ, link.T_PAM4)) -> None:
+    """Bring-up from reset values: gain from code 0, lock on two levels, gain again, LMS, then PAM4 (phy_model.md §6)."""
+    d = b.dut
+    b.set(taps=pack((0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0), 8), d1=0, vga=0)
+    d.rx_rst_n.value = 1
+    await b.load()
+
+    async def gain_loop() -> None:
+        b.set(run_agc=1, agc_hi=rx.AGC_HI_NRZ, agc_lo=rx.AGC_LO_NRZ)
+        await b.blocks(3 * rx.AGC_WINDOW)
+        for _ in range(140):                               # two windows per step of 0.5 dB
+            if int(d.agc_settled_o.value):
+                break
+            await b.blocks(rx.AGC_WINDOW)
+        assert int(d.agc_settled_o.value) == 1, "gain loop did not settle"
+        b.set(run_agc=0)
+
+    # Coarse gain, lock, then the gain again: before the lock the sampling point drifts over the UI, and the signal
+    # level with it (up to 30 %).
+    await gain_loop()
+    b.gains(BB)
+    await b.blocks(blocks[0])
+    await gain_loop()
+    b.gains(MM)
+    b.set(run_ffe=1, run_dfe=1, mu=7)
+    await b.blocks(blocks[1])
+    b.set(levels03=0)
+    await b.blocks(20)
+    b.set(pam4=1, mu=9)
+    b.gains(MM, pam4=True)
+    await b.blocks(blocks[2])
+    b.set(mu=11, stable=1)
+    await b.blocks(300)
+
+
+@cocotb.test()
+async def adapts_from_reset(dut):
+    """Nothing hand-set: gain, FFE and DFE find their values on each channel. Then no errors, and an open eye."""
+    b = Bench(dut)
+    for name, ppm in (("short", 300.0), ("medium", -300.0), ("long", 600.0)):
+        await b.start("64", name, ppm=ppm)
+        await self_tuning(b)
+        assert int(dut.locked_o.value) == 1, "no lock"
+        b.set(eye_len=9, eye_off=20)                        # 512 blocks
+        dut.eye_start_i.value = 1
+        await b.blocks(1)
+        dut.eye_start_i.value = 0
+        e, n = await b.count(3000)
+        assert int(dut.eye_done_o.value) == 1
+        up, down = unpack(int(dut.eye_up_o.value), 10, False, 3), unpack(int(dut.eye_down_o.value), 10, False, 3)
+        taps, d1 = unpack(int(dut.taps_o.value), 8, n=12), dut.d1_o.value.to_signed()
+        rms = np.sqrt(int(dut.eye_mse_o.value) / (512 * 32))
+        eye = rx.EyeResult(up.tolist(), down.tolist(), int(dut.eye_mse_o.value), int(dut.eye_near_o.value), 512 * 32)
+        dut._log.info("%s: %d errors in %d, VGA %d, taps %s d1 %d, rms error %.2f, eye %s, FOM %d", name, e, n,
+                      int(dut.vga_o.value), taps.tolist(), d1, rms, (up + down).tolist(), eye.figure_of_merit())
+        assert e == 0
+        # The ADC range at the locked sampling point: measured by the gain loop with limits that never step
+        vga = int(dut.vga_o.value)
+        b.set(run_agc=1, agc_hi=(1 << 18) - 1, agc_lo=0)
+        await b.blocks(3 * rx.AGC_WINDOW)
+        db = 20 * np.log10(int(dut.agc_level_o.value) / np.sqrt(rx.AGC_HI * rx.AGC_LO))
+        dut._log.info("%s: PAM4 level %.1f dB from the target", name, db)
+        assert int(dut.vga_o.value) == vga and (abs(db) < 2 or (vga == 0 and db > 0))    # 0: no gain to take away
+        assert min(up + down) > 0.3 * 64 and rms < 5.5
+        # main tap and gain together: the same signal level at the slicer as with the hand-set values
+        _, _, vga0, taps0, _ = SETUP["64", name]
+        ratio = taps[3] * rx.vga_gain(vga) / (taps0[3] * rx.vga_gain(vga0))
+        assert ratio == pytest.approx(1, abs=0.1)
+
+
+@cocotb.test()
+async def taps_match_python(dut):
+    """The taps in the running loop against Python, block by block, through start, step size change and freeze."""
+    b = Bench(dut)
+    await b.start("64", "long", ppm=100.0)
+    dut.rx_rst_n.value = 1
+    b.set(vga=17)
+    await b.dump_on()
+    await b.blocks(20)
+    b.set(vga=17)
+    await self_tuning_short(b)
+    r = await b.dump_off()
+    n = len(r["phase"])
+    i0 = 12 + next(i for i in range(n) if r["taps"][i][3] == 64 and r["lms"][i][0] == 0)
+    dsp = rx.RxDsp(pam4=False, taps=r["taps"][i0], d1=r["d1"][i0])
+    xs = [2 * c + 1 for c in r["codes"]]
+    dsp.xh, dsp.sp = xs[i0 - 1][-(rx.N_TAPS - 1):], int(levels.VALUE[r["level"][i0 + 2][-1]])
+    changes = 0
+    for i in range(i0, n - 4):
+        assert np.array_equal(r["taps"][i], dsp.taps) and r["d1"][i] == dsp.d1, i
+        # row i: codes and taps that clock i + 1 takes; its errors meet the LMS settings of clock i + 4
+        dsp.pam4 = bool(r["cfg"][i + 1][4])
+        ffe, dfe, dsp.mu = r["lms"][i + 4]
+        dsp.adapt, dsp.adapt_dfe = bool(ffe), bool(dfe)
+        dsp.step(xs[i])
+        changes += not np.array_equal(r["taps"][i + 1], r["taps"][i])
+    seen = {x for x in r["lms"]}
+    dut._log.info("%d blocks equal, taps changed %d times, settings %s", n - 4 - i0, changes, sorted(seen))
+    assert n - i0 > 1500 and changes > 200 and len(seen) >= 5
+
+
+async def self_tuning_short(b: Bench) -> None:
+    """A shorter bring-up that passes through many settings."""
+    b.set(taps=pack((0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0), 8), d1=0)
+    await b.load()
+    await b.blocks(20)
+    b.gains(BB)
+    await b.blocks(400)
+    b.gains(MM)
+    for ffe, dfe, mu, blocks in ((1, 0, 7, 300), (1, 1, 7, 300), (0, 1, 5, 100), (0, 0, 5, 50), (1, 1, 8, 300)):
+        b.set(run_ffe=ffe, run_dfe=dfe, mu=mu)
+        await b.blocks(blocks)
+    b.set(levels03=0)
+    await b.blocks(20)
+    b.set(pam4=1, mu=9)
+    b.gains(MM, pam4=True)
+    await b.blocks(300)
+
+
+async def tune_by_registers(b: Bench, csr: PhyCsr, ctle: int) -> dict[str, int]:
+    """The bring-up of self_tuning, done only with register accesses: what the firmware will do (PH5)."""
+    d = b.dut
+
+    async def ctrl(**f: int) -> None:
+        await csr.write("rx_ctrl", **f)
+
+    async def gain_loop() -> None:
+        await ctrl(run_agc=1)
+        await csr.settle()
+        await b.blocks(3 * rx.AGC_WINDOW)
+        for _ in range(140):
+            if (await csr.read("rx_status"))["agc_settled"]:
+                break
+            await b.blocks(rx.AGC_WINDOW)
+        else:
+            raise AssertionError("gain loop did not settle")
+        await ctrl(run_agc=0)
+
+    await csr.write("rx_start", ctle=ctle, d1=0, vga=0)
+    await csr.write_taps((0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0))
+    await csr.write("agc_hi", total=rx.AGC_HI_NRZ)
+    await csr.write("agc_lo", total=rx.AGC_LO_NRZ)
+    await csr.write("rx_cmd", load=1)
+    await csr.settle()
+    assert await csr.read_taps() == [0, 0, 0, 64] + [0] * 8
+    await gain_loop()
+    await ctrl(det=BB, kp=link.BB_GAIN[0], ki=link.BB_GAIN[1], beta=link.BETA)
+    await b.blocks(link.T_LOCK)
+    await gain_loop()
+    await ctrl(det=MM, kp=link.MM_GAIN_NRZ[0], ki=link.MM_GAIN_NRZ[1], run_ffe=1, run_dfe=1, mu=7)
+    await b.blocks(link.T_NRZ)
+    b.set(levels03=0)                                      # the partner goes on with PAM4 data
+    await b.blocks(20)
+    await ctrl(pam4=1, kp=link.MM_GAIN[0], ki=link.MM_GAIN[1], mu=9)
+    await b.blocks(link.T_PAM4)
+    await ctrl(mu=11, stable=1)
+    await csr.write("eye_ctrl", len=9, off=20)
+    await csr.write("rx_cmd", eye_start=1)
+    for _ in range(100):
+        await b.blocks(32)
+        if (await csr.read("rx_status"))["eye_done"]:
+            break
+    else:
+        raise AssertionError("the eye measurement does not end")
+    out = await csr.read("rx_now")
+    out["rms"] = np.sqrt(((await csr.read("eye_mse_lo"))["mse"] | (await csr.read("eye_mse_hi"))["mse"] << 32) / 2 ** 14)
+    out["eye"] = min([sum((await csr.read(f"eye{i}")).values()) for i in range(3)])
+    out["freq"] = (await csr.read("cdr_freq"))["integ"] / (1 << 24) / 64 / 32 * 1e6
+    out["taps"] = await csr.read_taps()
+    return out
+
+
+@cocotb.test()
+async def tuned_by_registers(dut):
+    b = Bench(dut)
+    csr = PhyCsr(dut, dut.csr_clk)
+    clk = Clock(dut.csr_clk, 4_000, unit="ps")               # 250 MHz, no relation to the receiver clock
+    clk.start()
+    for name, ppm in (("medium", 300.0), ("long", -600.0)):
+        csr.shadow = dict.fromkeys(csr.shadow, 0)            # the reset of the bench resets the registers too
+        await b.start("64", name, ppm=ppm, use_csr=1)
+        dut.rx_rst_n.value = 1
+        r = await tune_by_registers(b, csr, SETUP["64", name][0])
+        e, n = await b.count(2500)
+        dut._log.info("%s: %d errors in %d, VGA %d, taps %s d1 %d, rms error %.2f, eye %d, loop at %.1f ppm", name, e, n,
+                      r["vga"], r["taps"], r["d1"], r["rms"], r["eye"], r["freq"])
+        assert e == 0 and r["rms"] < 5.5 and r["eye"] > 0.3 * 64 and r["freq"] == pytest.approx(-ppm, abs=25)
+
+
 CASES = ("bit_exact", "front_end_matches_python", "lock_and_no_errors", "ber_target_a", "ber_target_b",
-         "error_rate_like_python", "sj_mask_low", "sj_mask_high", "other_rates", "lost_signal_and_holdover")
+         "error_rate_like_python", "sj_mask_low", "sj_mask_high", "other_rates", "lost_signal_and_holdover",
+         "adapts_from_reset", "taps_match_python", "tuned_by_registers")
 
 
 @pytest.mark.parametrize("case", CASES)
