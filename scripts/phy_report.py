@@ -106,7 +106,7 @@ def plot_eye() -> None:
         ax[2].hist(res.z[sent == v], bins=np.arange(-150, 151), alpha=0.7, label=f"sent {v:+d}")
     for t in (-64, 0, 64):
         ax[2].axvline(t, color="k", lw=0.8, ls="--")
-    fom = analysis.figure_of_merit(res.z, sent, rx.TARGET)
+    fom = rx.eye_monitor(res.z, res.s, True, 0).figure_of_merit()
     ax[2].set(title=f"Slicer input at the sampling point, FOM {fom}", xlabel="z", ylabel="count")
     ax[2].legend()
     fig.savefig(OUT / "eye.png", dpi=110, bbox_inches="tight")

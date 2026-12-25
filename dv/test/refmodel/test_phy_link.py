@@ -123,13 +123,15 @@ def test_eye_opens(name):
     lk, res, sent, st = trained(name)
     before = analysis.eye_heights(res.x, sent)
     after = analysis.eye_heights(res.z, sent)
-    fom = analysis.figure_of_merit(res.z, sent, rx.TARGET)
+    low = analysis.smallest_eye(res.z, sent, rx.TARGET)
+    fom = rx.eye_monitor(res.z, res.s, True, 0).figure_of_merit()
     print(name, "ADC eyes", before, "slicer eyes", after, "FOM", fom, "taps", lk.r.dsp.taps.tolist(), lk.r.dsp.d1)
     assert len(res.s) == 96_000 and np.array_equal(res.s, sent)
     if name != "short":
         assert max(before) < 0                                  # closed without FFE and DFE
     assert min(after) > 0.3 * 2 * rx.TARGET                     # open: more than 30 % of the ideal height
-    assert fom == pytest.approx(255 * min(after) / 64, abs=0.51)
+    assert low == pytest.approx(255 * min(after) / 64, abs=0.51)
+    assert fom == pytest.approx(255 * (1 - 4.75 * float(np.std(res.z - 32 * sent)) / 32), abs=1.5) and fom > 60
     # Error rate from residual ISI and noise. Jitter: rms slope of the pulse times the rms jitter, as noise.
     phase = float(np.mean(res.phase)) / 64
     h, main, sigma = residual(lk, name, st, phase)

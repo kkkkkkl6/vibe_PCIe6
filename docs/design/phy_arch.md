@@ -277,7 +277,9 @@ Checks for the model itself (PH1–PH2): with no channel loss and only noise, th
 | `eq_eval` | `RxEqEval` | Re-adapt (short), read eye monitor, compute FOM, write MAC reg Ah | **< 2 ms** |
 | `rate_change` | `Rate` / `PCLK Rate` change | Load rate settings, re-calibrate | Before `PhyStatus` |
 
-**Figure of merit (v1 definition):** FOM = 255 × (smallest inner-eye height ÷ ideal eye height), clamped to 0–255, measured by `eye_mon` over a fixed number of symbols. It must rank TX presets in the same order as the Python model (PH4 done-when).
+**Figure of merit (v1 definition):** FOM = 255 × (1 − 4.75 × rms error ÷ distance from a level to its threshold), clamped to 0–255: the eye opening at an error rate of 1e-6 (the FBER limit; Q(4.75) = 1e-6) as a part of the ideal opening. `eye_mon` measures the sum of squared errors over a fixed number of symbols. It must rank TX presets in the same order as the Python model (PH4 done-when). The smallest eye opening seen stays available as a diagnostic.
+
+**Change log:** changed on 2026-12-23 with the project owner's approval. The first definition, the smallest inner-eye height, depends on single samples. Ten presets, five runs each: pairs ranked right 86 % (old) and 99 % (new) on the 32 dB channel, 86 % and 95 % on the 20 dB channel.
 
 ---
 
@@ -341,7 +343,7 @@ Because the PHY follows the PIPE SerDes split, the controller's MAC (`rtl/ctrl/m
 | 2 | CDR | Bang-bang and Mueller-Müller phase detectors, shared loop (§8) |
 | 3 | ADC resolution / PI resolution | 6 bits / 64 steps per UI (confirmed in PH1) |
 | 4 | FS / LF at 32 and 64 GT/s | 24 / 8 |
-| 5 | Figure of merit | Smallest inner-eye height, scaled 0–255 (§10) |
+| 5 | Figure of merit | Eye opening at an error rate of 1e-6, scaled 0–255 (§10) |
 | 6 | Direction-change feedback | Not in v1 (FOM only) |
 | 7 | 2.5 GT/s path | Same DSP path in NRZ mode at 2.5 GBaud, FFE/DFE bypassed (no EQ at 2.5 GT/s), bang-bang CDR |
 | 8 | PIPE Q0/Q1 preset index codes | Use the codes as listed in PIPE Table 7-17 (possible PIPE typo) |

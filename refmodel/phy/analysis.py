@@ -1,4 +1,4 @@
-"""Error rate formulas, statistical eye, eye height and figure of merit."""
+"""Error rate formulas, statistical eye, eye height."""
 
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ def eye_heights(y: np.ndarray, sent: np.ndarray, pam4: bool = True) -> list[floa
     return [float(hi.min() - lo.max()) for lo, hi in zip(groups, groups[1:])]
 
 
-def figure_of_merit(y: np.ndarray, sent: np.ndarray, target: int, pam4: bool = True) -> int:
-    """phy_arch.md §10: 255 * smallest eye height / ideal eye height, limited to 0..255."""
+def smallest_eye(y: np.ndarray, sent: np.ndarray, target: int, pam4: bool = True) -> int:
+    """255 * smallest eye height / ideal eye height, limited to 0..255 (diagnostic, rx.EyeResult.smallest_eye)."""
     ideal = 2 * target * (1 if pam4 else 3)
     return int(max(0, min(255, round(255 * min(eye_heights(y, sent, pam4)) / ideal))))

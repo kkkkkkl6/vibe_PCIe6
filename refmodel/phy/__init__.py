@@ -6,5 +6,5 @@
   rx        ADC, FFE, DFE, slicer, sign-sign LMS (integer, one 32-symbol block per call)
   cdr       phase detectors, loop filter, phase code (integer)
   link      one Lane end to end: TX -> channel -> RX, noise, jitter, frequency offset
-  analysis  error rate formulas, statistical eye, eye height, figure of merit
+  analysis  error rate formulas, statistical eye, eye height
 """

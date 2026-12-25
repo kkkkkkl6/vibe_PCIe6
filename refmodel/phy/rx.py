@@ -5,13 +5,14 @@ Formats (phy_model.md §4)
   FFE      y[n] = (sum over k = -3..8 of tap[k] * x[n - k] + 8) >> 4, limited to 10 bits; taps 8 bits signed
   DFE      z[n] = y[n] - d1 * s[n-1]
   Slicer   symbol value s: target points are T * s with T = 32, thresholds 0 and +/-2T
-  LMS      e = z - T * s;  tap[k] -= 2^-mu * sum(sign(e[n]) * sign(x[n-k])),  d1 += 2^-mu * sum(sign(e[n]) * sign(s[n-1]))
+  LMS      e = z - T * s; the errors of block b change the taps for block b + 1 + latency;  tap[k] -= 2^-mu * sum(sign(e[n]) * sign(x[n-k])),  d1 += 2^-mu * sum(sign(e[n]) * sign(s[n-1]))
 
 |d1| is limited to 0.55 T, the limit of the reference receiver against error bursts (§8.4.1.10).
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -66,12 +67,15 @@ class RxDsp:
     taps: np.ndarray = field(default_factory=lambda: np.array([0] * PRE + [64] + [0] * POST, dtype=np.int64))
     d1: int = 0
     mu: int = 8                       # step size 2^-mu
-    adapt: bool = False
+    adapt: bool = False               # FFE taps
+    adapt_dfe: bool | None = None     # d1; None: the same as adapt
+    latency: int = 4                  # blocks an update waits in the pipeline of the RTL
 
     def __post_init__(self):
         self.load(self.taps, self.d1)
         self.xh = np.ones(N_TAPS - 1, dtype=np.int64)      # last samples of the block before
         self.sp = -1                                       # last decision of the block before
+        self._pipe = [(np.zeros(N_TAPS, dtype=np.int64), 0)] * self.latency
 
     def load(self, taps, d1: int) -> None:
         self.taps = np.clip(np.asarray(taps, dtype=np.int64), TAP_MIN, TAP_MAX)
@@ -97,16 +101,101 @@ class RxDsp:
             z[n], s[n] = zn, prev
         s1 = np.concatenate(([self.sp], s[:-1]))
         e = z - TARGET * s
-        if self.adapt:
-            se = np.sign(e)
-            lo, hi = TAP_MIN << LMS_FRAC, ((TAP_MAX + 1) << LMS_FRAC) - 1
-            self._acc = np.clip(self._acc - ((se @ np.sign(win)) << (LMS_FRAC - self.mu)), lo, hi)
-            dlo, dhi = -D1_MAX << LMS_FRAC, ((D1_MAX + 1) << LMS_FRAC) - 1
-            self._dacc = int(np.clip(self._dacc + (int(se @ np.sign(s1)) << (LMS_FRAC - self.mu)), dlo, dhi))
-            self.taps = self._acc >> LMS_FRAC
-            self.d1 = self._dacc >> LMS_FRAC
+        se = np.sign(e)
+        on, on_dfe = self.adapt, self.adapt if self.adapt_dfe is None else self.adapt_dfe
+        self._pipe.append(((se @ np.sign(win)) * on << (LMS_FRAC - self.mu),
+                           int(se @ np.sign(s1)) * on_dfe << (LMS_FRAC - self.mu)))
+        dt, dd = self._pipe.pop(0)
+        self._acc = np.clip(self._acc - dt, TAP_MIN << LMS_FRAC, ((TAP_MAX + 1) << LMS_FRAC) - 1)
+        self._dacc = int(np.clip(self._dacc + dd, -D1_MAX << LMS_FRAC, ((D1_MAX + 1) << LMS_FRAC) - 1))
+        self.taps = self._acc >> LMS_FRAC
+        self.d1 = self._dacc >> LMS_FRAC
         self.xh, self.sp = h[-(N_TAPS - 1):], int(s[-1])
         return {"s": s, "z": z, "e": e, "x": win[:, PRE].copy()}
+
+
+AGC_WINDOW = 64             # blocks
+AGC_HI, AGC_LO = 46_500, 41_500     # sum of |x| over a window: +/-0.5 dB around VGA_TARGET for PAM4 data
+# The same gain while only levels 0 and 3 are sent: |x| is 1.34 to 1.47 times larger (3 channels, all phases)
+AGC_HI_NRZ, AGC_LO_NRZ = 64_200, 57_300
+
+
+@dataclass
+class Agc:
+    """VGA gain loop. One call per block; a window after each gain step is left out."""
+    vga: int = 0
+    hi: int = AGC_HI
+    lo: int = AGC_LO
+    window: int = AGC_WINDOW
+    settled: bool = False
+
+    def __post_init__(self):
+        self._sum = self._n = 0
+        self._skip = True
+
+    def step(self, x: np.ndarray) -> int:
+        self._sum += int(np.sum(np.abs(x)))
+        self._n += 1
+        if self._n == self.window:
+            if self._skip:
+                self._skip = False
+            else:
+                move = -1 if self._sum > self.hi and self.vga > 0 else 1 if self._sum < self.lo and self.vga < 63 else 0
+                self.vga += move
+                self.settled = move == 0
+                self._skip = move != 0
+            self._sum = self._n = 0
+        return self.vga
+
+
+def figure_of_merit(rms64: int, pam4: bool = True) -> int:
+    """From the rms error of the slicer in 1/64 (phy_arch.md §10); see EyeResult.figure_of_merit."""
+    full = 4 * 64 * TARGET * (1 if pam4 else 3)
+    return max(0, 255 * (full - 19 * rms64) // full)
+
+
+@dataclass
+class EyeResult:
+    up: list[int]               # per eye, bottom to top: smallest distance above the threshold (1023: none)
+    down: list[int]             # ... and below it
+    mse: int                    # sum of e^2, e limited to +/-127
+    near: int                   # samples closer than `off` to the nearest used threshold
+    symbols: int
+
+    def height(self, pam4: bool = True) -> int:
+        return min(u + d for u, d in zip(self.up, self.down)) if pam4 else self.up[1] + self.down[1]
+
+    def figure_of_merit(self, pam4: bool = True) -> int:
+        """phy_arch.md §10: eye opening at an error rate of 1e-6 (the FBER limit) as a part of the ideal opening, 0..255.
+
+        255 * (1 - 4.75 * rms error / distance from a level to its threshold); Q(4.75) = 1e-6. Integers as in the
+        firmware: rms in 1/64, 4.75 = 19/4, distance T for PAM4 and 3 T for NRZ.
+        """
+        return figure_of_merit(math.isqrt((self.mse << 12) // self.symbols), pam4)
+
+    def smallest_eye(self, pam4: bool = True) -> int:
+        """Diagnostic: smallest eye opening seen, 0..255 of the ideal one. Depends on single samples (large scatter)."""
+        ideal = 2 * TARGET * (1 if pam4 else 3)
+        return min(255, (255 * self.height(pam4) + ideal // 2) // ideal)
+
+
+def eye_monitor(z: np.ndarray, s: np.ndarray, pam4: bool, off: int) -> EyeResult:
+    """Eye measurement on slicer inputs z with decisions s (no knowledge of the data sent)."""
+    thr = (-2 * TARGET, 0, 2 * TARGET) if pam4 else (None, 0, None)
+    level = (s + 3) // 2
+    up, down = [1023] * 3, [1023] * 3
+    close = np.full(len(z), 1023)
+    for i, t in enumerate(thr):
+        if t is None:
+            continue
+        near = (level == i) | (level == i + 1) if pam4 else np.ones(len(z), dtype=bool)
+        d = (z - t)[near]
+        if np.any(d >= 0):
+            up[i] = int(d[d >= 0].min())
+        if np.any(d < 0):
+            down[i] = int((-d[d < 0]).min())
+        close[near] = np.minimum(close[near], np.abs(d))
+    return EyeResult(up, down, int(np.sum(np.clip(z - TARGET * s, -127, 127) ** 2)), int(np.sum(close < off)), len(z))
 
 
 class Equalizer:
@@ -146,3 +235,7 @@ class Equalizer:
             d1 = float(np.clip(w @ col, -D1_MAX, D1_MAX))
         want[self.c0 + 1] = d1
         return np.linalg.solve(self.r, self.var_s * self.m @ want) * (1 << Y_SHIFT), d1
+
+    def best_error(self) -> float:
+        """rms error with the best taps, in units of z."""
+        return self.error(*self.best())

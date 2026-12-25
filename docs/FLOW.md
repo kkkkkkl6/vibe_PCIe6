@@ -59,7 +59,7 @@ All tests are in `dv/test/`, one folder per block or area. Every file named `tes
 | `err/` | Error collection with the AER registers against `refmodel/aer.py` (Figure 6-2): random errors, masks, severities and enables; the flit error log and its counters | `p6_err` + `p6_cfg`, `p6_flit_log` | Block test |
 | `intr/` | Interrupts against a model: INTx, MSI, MSI-X with random levels, masks and enables; the MSI-X Table | `p6_intr` | Block test |
 | `pm/` | Power management against the negotiation rules: L1 and L2 entry, Nak, interruptions, PME | `p6_pm` | Block test |
-| `phy/` | The PHY transmit and receive paths against `refmodel/phy/`, every symbol; the lane benches of `dv/phy/` (PRBS, driver, channel and front end models): models against Python, error rate against theory, every channel knob, clock recovery and error rate on lossy channels | `p6_phy_tx`, `p6_phy_rx` and its blocks, `tb_phy_lane`, `tb_phy_rx_lane` | Block test, lane bench |
+| `phy/` | The PHY transmit and receive paths against `refmodel/phy/`, every symbol; the lane benches of `dv/phy/` (PRBS, driver, channel and front end models): models against Python, error rate against theory, every channel knob, clock recovery and error rate on lossy channels; adaptation, registers, PIPE handshakes; two whole PHYs on a link with a PIPE MAC agent | `p6_phy_tx`, `p6_phy_rx` and its blocks, `p6_phy`, benches of `dv/phy/` | Block test, lane bench |
 | `core/` | The Endpoint core with the VIP Root Complex over PIPE: enumeration, 1,000 random reads / writes with a scoreboard, error and back-pressure cases, Recovery during traffic, Hot Reset (registers reset, enumeration again), traffic at 32 and 64 GT/s with CRC errors and at FBER 1e-4, error matrix (`err_matrix.py`), capabilities (`caps_case.py`), interrupts (`intr_case.py`), DMA by the application in every case. `app_agent.py` plays the application (memory behind the BARs) | `p6_core` | Integration test |
 
 **What a test is made of**
@@ -131,7 +131,7 @@ Every push runs `.github/workflows/ci.yml` on GitHub Actions (Ubuntu 24.04), as 
 | Job | Steps |
 |---|---|
 | `check` | `make gen-check` (generated files up to date; every P0 to P2 requirement has a decision), `make lint`, `make formal` |
-| `tests` (seven parallel jobs) | `make test` (spec-vector tests skipped) in parts: `dv/test/mac`, `dv/test/vip`, `dv/test/link`, `dv/test/core` (power management, the rest of 64 GT/s, the others), and everything else |
+| `tests` (nine parallel jobs) | `make test` (spec-vector tests skipped) in parts: `dv/test/mac`, `dv/test/vip`, `dv/test/link`, `dv/test/core` (power management, the rest of 64 GT/s, the others), `dv/test/phy` (the two-PHY bench, the others), and everything else |
 | `synthesis` (three parallel jobs) | `make syn PART=blocks`, `PART=link`, `PART=core`: together every unit of `make syn` |
 
 On failure, `build/` is uploaded as a CI artifact (logs, waveforms if enabled).

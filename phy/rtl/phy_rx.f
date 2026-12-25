@@ -6,4 +6,9 @@ phy/rtl/dsp/p6_phy_rx_dsp.sv
 phy/rtl/cdr/p6_phy_cdr_pd4.sv
 phy/rtl/cdr/p6_phy_cdr.sv
 phy/rtl/pcs/p6_phy_rx_gearbox.sv
+phy/rtl/adapt/p6_phy_lms_grad8.sv
+phy/rtl/adapt/p6_phy_adapt.sv
+phy/rtl/adapt/p6_phy_agc.sv
+phy/rtl/adapt/p6_phy_eye8.sv
+phy/rtl/adapt/p6_phy_eye_mon.sv
 phy/rtl/top/p6_phy_rx.sv

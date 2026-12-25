@@ -57,9 +57,11 @@ def run_cocotb(
     extra_env: Mapping[str, str] | None = None,
     expect_tests: int | None = None,
     plusargs: Sequence[str] = (),
+    pins_only: bool = False,
 ) -> None:
     """Build `toplevel` with Verilator and run the cocotb tests in `test_module`.
-    expect_tests: if given, exactly this many cocotb tests must have run (and passed)."""
+    expect_tests: if given, exactly this many cocotb tests must have run (and passed).
+    pins_only: faster simulation of large designs; the test sees only the ports of the bench (dv/common/pins.vlt)."""
     waves = os.environ.get("WAVES", "0") == "1"
     seed = os.environ.get("SEED")
     build_dir = REPO_ROOT / "build" / "sim" / (build_name or toplevel)
@@ -70,6 +72,12 @@ def run_cocotb(
         extra_sources = [*extra_sources, *write_checkers([*read_filelist(filelist), *extra_sources], build_dir / "cov_sv")]
 
     runner = get_runner("verilator")
+    if pins_only:
+        # cocotb makes every signal of the design writable from outside. Verilator then takes all logic for logic that
+        # hangs on an input and evaluates it at every event. Here only the signals named in dv/common/pins.vlt are visible.
+        command = runner._build_command
+        runner._build_command = lambda: [[a for a in c if a != "--public-flat-rw"] for c in command()]
+        build_args = [*build_args, str(REPO_ROOT / "dv" / "common" / "pins.vlt")]
     runner.build(
         sources=[*read_filelist(filelist), *extra_sources],
         hdl_toplevel=toplevel,

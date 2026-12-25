@@ -148,6 +148,5 @@ The starting values stay. The smooth channel has no reflections, which is what t
 | 33 kHz tone of the Sj mask (32 UI) | Not simulated: one period is 30 µs. Its frequency slope is lower than that of the 400 kHz tone, which is tested |
 | Independent reference clocks with spread spectrum (Figure 8-48) | Not in PHY v1 |
 | DFE error propagation in the statistical rate | Counted errors include it; the statistical rate does not |
-| CTLE choice, figure of merit ranking of presets | PH4 |
 | ADC offset and gain errors | PH3, with the AFE model |
 | Requirement IDs of Chapter 8 | They apply to the hardware; they are mapped when the RTL and analog models are tested (PH2 and later) |

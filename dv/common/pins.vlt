@@ -1,0 +1,8 @@
+`verilator_config
+// What the tests see of a bench built with pins_only (dv/common/runner.py): the ports of the bench and of one end in it.
+public_flat_rw -module "tb_*" -var "*_i"
+public_flat_rw -module "tb_*" -var "csr_clk"
+public_flat_rw -module "tb_*" -var "rst_n"
+public_flat_rd -module "tb_*" -var "*_o"
+public_flat_rd -module "p6_phy_end" -var "*_o"
+public_flat_rd -module "p6_phy_end" -var "*_i"
