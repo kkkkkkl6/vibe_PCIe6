@@ -1,14 +1,20 @@
 # Lane deskew (p6_rx_deskew), 2 lanes: FIFO bounds, no pop from an empty FIFO, lanes read in step,
-# (task l0p: 4 lanes, the Lanes in use are those of the present width) and lane-0 data integrity for lock-step reads (one arbitrary word tracked). k-induction.
+# (task l0p: 4 lanes, the Lanes in use are those of the present width; stream_end_o and the SKP length comparison) and lane-0 data integrity for lock-step reads (one arbitrary word tracked). k-induction.
 [tasks]
 prove
 l0p
+shut
+shut_l0p
 
 [options]
 prove: mode prove
 prove: depth 12
 l0p: mode prove
 l0p: depth 4
+shut: mode prove
+shut: depth 2
+shut_l0p: mode prove
+shut_l0p: depth 2
 
 [engines]
 smtbmc bitwuzla
@@ -16,6 +22,8 @@ smtbmc bitwuzla
 [script]
 plugin -i slang
 prove: read_slang -D FORMAL -G NL=2 p6_mac_pkg.sv p6_rx_deskew.sv --top p6_rx_deskew
+shut: read_slang -D FORMAL -D P6_F_SHUT -G NL=4 p6_mac_pkg.sv p6_rx_deskew.sv --top p6_rx_deskew
+shut_l0p: read_slang -D FORMAL -D P6_F_SHUT -G NL=4 -G L0P=1 p6_mac_pkg.sv p6_rx_deskew.sv --top p6_rx_deskew
 l0p: read_slang -D FORMAL -G NL=4 -G L0P=1 p6_mac_pkg.sv p6_rx_deskew.sv --top p6_rx_deskew
 prep -top p6_rx_deskew
 

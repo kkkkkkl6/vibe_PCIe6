@@ -86,8 +86,8 @@ All signals are on PCLK. A TLP is one or more beats; the header is valid with th
 | Step | What happens |
 |---|---|
 | Header encode | `tl_hdr_t` → Header Base (3 or 4 DW) + OHC. OHC-A1 only when the byte enables differ from the implied ones (§2.2.5.2), OHC-A5 for completions when the status is not SC, Lower Address[1:0] ≠ 0, or the request came from another Segment (§2.2.1.2); OHC-C with the Requester Segment in Messages |
-| Queues | P, NP and Cpl: header entries (encoded DW, sizes, data credits, ordering stamp) and payload beats, stored whole before they can be chosen. Core completions (header + 1 DW) have their own queue |
-| Ordering (§2.4.1, VC0, no RO/IDO use) | Each NP and Cpl entry carries the number of Posted TLPs queued before it and goes only when that many were sent, so it never passes an older Posted request. Posted TLPs may pass blocked NP and Cpl |
+| Queues | P, NP and Cpl: header entries (encoded DW, sizes, data credits) and payload beats, stored whole before they can be chosen. Core completions (header + 1 DW) have their own queue |
+| Ordering (§2.4.1, VC0, no RO/IDO use) | Each Posted entry carries the number of NP and Cpl entries queued before it. If as many have been sent, the next one is behind the oldest waiting Posted TLP and waits; otherwise it may go. So no NP or Cpl passes an older Posted request, and any number of Posted TLPs may pass blocked NP and Cpl |
 | Arbiter | `p6_tl_arb`, round robin among heads allowed by ordering and by the credit gate; application and core completions take turns inside the Completion class |
 | Credit gate | Shared Transmitter Gate, Equation 2-8, Field Size per Table 2-47 and the advertised scale; 0 at InitFC = infinite |
 | Packer | Writes the TLP into the 59-DW TLP area, up to 16 DW per clock. Before a TLP that would be the 9th in a flit half, the rest of the half is left as NOPs. When nothing can be sent and the flit layer is waiting, the rest of the flit is NOPs. Two flit buffers: one being filled, one waiting for the flit layer |
@@ -97,10 +97,10 @@ All signals are on PCLK. A TLP is one or more beats; the header is valid with th
 | Step | What happens |
 |---|---|
 | Input | Two-flit buffer; each TLP area is split in 2 clocks (32, 27 DW) |
-| Split | For each DW: NOP (dropped), local prefix (dropped, flagged), first DW of a TLP (size from it, §2.2.1.2) or part of the TLP in progress, which may have started in an earlier flit. NP and Cpl TLPs get an ordering stamp (Posted TLPs that arrived before them) |
+| Split | For each DW: NOP (dropped), local prefix (dropped, flagged), first DW of a TLP (size from it, §2.2.1.2) or part of the TLP in progress, which may have started in an earlier flit. Posted TLPs get the numbers of NP and Cpl TLPs that arrived before them (ordering, as in §4) |
 | Rings (`p6_tl_ring`) | One per class. The DW of each class are packed with a prefix count and written 32 per clock into 32 banks. Size = (headers + 3) × 8 DW + (data credits + 3) × 4 DW, rounded up to a power of 2 (the 3 is the credit-block slack, `refmodel/fc.py`) |
 | Receiver overflow | Equation 2-14 per credit type; flagged on `ev_rx_overflow` (behaviour after it is undefined, §2.6.1.2) |
-| Output order | Round robin (`p6_tl_arb`); a Non-Posted request or a completion leaves only after every older Posted TLP. Memory reads wait while `app_rx_np_ok` is low; config requests do not |
+| Output order | Round robin (`p6_tl_arb`); a Non-Posted request or a completion leaves only after every older Posted TLP. Memory reads wait while `app_rx_np_ok` is low; config requests do not. Every Non-Posted request waits while the queue for the core's own completions (4 entries in `p6_tl_tx`) is full, so that Posted requests and completions are always taken, also when nothing can be sent (§2.4.1) |
 | Checks and routing | §5.1. The header is decoded from the ring window, the TLP goes to the application, the config space (then a completion), a UR completion, or is dropped |
 | Credit release | `p6_tl_fc_rx`, when a TLP has left its ring: 1 header credit and its data credits, released as the sender's 4-credit blocks. The new CREDITS_ALLOCATED values go out in UpdateFC |
 
@@ -109,7 +109,7 @@ All signals are on PCLK. A TLP is one or more beats; the header is valid with th
 | Check | Result | Spec |
 |---|---|---|
 | Reserved Type encoding | Posted: dropped, UR. Non-Posted: UR completion. FC Type CPL: dropped, Unexpected Completion | 2.2.1.2 |
-| Payload larger than Max_Payload_Size | Malformed | 2.2.2 |
+| Payload larger than Max_Payload_Size Supported (512 bytes). Rx_MPS_Fixed is Set, so the Max_Payload_Size field limits only what we send | Malformed | 2.2.2, 7.5.3.3 |
 | Memory request crossing a 4 KB boundary | Malformed | 2.2.7 |
 | Byte enables: Length 1 with Last DW BE ≠ 0, or Length > 1 with a zero BE field | Malformed | 2.2.5 |
 | Cfg request with Length ≠ 1 | Malformed | 2.2.7.2 |
@@ -136,7 +136,7 @@ The registers are described in SystemRDL (`defs/regs/p6_cfg.rdl`) and generated 
 |---|---|---|
 | 00h–3Fh | Type 0 header | IDs (parameters), Command (MSE, BME, Parity Error Response, SERR# Enable, INTx Disable), Status (Capabilities List, error bits RW1C), Class Code, Header Type 00h, BAR0/1 = 64-bit prefetchable memory (2^`BAR0_BITS` bytes), BAR2 = 32-bit memory (2^`BAR2_BITS` bytes), BAR4 = 32-bit memory, 4 KB, for the MSI-X structures, BAR3, BAR5 and Expansion ROM not implemented, Capabilities Pointer 40h, Interrupt Pin 1 (INTA) |
 | 40h | Power Management Capability | Version 011b, D0 / D3hot only, No_Soft_Reset = 1, PowerState field: writes of D1 / D2 are discarded (§7.5.2.2). PME from D0 and D3hot. See [pm_arch.md](pm_arch.md) |
-| 50h | PCI Express Capability | Version 2, Endpoint, Flit Mode Supported; Device Capabilities (MPS 512 B, Extended Tag, Role-Based Error Reporting); Device Control / Status (MPS, MRRS, Extended Tag Enable, error enables and status); Link Capabilities / Status (Max Link Speed 64 GT/s, current speed, width); Device Capabilities 2 (10-bit tags, Completion Timeout Disable); Device Control 2 (10-Bit Tag Requester Enable, Completion Timeout Disable); Link Capabilities 2 (2.5, 32, 64 GT/s); Link Control 2 (Target Link Speed 64 GT/s, not used by the LTSSM yet); Link Status 2 (Flit Mode Status) |
+| 50h | PCI Express Capability | Version 2, Endpoint, Flit Mode Supported; Device Capabilities (MPS 512 B, Rx_MPS_Fixed, Extended Tag, Role-Based Error Reporting); Device Control / Status (MPS, MRRS, Extended Tag Enable, error enables and status); Link Capabilities / Status (Max Link Speed 64 GT/s, current speed, width); Device Capabilities 2 (10-bit tags, Completion Timeout Disable); Device Control 2 (10-Bit Tag Requester Enable, Completion Timeout Disable); Link Capabilities 2 (2.5, 32, 64 GT/s); Link Control 2 (Target Link Speed 64 GT/s, not used by the LTSSM yet); Link Status 2 (Flit Mode Status) |
 | 90h, B0h | MSI, MSI-X | [err_arch.md](err_arch.md) §7 |
 | 100h | Advanced Error Reporting | [err_arch.md](err_arch.md) §5 |
 | 160h–24Fh and later | Secondary PCI Express, Physical Layer 32 / 64 GT/s, Flit Logging, Device 3, Lane Margining | [err_arch.md](err_arch.md) §8 |
@@ -151,6 +151,8 @@ The registers are described in SystemRDL (`defs/regs/p6_cfg.rdl`) and generated 
 | `test_cfg` | RTL `p6_cfg` | Golden values written from §7.5 (not from the RDL): reset value of every DW of the 4 KB space, RW / RO / RW1C bits with every byte enable, BAR size masks, PowerState D1 / D2 discarded, status inputs, control outputs, Bus / Device Number capture |
 | `test_tl_fc` | RTL `p6_tl_fc_tx` | Gate output of all three classes compared with `refmodel.fc.SharedTx` every clock: scales 01b / 10b / 11b, infinite types, UpdateFC, Optimized_Update_FC, wrap-around; illegal InitFC and an UpdateFC with the wrong scale flagged |
 | `test_tl_tx` | RTL `p6_tl_tx` | Random application TLPs (8-, 10-, 14-bit Tags, 4 KB reads) and core completions: each TLP byte for byte as the Python builders make it, NOP rule, ≤ 8 TLPs per flit half, ordering, credits never exceeded (finite and infinite); one run with a reset in the middle of traffic, one with only 3-DW TLPs back to back (the 8-per-half rule acts in both halves) |
+| `test_tl_tx_bme` | RTL `p6_tl_tx` | Bus Master Enable cleared at every beat of a write: the write ends, completions still go, new requests wait |
+| `test_tl_overtake` | RTL `p6_tl_rx`, `p6_tl_tx` | A read or completion waits (application, credits) while 1 to 600 Posted TLPs pass it; it must still go afterwards. A completion of the core gets its turn while the application sends completions without a pause |
 | `test_tl_rx` | RTL `p6_tl_rx` | Dense random TLP streams packed by the Python model, with small credits so the rings wrap: every TLP to the right place with the right fields and payload, config requests and core completions, exact malformed / UR / message / prefix event counts, one error record per bad TLP with its header, every message rule, every Reserved Type and every unsupported request type, poisoned TLPs, ordering, all credits back at the end; a second test resets the block in the middle of traffic |
 | `test_core` | RTL `p6_core` ↔ VIP over PIPE | **First light:** enumeration (IDs, capability walk, PCI Express Capability, BAR sizing and assignment, MSE / BME), then random reads and writes to both BARs with a clean scoreboard (1,000 at x4 and x16, 300 at x1); error case (UR completions, malformed write dropped, traffic fine after); flit CRC errors both ways (Nak and replay under the TLP traffic); back-pressure case (slow application, small credits on both sides). M8: three Recoveries (VIP, DUT, VIP) during 1,000 random reads and writes, nothing lost and no credit error; Hot Reset from the Root Port after traffic: in Hot Reset MSE, BME, Bus / Device Number, LinkUp and DL_Up are 0, then the Link trains again, the Root Complex enumerates again (same BARs) and a new random read / write run is checked. The same reads and writes after training to 32 and 64 GT/s with equalization: CRC errors both ways (x4), and first bit errors at 1e-4 with bursts at 64 GT/s (x4, x16) |
 
@@ -169,9 +171,12 @@ The TL block tests and the core tests are built with `P6_CHECKS` defined and `--
 | Job | Proves | Result |
 |---|---|---|
 | `p6_tl_arb` | One grant at a time, only to a request, a request is always served, a requesting class waits at most N − 1 grants | k-induction |
-| `p6_tl_fc_tx` | Consumed never passes the limit (Equation 2-8), consumed = all charges modulo the Field Size, charges are whole blocks of 4, infinite types never count; for every scale | k-induction |
-| `p6_tl_fc_rx` | Released credits are whole blocks of 4, released − freed = the unused part of the last block (0..3), CREDITS_ALLOCATED = advertised + released modulo the Field Size | k-induction |
+| `p6_tl_fc_tx` | Consumed never passes the limit (Equation 2-8), consumed = all charges modulo the Field Size, charges are whole blocks of 4, infinite types never count; for every scale; the gate opens exactly when the credits are there, for the TLP at the head and for the largest one; the limit is the value last received for its type; a wrong scale is reported and changes nothing | k-induction |
+| `p6_tl_fc_rx` | Released credits are whole blocks of 4, released − freed = the unused part of the last block (0..3), CREDITS_ALLOCATED = advertised + released modulo the Field Size; Receiver Overflow is reported exactly when more credits arrive than the sender had | k-induction |
 | `p6_tl_ring` | Level never above the depth; a DW written at any position is in memory and at its place in the read window, unchanged, until popped (32 entries, 2-bit data, 16 DW written and 8 read per clock, half the real size: every data bit and bank is handled alike) | k-induction |
+| `p6_tl_order` | `p6_tl_tx`, `p6_tl_rx`: a waiting Non-Posted request or Completion leaves only when no older Posted TLP waits, and is not held back when none does, for any number of Posted TLPs that pass it (one entry followed, 4 entries per class; in `p6_tl_rx` the rings are cut away: that their head is the oldest TLP is assumed) | k-induction |
+| `p6_tl_rx_accept` | Output of `p6_tl_rx`: a Posted Request, or a Completion that ordering allows, is taken after at most two other TLPs; it never waits until a completion of the core can be sent; each TLP ends (rings, parser and credit counters cut away) | k-induction |
+| `p6_tl_cpl_track` | One entry of the 256, chosen freely: a read stays until its last byte, an error status or a timeout, and ends once; the bytes add up; a completion counts only for a read that is out; the timeout comes after 44 turns of the 1 ms counter and always comes | k-induction |
 
 ## 8. Gaps
 

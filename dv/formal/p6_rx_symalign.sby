@@ -1,5 +1,6 @@
 # Symbol aligner (p6_rx_symalign): buffer bounds, and no loss / no reordering of symbols while no
 # Ordered Set is aligned or removed (one arbitrary symbol tracked). Full proof by k-induction.
+# LIMIT: the data is followed only up to the first K symbol. Damaged symbols inside flits: p6_rx_flit_pos.sby.
 [tasks]
 prove
 
@@ -13,6 +14,7 @@ smtbmc bitwuzla
 [script]
 plugin -i slang
 read_slang -D FORMAL p6_mac_pkg.sv p6_rx_symalign.sv --top p6_rx_symalign
+setundef -undriven -anyseq
 prep -top p6_rx_symalign
 
 [files]

@@ -1,0 +1,78 @@
+# Flow Control Update timeout in p6_link: only in L0, 200 to 300 us after the last DLLP, Optimized_Update_FC or entry to L0 at
+# every rate, off only with infinite credits for all three classes, and it always comes. The MAC, the flit layer and the
+# Data Link Layer are cut away (outputs free). Proof by k-induction.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 2
+cover: mode cover
+cover: depth 60
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang --blackboxed-module p6_mac --blackboxed-module p6_flit_link --blackboxed-module p6_dll --blackboxed-module p6_rst_sync --blackboxed-module p6_idle_flit --max-constexpr-steps 200000000 -D P6_F_LINK_FC -G NUM_LANES=1 p6_sync_2ff.sv p6_rst_sync.sv p6_fifo_sync.sv p6_fifo_async.sv p6_gf256_pkg.sv p6_fec_pkg.sv p6_flit_crc.sv p6_fec_enc.sv p6_fec_dec.sv p6_8b10b_pkg.sv p6_enc_8b10b.sv p6_dec_8b10b.sv p6_scrambler.sv p6_fields_pkg.sv p6_link_regs_pkg.sv p6_mac_pkg.sv p6_rx_align.sv p6_rx_symalign.sv p6_rx_ts_parse.sv p6_rx_skp_drop.sv p6_rx_lane.sv p6_rx_deskew.sv p6_rx_data.sv p6_idle_flit.sv p6_tx.sv p6_pam4_enc.sv p6_tx64.sv p6_pam4_dec.sv p6_rx64_lane.sv p6_tx32.sv p6_rx32_lane.sv p6_rx_hs.sv p6_ts_map.sv p6_pipe_ctrl.sv p6_msgbus.sv p6_eq_bus.sv p6_eq.sv p6_l0p.sv p6_ltssm.sv p6_mac.sv p6_flit_pkg.sv p6_flit_rx_buf.sv p6_flit_link.sv p6_dll.sv p6_link.sv --top p6_link
+hierarchy -top p6_link
+delete t:p6_mac
+delete t:p6_flit_link
+delete t:p6_dll
+delete t:p6_rst_sync
+delete t:p6_idle_flit
+proc
+flatten
+setundef -undriven -anyseq
+delete -output w:*
+prep -top p6_link
+opt_clean -purge
+
+[files]
+../../rtl/ctrl/common/p6_sync_2ff.sv
+../../rtl/ctrl/common/p6_rst_sync.sv
+../../rtl/ctrl/common/p6_fifo_sync.sv
+../../rtl/ctrl/common/p6_fifo_async.sv
+../../rtl/ctrl/flit/p6_gf256_pkg.sv
+../../rtl/ctrl/flit/p6_fec_pkg.sv
+../../rtl/ctrl/flit/p6_flit_crc.sv
+../../rtl/ctrl/flit/p6_fec_enc.sv
+../../rtl/ctrl/flit/p6_fec_dec.sv
+../../rtl/ctrl/mac/p6_8b10b_pkg.sv
+../../rtl/ctrl/mac/p6_enc_8b10b.sv
+../../rtl/ctrl/mac/p6_dec_8b10b.sv
+../../rtl/ctrl/mac/p6_scrambler.sv
+../../rtl/ctrl/common/p6_fields_pkg.sv
+../../rtl/ctrl/err/p6_link_regs_pkg.sv
+../../rtl/ctrl/mac/p6_mac_pkg.sv
+../../rtl/ctrl/mac/p6_rx_align.sv
+../../rtl/ctrl/mac/p6_rx_symalign.sv
+../../rtl/ctrl/mac/p6_rx_ts_parse.sv
+../../rtl/ctrl/mac/p6_rx_skp_drop.sv
+../../rtl/ctrl/mac/p6_rx_lane.sv
+../../rtl/ctrl/mac/p6_rx_deskew.sv
+../../rtl/ctrl/mac/p6_rx_data.sv
+../../rtl/ctrl/mac/p6_idle_flit.sv
+../../rtl/ctrl/mac/p6_tx.sv
+../../rtl/ctrl/mac/p6_pam4_enc.sv
+../../rtl/ctrl/mac/p6_tx64.sv
+../../rtl/ctrl/mac/p6_pam4_dec.sv
+../../rtl/ctrl/mac/p6_rx64_lane.sv
+../../rtl/ctrl/mac/p6_tx32.sv
+../../rtl/ctrl/mac/p6_rx32_lane.sv
+../../rtl/ctrl/mac/p6_rx_hs.sv
+../../rtl/ctrl/mac/p6_ts_map.sv
+../../rtl/ctrl/mac/p6_pipe_ctrl.sv
+../../rtl/ctrl/mac/p6_msgbus.sv
+../../rtl/ctrl/mac/p6_eq_bus.sv
+../../rtl/ctrl/mac/p6_eq.sv
+../../rtl/ctrl/mac/p6_l0p.sv
+../../rtl/ctrl/mac/p6_ltssm.sv
+../../rtl/ctrl/mac/p6_mac.sv
+../../rtl/ctrl/flit/p6_flit_pkg.sv
+../../rtl/ctrl/flit/p6_flit_rx_buf.sv
+../../rtl/ctrl/flit/p6_flit_link.sv
+../../rtl/ctrl/dll/p6_dll.sv
+../../rtl/ctrl/top/p6_link.sv

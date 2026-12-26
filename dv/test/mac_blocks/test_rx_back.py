@@ -10,6 +10,8 @@
                 way a transmitter sends them (TS, removed SKP, flits striped over the logical lanes,
                 scrambled), at x1/x2/x4 with a random lane order. Every flit must come out byte for
                 byte, IDLE Flits flagged, a flit cut by an Ordered Set reported; Non-Flit Idle data.
+                rx_data_pair: x1 in L0 at 2.5 GT/s, two damaged symbols side by side look like an Ordered Set, at every
+                word of a flit: never fewer events (flit_valid_o, lost_o) than flits, and always a lost_o.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ def src_word(t: int, lane: int, marker: bool) -> list[int]:
 async def deskew_random(dut):
     rng = random.Random(cocotb.RANDOM_SEED)
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
-    for s in ("clear_i", "mask_i", "valid_i", "word_i", "stamp_i", "skp_i", "marker_i"):
+    for s in ("clear_i", "mask_i", "valid_i", "word_i", "stamp_i", "skp_i", "marker_i", "stream_i"):
         getattr(dut, s).value = 0
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 3)
@@ -88,17 +90,23 @@ async def deskew_random(dut):
         dut.clear_i.value = 0
         outputs.clear()
         start_mis = misaligns[0]
+        false_marks = 0
         # word t's last symbol arrives on lane l at symbol time 8t + 7 + skew; the lane delivers it in
         # the first word slot after that, on even cycles. The slipping lane's skew goes from 0 to 5
         # symbol times halfway (still within LRX-SKEW): it delivers one word twice
         for c in range(2 * (nwords + 3)):
             await FallingEdge(dut.clk)
             valid = words = stamps = markers = 0
+            # Data Stream (phase 1, second half): a flit that looks like a TS on one lane must not end the alignment
+            stream = pi == 1 and c // 2 > nwords // 2 + 8
+            dut.stream_i.value = int(stream)
             for l in range(NL):
                 sk = 5 if l == slip and c // 2 >= nwords // 2 else skew[l]
                 t = c // 2 - int(sk > 0)
                 if c % 2 == 0 and first[l] <= t < nwords and not (stop == l and t > nwords // 2):
                     marker = (t // 2) % 8 < 6 and t % 2 == 0       # TS pairs, then data words
+                    if stream and l == 1 and not marker and rng.random() < 0.2:
+                        marker, false_marks = True, false_marks + 1
                     valid |= 1 << l
                     words |= word_val(src_word(t, l, marker)) << (80 * l)
                     stamps |= ((8 * t + 7 + sk) & 0x7F) << (7 * l)
@@ -112,6 +120,8 @@ async def deskew_random(dut):
         lanes = [l for l in range(NL) if mask >> l & 1]
         if slip is not None:
             assert misaligns[0] > start_mis, "skew change not detected"
+        if pi == 1:
+            assert false_marks > 10 and misaligns[0] == start_mis, "alignment lost by a false marker"
         if stop is not None:
             assert misaligns[0] > start_mis, "stopped lane: FIFO full not reported"
             continue
@@ -280,6 +290,60 @@ async def rx_data_random(dut):
     dut._log.info("checked %d flits and %d Non-Flit words", checked, n_zero + n_bad)
 
 
+@cocotb.test()
+async def rx_data_pair(dut):
+    rng = random.Random(cocotb.RANDOM_SEED)
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    for s in ("valid_i", "word_i", "skp_i", "plain_i", "logical_i", "wlog2_i"):
+        getattr(dut, s).value = 0
+    dut.idle_tail_i.value = int.from_bytes(IDLE_FLIT[242:], "little")
+    dut.mask_i.value = dut.flit_mode_i.value = dut.stream_i.value = 1
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 3)
+    dut.rst_n.value = 1
+    tx = TxModel(1, [0] + [NL - 1] * (NL - 1))
+    ev = dict(flit=0, lost=0)
+
+    async def send(words):
+        for syms, skp in words:
+            await FallingEdge(dut.clk)
+            dut.valid_i.value, dut.word_i.value, dut.skp_i.value = 1, word_val(syms[0]), skp
+            await FallingEdge(dut.clk)
+            dut.valid_i.value = 0
+
+    async def watch():
+        while True:
+            await RisingEdge(dut.clk)
+            await Timer(1, unit="ps")
+            both = int(dut.flit_valid_o.value), int(dut.lost_o.value)
+            assert both != (1, 1), "flit_valid_o and lost_o in one clock: only one is counted"
+            ev["flit"] += both[0]
+            ev["lost"] += both[1]
+
+    cocotb.start_soon(watch())
+    n = 3                                        # flits between two SKP Ordered Sets
+    for second in (PAD, K | 0x7C, COM):          # K28.3: IDL
+        for at in range(1, 32):
+            words = []
+            tx.skp()
+            for _ in range(n):
+                words += tx.data_words(rng.randbytes(256))
+            words[0] = (words[0][0], 1)
+            words[at][0][0][:2] = [COM, second]
+            start = dict(ev)
+            await send(words)
+            tx.skp()                             # the next SKP Ordered Set ends what is left of a flit
+            (last,) = tx.data_words(bytes(256), 1)
+            await send([(last[0], 1)])
+            await ClockCycles(dut.clk, 3)
+            flits, lost = ev["flit"] - start["flit"], ev["lost"] - start["lost"]
+            # the word after this Ordered Set is the first of a flit that is not complete: cut by the next round
+            lost -= start.get("open", 0)
+            assert flits + lost >= n and lost >= 1, \
+                f"COM and {second:x} in word {at}: {n} flits sent, {flits} given out and {lost} reported lost"
+            ev["open"] = 1
+
+
 def test_deskew():
     run_cocotb(filelist="dv/test/mac_blocks/deskew.f", toplevel="p6_rx_deskew", parameters={"NL": NL},
                test_module="dv.test.mac_blocks.test_rx_back", testcase="deskew_random", expect_tests=1)
@@ -288,3 +352,8 @@ def test_deskew():
 def test_rx_data():
     run_cocotb(filelist="dv/test/mac_blocks/rx_data.f", toplevel="p6_rx_data", parameters={"NL": NL},
                test_module="dv.test.mac_blocks.test_rx_back", testcase="rx_data_random", expect_tests=1)
+
+
+def test_rx_data_pair():
+    run_cocotb(filelist="dv/test/mac_blocks/rx_data.f", toplevel="p6_rx_data", parameters={"NL": NL},
+               test_module="dv.test.mac_blocks.test_rx_back", testcase="rx_data_pair", expect_tests=1)

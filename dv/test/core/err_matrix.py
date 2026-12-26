@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from cocotb.triggers import ClockCycles, RisingEdge
 
+from dv.vip.link.lane import DEC_TX
 from dv.vip.tl.rc import CPL_SC, CPL_UR, Request
 from refmodel import fields
 from refmodel import flit as flitmodel
@@ -266,27 +267,40 @@ class ErrMatrix:
         self.results.setdefault(name, []).append(self.expect)
 
     async def _symbol_error(self) -> None:
-        """One flipped bit on a Lane at 2.5 GT/s in L0: in Flit Mode the bad Symbol goes to the FEC, which corrects it; it
+        """One flipped bit in a Symbol inside a flit at 2.5 GT/s in L0 (an invalid code): in Flit Mode the bad Symbol goes to the FEC, which corrects it; it
         is a reported Receiver Error in Non-Flit Mode only (§4.2.1.1.3). No status, no Message, no Recovery."""
         t, rc = self.t, self.rc
         await t._run_seq(self._program(Aer(cor_mask=0x31C0, cere=True)), 400_000)
         rc.messages.clear()
-        wires = t.env.channel.wire_ba[:4]
-        n, rec = sum(w.bit_errors for w in wires), t.env.vip.partner.stats["recoveries"]
-        cerr = 0
-        for w in wires * 4:                     # not every flipped bit gives a Symbol that is in neither column
-            w.flip_once = True
+        vip = t.env.vip.partner
+        rec, cerr, flips = vip.stats["recoveries"], 0, 0
+
+        def flip(kind, pos, lane, code, rd):
+            """Inside a flit, away from its ends, and only a bit that makes an invalid code of the Symbol."""
+            nonlocal flips, armed
+            if not armed or kind != "DATA" or not 8 <= pos < 56:
+                return 0
+            bad = [k for k in range(10) if (code ^ 1 << k, 1) not in DEC_TX and (code ^ 1 << k, -1) not in DEC_TX]
+            if not bad:
+                return 0
+            armed, flips = False, flips + 1
+            return 1 << t.rng.choice(bad)
+        armed = False
+        vip.sym_error = flip
+        for _ in range(16):
+            armed = True
             for _ in range(400):
                 await RisingEdge(t.dut.pclk)
                 cerr += int(t.dut.u_link.u_mac.rx_code_err.value)
-        assert sum(w.bit_errors for w in wires) == n + 16 and cerr >= 3, cerr
+        vip.sym_error = None
+        assert flips == 16 and cerr >= 16, (flips, cerr)
         got = []
 
         def seq():
             got.append((yield rc.cfg_rd(0x110)).dw)
             got.append((yield rc.cfg_rd(0x58)).dw >> 16 & 0xF)
         await t._run_seq(seq(), 400_000)
-        assert got == [0, 0] and not rc.messages and t.env.vip.partner.stats["recoveries"] == rec, (got, rc.messages)
+        assert got == [0, 0] and not rc.messages and vip.stats["recoveries"] == rec, (got, rc.messages)
 
     async def run(self, part: str) -> None:
         if part == "link":

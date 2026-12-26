@@ -1,0 +1,34 @@
+# Eye monitor (p6_phy_eye_mon): a measurement takes exactly 2^len blocks and always ends, also when it was started again in
+# the middle; no sum overflows for any length and any input; every block counts for the smallest distances; the results
+# stay until the next start. Proof by k-induction. The sums over 8 symbols are a black box there (stubs/p6_phy_eye8.sv);
+# task eye8 proves the ranges assumed for it on the real block.
+[tasks]
+prove
+eye8
+cover
+
+[options]
+~cover: mode prove
+prove: depth 3
+eye8: depth 2
+cover: mode cover
+cover: depth 16
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+~eye8: read_slang -D FORMAL stub_eye8.sv p6_phy_eye_mon.sv --top p6_phy_eye_mon
+~eye8: hierarchy -top p6_phy_eye_mon
+~eye8: proc
+~eye8: setundef -undriven -anyseq
+~eye8: prep -top p6_phy_eye_mon
+eye8: read_slang -D FORMAL p6_phy_mul.sv p6_phy_eye8.sv --top p6_phy_eye8
+eye8: prep -top p6_phy_eye8
+
+[files]
+stub_eye8.sv stubs/p6_phy_eye8.sv
+../../phy/rtl/dsp/p6_phy_mul.sv
+../../phy/rtl/adapt/p6_phy_eye8.sv
+../../phy/rtl/adapt/p6_phy_eye_mon.sv

@@ -8,6 +8,7 @@ rtl/ctrl/mac/p6_mac_pkg.sv
 rtl/ctrl/mac/p6_rx_align.sv
 rtl/ctrl/mac/p6_rx_symalign.sv
 rtl/ctrl/mac/p6_rx_ts_parse.sv
+rtl/ctrl/mac/p6_rx_skp_drop.sv
 rtl/ctrl/mac/p6_rx_lane.sv
 rtl/ctrl/mac/p6_rx_deskew.sv
 rtl/ctrl/mac/p6_rx_data.sv

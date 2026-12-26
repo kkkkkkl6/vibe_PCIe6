@@ -46,6 +46,7 @@ module p6_phy #(
     output logic        [NL-1:0][5:0]       rx_phase_o,
     output logic        [NL-1:0][5:0]       rx_vga_o,
     output logic        [NL-1:0][3:0]       rx_ctle_o,
+    output logic signed [NL-1:0][7:0]       rx_offset_o,
 
     // registers
     input  logic            csr_clk,
@@ -59,7 +60,8 @@ module p6_phy #(
     output logic            err_o                       // pulse: the MAC broke a rule of the PIPE interface
 );
 
-  logic prst_n, csr_rst_n, dp_rst_n, p0, new_rate, limits_go, cal_go, abort, ctl_err, p2;
+  logic prst_n, csr_rst_n, dp_rst_n, p0, new_rate, limits_go, cal_go, ctl_err, p2;
+  logic [NL-1:0] abort;
   logic [NL-1:0] bus_busy, cal_done, cal_got_q, lane_err, csr_ack;
   logic [NL-1:0][31:0] csr_rdata;
   logic all_cal, waiting_q;
@@ -136,7 +138,7 @@ module p6_phy #(
         .new_rate_i     (new_rate),
         .limits_go_i    (limits_go),
         .cal_go_i       (cal_go),
-        .abort_i        (abort),
+        .abort_i        (abort[l]),
         .cal_done_o     (cal_done[l]),
         .bus_busy_o     (bus_busy[l]),
         .err_o          (lane_err[l]),
@@ -160,6 +162,7 @@ module p6_phy #(
         .rx_phase_o     (rx_phase_o[l]),
         .rx_vga_o       (rx_vga_o[l]),
         .rx_ctle_o      (rx_ctle_o[l]),
+        .rx_offset_o    (rx_offset_o[l]),
         .csr_clk        (csr_clk),
         .csr_rst_n      (csr_rst_n),
         .csr_req_i      (csr_req_i && sel),

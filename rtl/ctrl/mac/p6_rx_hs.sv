@@ -4,7 +4,8 @@
 // The Lane receivers give Ordered Set events and TS per Lane, and decoded words without the SKP Ordered
 // Sets. Deskew uses the first word after an EIEOS (§4.2.5.12: allowed with 128b/130b and 1b/1b). Lane-to-Lane skew is at most
 // 5 ns (LRX-SKEW, Table 8-11): 20 symbol times at 32 GT/s, 40 at 64 GT/s. EIEOS markers are at least 512
-// symbol times apart (32 TS, §4.2.5.3), so heads at most 48 apart belong to the same EIEOS.
+// symbol times apart (32 TS, §4.2.5.3), so heads at most 96 apart belong to the same EIEOS: the skew, and what the
+// recovered clocks add, which start one by one and cross into PCLK on their own.
 // rate64_i, mask_i, logical_i and wlog2_i change only while the Lanes are idle. With L0p the Data Stream may use fewer
 // Lanes than mask_i: act_o, wl_o (see p6_rx_deskew).
 module p6_rx_hs
@@ -17,6 +18,7 @@ module p6_rx_hs
     input  logic                    rate64_i,     // 1: 64 GT/s, 0: 32 GT/s
     input  logic [NL-1:0]           valid_i,
     input  logic [NL-1:0][63:0]     word_i,
+    input  logic [NL-1:0]           mark_i,      // 64 GT/s: a SKP Ordered Set was shortened in this word
     input  logic [NL-1:0]           idle_i,
     input  logic [NL-1:0]           precode_i,
     // configured Link
@@ -36,6 +38,7 @@ module p6_rx_hs
     output logic [NL-1:0]           act_o,
     output logic [2:0]              wl_o,
     output logic                    l0p_err_o,
+    output logic                    stream_end_o, // pulse: the Data Stream is over without an EIOS
     // per Lane
     output logic [NL-1:0]           aligned_o,
     output logic [NL-1:0]           stream_o,
@@ -58,6 +61,7 @@ module p6_rx_hs
   logic [NL-1:0] w_valid, w_marker;
   sym_t [NL-1:0][7:0] w_word;
   logic [NL-1:0][10:0] w_stamp;
+  logic [NL-1:0][2:0] w_len;
   logic [NL-1:0] w_first, w_eios, w_sds;
   logic [NL-1:0] act;
   logic [2:0] wl;
@@ -69,6 +73,8 @@ module p6_rx_hs
     logic [1:0] al, st, tv, ee, ei, fe, ov, om, of, oe, sd;
     sym_t [1:0][7:0] ow;
     logic [1:0][10:0] os;
+    logic [2:0] len;
+    assign w_len[l] = rate64_i ? len : 3'd0;
     assign seed = LANE_SEEDS[logical_i[l][2:0]];
 
     /* verilator lint_off PINCONNECTEMPTY */
@@ -104,6 +110,7 @@ module p6_rx_hs
         .rst_n        (rst_n),
         .valid_i      (valid_i[l] && rate64_i),
         .word_i       (word_i[l]),
+        .mark_i       (mark_i[l]),
         .idle_i       (idle_i[l] || !rate64_i),
         .precode_i    (precode_i[l]),
         .seed_i       (seed),
@@ -123,6 +130,7 @@ module p6_rx_hs
         .out_o        (ow[1]),
         .out_marker_o (om[1]),
         .out_first_o  (of[1]),
+        .out_len_o    (len),
         .out_eios_o   (oe[1]),
         .out_stamp_o  (os[1])
     );
@@ -152,11 +160,12 @@ module p6_rx_hs
       .D    (16),
       .SW   (11),
       .L0P  (1'b1),
-      .LIMIT(48)
+      .LIMIT(96)
   ) u_deskew (
       .clk       (clk),
       .rst_n     (rst_n),
       .clear_i   (clear_i),
+      .stream_i  (1'b0),
       .mask_i    (mask_i),
       .valid_i   (w_valid),
       .word_i    (w_word),
@@ -166,6 +175,7 @@ module p6_rx_hs
       .logical_i (logical_i),
       .wlog2_i   (wlog2_i),
       .first_i   (w_first),
+      .len_i     (w_len),
       .eios_i    (w_eios),
       .sds_i     (w_sds),
       .dn_ok_i   (dn_ok_i),
@@ -175,6 +185,7 @@ module p6_rx_hs
       .act_o     (act),
       .wl_o      (wl),
       .l0p_err_o (l0p_err_o),
+      .stream_end_o(stream_end_o),
       .valid_o   (dk_valid),
       .word_o    (dk_word),
       .skp_o     (),
@@ -192,6 +203,7 @@ module p6_rx_hs
       .word_i      (dk_word),
       .skp_i       (1'b0),
       .plain_i     (1'b1),
+      .stream_i    (1'b0),
       .mask_i      (act),
       .logical_i   (logical_i),
       .wlog2_i     (wl),
@@ -202,6 +214,7 @@ module p6_rx_hs
       .idle_flit_o (idle_flit_o),
       .bad_flit_o  (bad_flit_o),
       .cut_o       (cut_o),
+      .lost_o      (),
       .idle_word_o (),
       .data_err_o  ()
   );

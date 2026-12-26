@@ -45,6 +45,7 @@ TxData (PCLK) ─► p6_phy_tx_gearbox ─► p6_phy_pcs_tx ─► p6_phy_tx_ffe
 | Output | 8-bit signed code, −72 .. +72, exact |
 | Idle symbols | Own code 0; value 0 for their neighbors |
 | New coefficients | Used from the next whole block |
+| Coefficients after a rate change | The old ones may stay for up to about 20 ns after `PhyStatus` rises at 2.5 GT/s (before `PhyStatus` or with it at 32 and 64 GT/s). Never visible: the MAC keeps `TxElecIdle` = 1 until it has sampled `PhyStatus` (PIPE 7.1 §8.4.1), so the transmitter sees the end of Electrical Idle 2 PCLKs = 32 ns after that at the earliest |
 | Latency | 2 DSP clocks |
 
 ## 4. Channel model
@@ -80,7 +81,8 @@ All knobs may change during a simulation. Each Lane has its own random numbers, 
 | No errors on the clean channel, 3 rates | `clean_no_errors` |
 | Error rate with Gaussian noise against the formula: PAM4 1e-1 to 1e-4, NRZ 1e-2 and 1e-3 | `noise_follows_theory` |
 | Each knob: measured, or by its exact effect | The other cases |
-| Unpacker: no overflow, every unit leaves once, unchanged, in order (k-induction) | `dv/formal/p6_phy_tx_unpack.sby` |
+| Unpacker: no overflow, every unit leaves once, unchanged, in order; it starts and goes on as soon as enough units are there, and `underflow_o` for exactly the missing ones (k-induction) | `dv/formal/p6_phy_tx_unpack.sby` |
+| Whole gearbox, three rates, any clock ratio: every bit of `TxData` comes out once at its place with its Electrical Idle flag; `overflow_o` for exactly the words not taken (k-induction). Not proven: that the clocks of the table never cause an overflow | `dv/formal/p6_phy_tx_gearbox.sby` |
 
 ## 7. Not built yet
 

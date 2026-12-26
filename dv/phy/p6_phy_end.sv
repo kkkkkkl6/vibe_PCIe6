@@ -50,6 +50,7 @@ module p6_phy_end (
     input  logic        far_same_i,          // the far end sends at our rate
     input  real         far_ppm_i,
     output logic [ 3:0] ctle_o,
+    input  real         adc_off_i,           // volts
     input  logic        receiver_i           // a receiver is on the wire (receiver detection)
 );
 
@@ -59,6 +60,7 @@ module p6_phy_end (
   logic signed [31:0][5:0] codes;
   logic [31:0] edge_neg;
   logic [5:0] phase_code, vga;
+  logic signed [7:0] offset;
   logic rx_clk, sig, det_go, det_done_q;
   logic [4:0] det_cnt_q;
   real ui_ps;
@@ -142,6 +144,7 @@ module p6_phy_end (
       .rx_phase_o         (phase_code),
       .rx_vga_o           (vga),
       .rx_ctle_o          (ctle_o),
+      .rx_offset_o        (offset),
       .csr_clk            (csr_clk),
       .csr_req_i          (csr_req_i),
       .csr_wr_i           (csr_wr_i),
@@ -168,7 +171,8 @@ module p6_phy_end (
       .start_i     (start_i),
       .phase_code_i(phase_code),
       .vga_i       (vga),
-      .off_i       (0.0),
+      .off_i       (adc_off_i),
+      .trim_i      (offset),
       .clk_o       (rx_dsp_clk_o),
       .t_o         (rx_t_o),
       .v_i         (rx_v_i),

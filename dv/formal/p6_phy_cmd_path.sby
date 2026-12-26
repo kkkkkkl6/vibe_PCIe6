@@ -1,0 +1,39 @@
+# Commands of the firmware to PCLK and the requests of the MAC (p6_phy_cmd, p6_phy_snapshot, p6_phy_events), with any
+# ratio of the two clocks: every command arrives once, with its value; open_o is 0 only when it has arrived; a request is
+# answered once and never shown again after its answer. A training is completed only by its own answer: a stale one leaves
+# it open (fewer than 4096 starts in between, see the top). Proof by k-induction, for calibration and for receiver
+# training; the cover tasks run a request and its answer, and a stale answer before it. Metastability itself is not modeled (each crossing bit has two flops).
+[tasks]
+cal
+train
+cover cov
+traincover cov
+
+[options]
+~cov: mode prove
+~cov: depth 34
+cov: mode cover
+cov: depth 90
+multiclock on
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+read -formal p6_sync_2ff.sv p6_phy_snapshot.sv p6_phy_cmd.sv p6_phy_events.sv p6_phy_cmd_path.sv
+train: chparam -set TRAIN 1 p6_phy_cmd_path
+traincover: chparam -set TRAIN 1 p6_phy_cmd_path
+hierarchy -top p6_phy_cmd_path
+proc
+flatten
+connect -nounset -set f_hold1 \u_to_pclk.hold_q
+connect -nounset -set f_hold2 \u_from_pclk.hold_q
+connect -nounset -set f_wait \u_cmd.wait_q
+prep -top p6_phy_cmd_path
+
+[files]
+p6_phy_cmd_path.sv
+../../rtl/ctrl/common/p6_sync_2ff.sv
+../../phy/rtl/csr/p6_phy_snapshot.sv
+../../phy/rtl/csr/p6_phy_cmd.sv
+../../phy/rtl/csr/p6_phy_events.sv

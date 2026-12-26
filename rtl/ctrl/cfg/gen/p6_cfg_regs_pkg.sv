@@ -115,6 +115,8 @@ package p6_cfg_regs_pkg;
     } p6_cfg_regs__linkcap2__in_t;
 
     typedef struct {
+        ro_hw__in_t retimer;
+        ro_hw__in_t two_retimers;
         ro_hw__in_t flit_mode_status;
     } p6_cfg_regs__linkctl2__in_t;
 

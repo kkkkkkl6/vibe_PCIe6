@@ -1,0 +1,25 @@
+# Flit error log and counters (p6_flit_log, 2 Lanes, the real log depth of 4): an entry stays unchanged, in order, with the errors
+# of the 5 flits after it, until software takes it; a full log keeps what it has; the counters move by one and never wrap;
+# the leaky bucket leaks exactly when a period of Table 7-95 is over, with any rate and width; a rate change starts a new
+# full period and never steps down. Proof by k-induction.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 3
+cover: mode cover
+cover: depth 24
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL -D P6_CHECKS -G NL=2 p6_link_regs_pkg.sv p6_flit_log.sv --top p6_flit_log
+prep -top p6_flit_log
+
+[files]
+../../rtl/ctrl/err/p6_link_regs_pkg.sv
+../../rtl/ctrl/err/p6_flit_log.sv

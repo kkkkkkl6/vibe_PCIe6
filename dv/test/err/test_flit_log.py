@@ -3,6 +3,8 @@
 Flits are made and damaged with refmodel.flit_fec, whose decoder gives the FEC result the RTL block would see.
 log_random   Flit Error Log: entries, offsets, errors in the five flits after, More Entries, a full log, software reading
 counter      Flit Error Counter: events, trigger, saturation, and the exact leak period at each rate and width
+leak_new_rate  the counter stays on over a change of the link rate: the leak rate is that of the new rate at once (Table 7-95),
+             with a new period from the change on (err_arch.md §8)
 fber         FBER counters: flits, invalid flits, corrected bits per physical Lane with Lane reversal and granularity
 """
 
@@ -206,6 +208,39 @@ async def counter(dut):
 
 
 @cocotb.test(timeout_time=5, timeout_unit="ms")
+async def leak_new_rate(dut):
+    cocotb.start_soon(Clock(dut.clk, 1, unit="ns").start())
+    t = Tb(dut)
+    period = 15625 / t.nl                                          # 64 GT/s, clocks of 1 ns
+    bad = t.flit("bad")[0]
+    for slow in (0, 4):                                            # 2.5 and 32 GT/s: no leak in the time of this test
+        await t.start(rate=slow)
+        dut.ctl_i.value = ctl(cnt_en=1)
+        for k in range(2):                                         # to 64 GT/s twice, the second time in mid-period
+            await ClockCycles(dut.clk, int(3.4 * period))          # more than one period of 64 GT/s
+            await FallingEdge(dut.clk)
+            n0 = t.sts()["cnt"]
+            for _ in range(20):
+                await t.put(bad)
+            assert t.sts()["cnt"] == n0 + 20, "leak at the slow rate"
+            dut.rate_i.value = 5
+            last, times = n0 + 20, []
+            for c in range(1, int(3.5 * period)):
+                await FallingEdge(dut.clk)
+                now = t.sts()["cnt"]
+                assert now in (last, last - 1), (slow, c, last, now)
+                if now != last:
+                    times.append(c)
+                last = now
+            gaps = [b - a for a, b in zip([0, *times], times)]
+            assert len(times) == 3 and all(abs(g - period) <= 5 for g in gaps), (slow, k, times)
+            dut.rate_i.value = slow                                # in the middle of a period: no event from the change
+            await FallingEdge(dut.clk)
+            await FallingEdge(dut.clk)
+            assert t.sts()["cnt"] == last
+
+
+@cocotb.test(timeout_time=5, timeout_unit="ms")
 async def fber(dut):
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
     t = Tb(dut)
@@ -243,5 +278,5 @@ async def fber(dut):
 @pytest.mark.parametrize("nl", [1, 4, 16])
 def test_flit_log(nl):
     run_cocotb(filelist="rtl/ctrl/err/err.f", toplevel="p6_flit_log", test_module="dv.test.err.test_flit_log",
-               build_name=f"p6_flit_log_{nl}", parameters={"NL": nl}, expect_tests=3, defines={"P6_CHECKS": 1},
+               build_name=f"p6_flit_log_{nl}", parameters={"NL": nl}, expect_tests=4, defines={"P6_CHECKS": 1},
                build_args=["--assert"], extra_env={"LOG_NL": str(nl), "LOG_SEED": os.environ.get("SEED", "1")})

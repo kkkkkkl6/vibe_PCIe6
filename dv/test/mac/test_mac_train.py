@@ -12,6 +12,12 @@ M8 cases add an action once L0 is reached: Recovery started by the VIP (TS1 in L
 (retrain input), or a Hot Reset directed by whichever end is the Downstream Port. Both ends must
 pass Recovery.RcvrLock / RcvrCfg / Idle (and Hot Reset, Detect, a new training) and come back to
 L0 with the same checks (§4.2.7.4, §4.2.7.11).
+Action false_eieos: on one Lane a SKP Ordered Set looks like an EIEOS (32 GT/s: symbol 0 is 00h; 64 GT/s: the first 16 bytes),
+which ends the Data Stream there: Recovery at once, and at 64 GT/s a Receiver Error if other Lanes go on (§4.2.3.2).
+Actions skp_short and skp_long, 64 GT/s: a SKP Ordered Set of 32 or 48 bytes on one Lane, 40 on the others: a Framing Error
+(§4.2.3.2).
+Action unlock: one Lane loses Symbol lock in L0 at 2.5 GT/s, and the DUT must start Recovery by itself at once. The same for
+moved and cut: two damaged Symbols look like an Ordered Set in the middle of a word, or (x1) at the start of a word.
 
 Speed cases: the DUT (speed_req) or the VIP starts a change from 2.5 GT/s to 32 or 64 GT/s with No Equalization
 Needed; the partner advertises up to that rate. Both ends must take the path of §4.2.7.4 once and run error-free
@@ -39,6 +45,7 @@ from pyuvm import ConfigDB, uvm_env, uvm_test
 
 from dv.common.runner import run_cocotb
 from dv.vip.link.channel import ChannelConfig, LinkChannel
+from dv.vip.link.codec import COM, DEC, ENC, IDL
 from dv.vip.link.config import LinkConfig, Role
 from dv.vip.link.partner import HOT_RESET, IDLE_FLIT, L0, RCV_CFG, RCV_IDLE, RCV_LOCK
 from dv.vip.link.rates import R2G5, R32G, R64G
@@ -59,6 +66,7 @@ ST_L0 = STATES.index("L0")
 TRAIN_STATES = set(range(ST_L0 + 1))
 RCV_STATES = {STATES.index(s) for s in ("Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Idle")}
 ST_HR = STATES.index("Hot Reset")
+ST_RL = STATES.index("Recovery.RcvrLock")
 RATE = {32: R32G, 64: R64G}
 UP_PATH = ["Recovery.RcvrLock", "Recovery.RcvrCfg", "Recovery.Speed", "Recovery.RcvrLock", "Recovery.RcvrCfg",
            "Recovery.Idle", "L0"]
@@ -291,6 +299,60 @@ class MacTrain(uvm_test):
             await ClockCycles(dut.pclk, 1800)
             for w in wires:
                 w.ber = 0.0
+        elif act in ("false_eieos", "skp_short", "skp_long"):
+            hit = []
+
+            def damage(kind, lane, out, start):
+                if kind == "SKP" and not hit:
+                    hit.append(lane)
+                    if act == "skp_short":                             # 8 bytes, 4 levels each
+                        del out[start:start + 32]
+                        return
+                    if act == "skp_long":
+                        out[start:start] = out[start:start + 32]
+                        return
+                    if self.cfg["speed"] == 32:
+                        out[start + 2:start + 10] = [0] * 8          # behind the 2 bits of the Sync Header
+                    else:
+                        out[start:start + 64] = [0] * 32 + [3] * 32  # PAM4 levels, 4 for each byte
+
+            vip.hs_tx.damage = damage
+            while not hit:
+                await ClockCycles(dut.pclk, 1)
+            errs = 0
+            for _ in range(200):
+                await RisingEdge(dut.pclk)
+                errs += int(dut.rx_link_err.value)
+                if int(dut.ltssm_state.value) != ST_L0:
+                    break
+            assert int(dut.ltssm_state.value) == ST_RL, f"{act}, but the DUT stays in L0"
+            # at 32 GT/s this Lane loses its Block alignment, too, since a SKP Ordered Set is longer: that can come first
+            if self.cfg["speed"] == 64:
+                assert (errs > 0) == (self.cfg["lanes"] > 1), f"{errs} Receiver Errors"
+        elif act in ("unlock", "moved", "cut"):
+            # 2.5 GT/s: two invalid Symbols, 8 Symbols apart, on one Lane: it loses Symbol lock, and flits are missing until
+            # the next comma. The DUT must leave L0 at once: nobody can count these flits
+            hit = []
+            first, dist = {"unlock": (4, 8), "moved": (12, 1), "cut": (16, 1)}[act]
+
+            def damage(kind, pos, lane, code, rd):
+                if kind != "DATA" or lane != 0 or len(hit) == 2 or (hit and pos != hit[0] + dist) or \
+                        (not hit and pos != first):
+                    return 0
+                hit.append(pos)
+                if act != "unlock":
+                    return code ^ ENC[(COM if len(hit) == 1 else IDL, rd)][0]
+                return next(1 << b for b in range(10) if all((code ^ 1 << b, d) not in DEC for d in (-1, 1)))
+
+            vip.sym_error = damage
+            while len(hit) < 2:
+                await ClockCycles(dut.pclk, 1)
+            vip.sym_error = None
+            for _ in range(60):
+                await ClockCycles(dut.pclk, 1)
+                if int(dut.ltssm_state.value) != ST_L0:
+                    break
+            assert int(dut.ltssm_state.value) == ST_RL, f"data lost ({act}), but the DUT stays in L0"
         await self._both_l0(vip, n0)
         self.after = [STATES[s] for s in self.visited[n0:]]
         if act == "reset":
@@ -429,6 +491,10 @@ CASES = {
     "x16_usp_rcv_dut": _case(16, action="dut_retrain"),
     "x4_dsp_rcv_dut": _case(4, dut_dsp=True, reversal=True, action="dut_retrain"),
     "x1_usp_rcv_nonflit": _case(1, vip_flit=False, action="vip_retrain"),
+    "x1_usp_unlock": _case(1, action="unlock"),
+    "x1_usp_cut": _case(1, action="cut"),
+    "x4_usp_moved": _case(4, action="moved"),
+    "x4_dsp_unlock": _case(4, dut_dsp=True, reversal=True, action="unlock"),
     "x4_usp_hot_reset": _case(4, action="hot_reset"),
     "x4_dsp_hot_reset": _case(4, dut_dsp=True, action="hot_reset"),
     "x4_usp_hot_reset_nonflit": _case(4, vip_flit=False, action="hot_reset"),
@@ -440,6 +506,12 @@ CASES = {
     "x1_dsp_32g_vip": _case(1, dut_dsp=True, speed=32, starter="vip"),
     "x4_usp_32g": _case(4, speed=32, reversal=True, action="vip_retrain"),
     "x16_usp_32g_vip": _case(16, speed=32, starter="vip"),
+    "x4_usp_32g_eieos": _case(4, speed=32, reversal=True, action="false_eieos"),
+    "x4_usp_64g_skp_short": _case(4, speed=64, action="skp_short"),
+    "x4_dsp_64g_skp_long": _case(4, dut_dsp=True, speed=64, action="skp_long"),
+    "x4_usp_64g_eieos": _case(4, speed=64, action="false_eieos"),
+    "x1_usp_64g_eieos": _case(1, speed=64, action="false_eieos"),
+    "x1_usp_32g_eieos": _case(1, speed=32, action="false_eieos"),
     "x4_usp_64g_burst": _case(4, speed=64, action="burst"),
     "x4_usp_32g_burst": _case(4, speed=32, action="burst"),
     "x1_usp_bypass_disabled": _case(1, speed=64, vip_enh=1, expect_speed=False, byp_dis=True),

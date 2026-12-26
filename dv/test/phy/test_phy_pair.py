@@ -1,5 +1,6 @@
 """Two PHYs on a link (dv/phy/tb_phy_pair.sv): a PIPE MAC agent at each end, and the firmware sequences of
-dv/phy/firmware_model.py, which use only registers. Each end has its own reference clock.
+dv/phy/firmware_model.py, which use only registers. Each end has its own reference clock. Every case runs with the
+Python sequences and with the C firmware (dv/phy/firmware_c.py).
 
   bring_up        receiver detection, P0, 2.5 GT/s both ways, change to 64 GT/s, training on two levels, PAM4: no errors
                   on RxData, on three channels, clocks up to 600 ppm apart
@@ -14,6 +15,7 @@ dv/phy/firmware_model.py, which use only registers. Each end has its own referen
 from __future__ import annotations
 
 import os
+import random
 
 import cocotb
 import numpy as np
@@ -24,6 +26,7 @@ from cocotb.triggers import Combine, Timer, with_timeout
 from dv.common.runner import REPO_ROOT, run_cocotb
 from dv.phy import firmware_model
 from dv.phy.csr import PhyCsr
+from dv.phy.firmware_c import CFirmware
 from dv.phy.firmware_model import PhyFirmware
 from dv.phy.pipe_mac import P0, P1, Pins, PipeMac
 from refmodel.phy import channel, link, rx, tx
@@ -69,7 +72,9 @@ class Pair:
         d.noise_i.value, d.rj_i.value, d.dj_i.value = NOISE, RJ, DJ
         d.seed_i.value = cocotb.RANDOM_SEED & 0x7FFFFFFF
         d.order_i.value = 31
+        self.adc_off = [random.Random(cocotb.RANDOM_SEED + e).uniform(-0.03, 0.03) for e in (0, 1)]       # +/-3.2 LSB
         d.receiver_i.value = 3
+        d.adc_off0_i.value, d.adc_off1_i.value = self.adc_off
         d.ppm0_i.value, d.ppm1_i.value = ppm
         d.rst_n.value = 0
         for e in (0, 1):
@@ -78,11 +83,16 @@ class Pair:
         if not hasattr(self, "clk"):
             self.clk = Clock(d.csr_clk, 4_000, unit="ps")
             self.clk.start()
-        self.fw = [PhyFirmware(PhyCsr(CsrPort(d, pins, e), d.csr_clk), d._log.info) for e in (0, 1)]
+        csr = [PhyCsr(CsrPort(d, pins, e), d.csr_clk) for e in (0, 1)]
+        if os.environ.get("PHY_FW") == "c":
+            self.run = [CFirmware([c], d._log.info) for c in csr]
+            self.fw = [f.lanes[0] for f in self.run]
+        else:
+            self.run = self.fw = [PhyFirmware(c, d._log.info) for c in csr]
         await Timer(300, unit="ns")
         assert [d.g_end[e].u_end.ppm_i.value for e in (0, 1)] == list(ppm)
         d.rst_n.value = 1
-        self.tasks = [cocotb.start_soon(f.run()) for f in self.fw]
+        self.tasks = [cocotb.start_soon(f.run()) for f in self.run]
 
     async def both(self, fn) -> None:
         await Combine(*(cocotb.start_soon(fn(m)) for m in self.mac))
@@ -150,8 +160,19 @@ class Pair:
         assert all(e == 0 for e, _ in out.values()), out
         return [out[0], out[1]]
 
-    def bus_errors(self) -> int:
-        return sum(m.bus.errors for m in self.mac)
+    async def offsets(self, name: str) -> None:
+        """The offset of each ADC is trimmed away."""
+        trim = [(await f.csr.read("rx_start"))["offset"] for f in self.fw]
+        want = [-off / (0.3 / 512) for off in self.adc_off]            # steps of 1/16 LSB
+        self.dut._log.info("%s: ADC offset trimmed by %s, exact %s", name, trim, [round(w, 1) for w in want])
+        assert all(abs(t - w) <= 3 for t, w in zip(trim, want)), (trim, want)
+
+    async def end(self) -> None:
+        """Last step of each test: no broken rule on the message buses, firmware stopped."""
+        assert sum(m.bus.errors for m in self.mac) == 0
+        for f, t in zip(self.run, self.tasks):
+            f.stop = True                                          # ends after its step: a cancelled register access
+            await with_timeout(t, 200, "us")                       # can keep the lock of the bus
 
 
 async def _bring_up(dut, name: str, ppm: tuple[float, float], preset: int = 0) -> Pair:
@@ -168,7 +189,8 @@ async def _bring_up(dut, name: str, ppm: tuple[float, float], preset: int = 0) -
         dut._log.info("%s: CTLE %d, VGA %d, taps %s, d1 %d, errors %s, times %s", name, f.ctle, now["vga"],
                       await f.csr.read_taps(), now["d1"], n, {k: [round(t) for t in v] for k, v in f.times.items()})
     dut._log.info("%s: stopped %s", name, [f.stopped for f in p.fw])
-    assert p.bus_errors() == 0
+    await p.offsets(name)
+    await p.end()
     return p
 
 
@@ -241,6 +263,7 @@ async def _presets(dut, name: str) -> None:
         foms[q] = await rcv.evaluate()
         longest = max(longest, rcv.eval_ns)
     foms = dict(sorted(foms.items()))
+    await p.offsets(name)
     want = python_foms(name, p.fw[0].ctle)
     # One evaluation scatters by 2 to 3: a difference of 10 is clear
     clear = [(a, b) for a in range(10) for b in range(10) if want[a] - want[b] >= 10]
@@ -259,7 +282,7 @@ async def _presets(dut, name: str) -> None:
     await rcv.bus.write((0x006, 0))
     await rcv.until(lambda: p.fw[0].eq_since is None, "end of the equalization mode", 5_000)
     await p.no_errors(100_000)
-    assert p.bus_errors() == 0
+    await p.end()
 
 
 @cocotb.test()
@@ -329,7 +352,7 @@ async def interruptions(dut):
     await a.until(lambda: fw.pam4, "PAM4", 20_000)
     await Timer(3, unit="us")
     await p.no_errors(50_000)
-    assert p.bus_errors() == 0
+    await p.end()
 
 
 @cocotb.test()
@@ -362,21 +385,23 @@ async def rate_32g(dut):
     await p.both(end)
     dut.receiver_i.value = 2
     assert [await m.detect() for m in p.mac] == [False, True]
-    assert p.bus_errors() == 0
+    await p.end()
 
 
-CASES = ("bring_up_long", "bring_up_medium", "bring_up_short", "bring_up_strong", "bring_up_preset10", "presets_long", "presets_medium", "interruptions", "rate_32g")
+CASES = ("bring_up_long", "bring_up_medium", "bring_up_short", "bring_up_strong", "bring_up_preset10", "presets_long",
+         "presets_medium", "interruptions", "rate_32g")
 assert firmware_model.EYE_LEN == 9
 
 
+@pytest.mark.parametrize("fw", ("python", "c"))
 @pytest.mark.parametrize("case", CASES)
-def test_phy_pair(case):
+def test_phy_pair(case, fw):
     table = REPO_ROOT / "build" / "phy" / f"step_tables.pair.{case}.{os.getpid()}.hex"
     table.parent.mkdir(parents=True, exist_ok=True)
     channel.write_tables(table)
     try:
         run_cocotb("dv/phy/tb_phy_pair.f", "tb_phy_pair", "dv.test.phy.test_phy_pair", testcase=case, expect_tests=1,
                    build_args=["-O3", "--timing", "--assert"], defines={"P6_CHECKS": 1},
-                   plusargs=[f"+phy_tables={table}"], pins_only=True)
+                   plusargs=[f"+phy_tables={table}"], pins_only=True, extra_env={"PHY_FW": fw})
     finally:
         table.unlink()

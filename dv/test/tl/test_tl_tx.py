@@ -45,9 +45,11 @@ class _Ports:
             raise AttributeError(name)
         for n in (name + "_i", name + "_o", name):
             try:
-                return getattr(self._dut, n)
+                h = getattr(self._dut, n)
             except AttributeError:
                 continue
+            setattr(self, name, h)           # looking up a name that does not exist costs memory every time
+            return h
         raise AttributeError(name)
 
 
@@ -134,7 +136,7 @@ def _check_packing(area: bytes, rem: int, errs: list) -> int:
     return rem
 
 
-@cocotb.test()
+@cocotb.test(timeout_time=2, timeout_unit="ms")       # a TLP that never goes must not hang the test
 async def tl_tx_random(dut):
     d = _Ports(dut)
     seed = int(os.environ.get("TX_SEED", "5"))
@@ -144,9 +146,9 @@ async def tl_tx_random(dut):
     dut._log.info("seed %d (rerun with SEED=n)", seed)
     rng = random.Random(seed)
     n_app = int(os.environ.get("N_TLPS", "800"))
-    infinite_cpl = rng.random() < 0.5
+    cpl = os.environ.get("TX_CPL", "inf")      # Completion credits: infinite, few headers, or few data credits
     adv = {"P": (rng.choice([4, 8, 32]), rng.choice([32, 64, 128])), "NP": (rng.choice([4, 8]), 4),
-           "CPL": (0, 0) if infinite_cpl else (8, 64)}
+           "CPL": {"inf": (0, 0), "hdr": (8, 64), "data": (32, 36)}[cpl]}
     if os.environ.get("TX_SMALL") == "1":
         adv.update(NP=(0, 0), CPL=(0, 0))    # infinite (Table 3-2 row 3): no credit stall leaves gaps
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
@@ -412,5 +414,5 @@ def test_tl_tx(k):
     seed = int(os.environ.get("SEED", "0")) * 10 + k
     run_cocotb(filelist="rtl/ctrl/tl/tl.f", toplevel="p6_tl_tx", test_module="dv.test.tl.test_tl_tx",
                build_name="p6_tl_tx", expect_tests=1, defines={"P6_CHECKS": 1}, build_args=["--assert"],
-               extra_env={"TX_SEED": str(seed), "TX_CAP": str(int(k != 2)), "TX_RESET": str(int(k == 4)),
+               extra_env={"TX_SEED": str(seed), "TX_CAP": str(int(k != 2)), "TX_RESET": str(int(k == 4)), "TX_CPL": ["data", "hdr", "data", "inf", "inf"][k - 1],
                                                  "TX_SMALL": str(int(k == 5))})

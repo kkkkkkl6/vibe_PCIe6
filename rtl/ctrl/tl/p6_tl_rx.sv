@@ -4,10 +4,11 @@
 //      §2.2.1.2) or part of the TLP in progress, which may have started in an earlier flit.
 //   2. Store: the DW of each class (P, NP, Cpl) are packed into that class's ring buffer. Rings are
 //      sized from the advertised credits (+ RX_SLACK, see refmodel/fc.py), so a sender that obeys
-//      its credits can never overflow them. NP and Cpl TLPs carry the number of Posted TLPs that
-//      arrived before them (ordering stamp).
+//      its credits can never overflow them. Posted TLPs carry the numbers of NP and Cpl TLPs that
+//      arrived before them: the oldest one tells which NP and Cpl TLPs are behind it.
 //   3. Output, one TLP at a time: Posted first; NP and Cpl only after all older Posted TLPs (§2.4.1);
-//      NP to the application only while app_np_ok_i. The header is decoded and checked (§2.3) and
+//      NP to the application only while app_np_ok_i, and any NP only while there is room for a completion of the core:
+//      Posted and Cpl must never wait for a TLP of ours to be sent (§2.4.1). The header is decoded and checked (§2.3) and
 //      the TLP goes to the application, to the configuration space, to a UR completion, or is
 //      dropped. Its credits are then released (blocks of 4, mirroring the sender).
 //   4. Errors: at most one per TLP, the one with the highest precedence (§6.2.3.2.3): malformed, Unsupported
@@ -116,7 +117,6 @@ module p6_tl_rx
   localparam int unsigned DEP_MAX = (DEP_P > DEP_NP) ? ((DEP_P > DEP_CPL) ? DEP_P : DEP_CPL) :
                                     ((DEP_NP > DEP_CPL) ? DEP_NP : DEP_CPL);
   localparam int unsigned LW = $clog2(DEP_MAX) + 1;   // level / size width
-  localparam int unsigned SB = 9;                     // sideband: [8] TLP start, [7:0] stamp
 
   // =================================================================== input buffer (2 flits)
   logic [1:0][8*236-1:0] ib_q;
@@ -157,13 +157,12 @@ module p6_tl_rx
   // =================================================================== split
   logic [10:0] rem_q;         // DW still to come of the TLP in progress
   tl_class_e   cls_q;
-  logic [7:0]  p_in_q;        // Posted TLPs that have arrived
-  logic [31:0] v, st;
+  logic [2:1][7:0] in_q, in_d;   // NP and Cpl TLPs that have arrived, modulo 256
+  logic [31:0] v;
   tl_class_e [31:0] cl;
-  logic [31:0][7:0] stamp;
+  logic [31:0][2:1][7:0] n_before;   // of a Posted TLP: NP and Cpl TLPs that arrived before it
   logic [10:0] rem_d;
   tl_class_e   cls_d;
-  logic [7:0]  p_in_d;
   logic        any_prefix;
   logic [2:0][5:0] rx_h;      // header credits arriving this chunk, per class
   logic [2:0][9:0] rx_d;      // data credits
@@ -171,16 +170,15 @@ module p6_tl_rx
   always_comb begin
     logic [10:0] r;
     tl_class_e c;
-    logic [7:0] pc;
+    logic [2:1][7:0] nc;
     tlp_dw0_t d0;
     r = rem_q;
     d0 = '0;
     c = cls_q;
-    pc = p_in_q;
+    nc = in_q;
     v = '0;
-    st = '0;
     for (int j = 0; j < 32; j++) cl[j] = C_NONE;
-    stamp = '0;
+    n_before = '0;
     any_prefix = 1'b0;
     rx_h = '0;
     rx_d = '0;
@@ -196,13 +194,13 @@ module p6_tl_rx
             c = tlp_class(d0.tlp_type);
             if (c == C_NONE) c = C_P;  // cannot happen for non-NOP types; keeps the DW somewhere
             v[j] = 1'b1;
-            st[j] = 1'b1;
             cl[j] = c;
-            stamp[j] = pc;
+            n_before[j] = nc;
             r = tlp_size_dw(d0) - 11'd1;
             rx_h[c] = rx_h[c] + 6'd1;
             rx_d[c] = rx_d[c] + 10'(data_credits(payload_dw(d0.tlp_type, d0.length)));
-            if (c == C_P) pc = pc + 8'd1;
+            if (c == C_NP) nc[1] = nc[1] + 8'd1;
+            if (c == C_CPL) nc[2] = nc[2] + 8'd1;
           end
         end else begin
           v[j] = 1'b1;
@@ -213,34 +211,34 @@ module p6_tl_rx
     end
     rem_d = r;
     cls_d = c;
-    p_in_d = pc;
+    in_d = nc;
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       rem_q  <= '0;
       cls_q  <= C_P;
-      p_in_q <= '0;
+      in_q   <= '0;
     end else if (split) begin
       rem_q  <= rem_d;
       cls_q  <= cls_d;
-      p_in_q <= p_in_d;
+      in_q   <= in_d;
     end
   end
 
   // pack the DW of each class into its ring
   logic [2:0][5:0] wr_n;
   logic [2:0][31:0][31:0] wr_dw;
-  logic [2:0][31:0][SB-1:0] wr_sb;
+  logic [31:0][15:0] wr_before;
   always_comb begin
+    wr_before = '0;
     for (int c = 0; c < 3; c++) begin
       automatic logic [5:0] k = '0;
       wr_dw[c] = '0;
-      wr_sb[c] = '0;
       for (int j = 0; j < 32; j++) begin
         if (v[j] && cl[j] == tl_class_e'(c)) begin
           wr_dw[c][k[4:0]] = w[j];
-          wr_sb[c][k[4:0]] = {st[j], stamp[j]};
+          if (c == 0) wr_before[k[4:0]] = n_before[j];
           k = k + 6'd1;
         end
       end
@@ -250,7 +248,7 @@ module p6_tl_rx
 
   // =================================================================== rings
   logic [2:0][15:0][31:0]   win;
-  logic [2:0][15:0][SB-1:0] win_sb;
+  logic [2:1][7:0]          p_before;  // of the oldest Posted TLP
   logic [2:0][LW-1:0]       level;
   logic [2:0]               pop;
   logic [LW-1:0]            pop_n;
@@ -260,7 +258,18 @@ module p6_tl_rx
   for (genvar c = 0; c < 3; c++) begin : g_ring
     localparam int unsigned D = (c == 0) ? DEP_P : (c == 1) ? DEP_NP : DEP_CPL;
     localparam int unsigned A = $clog2(D);
+    localparam int unsigned SB = (c == 0) ? 16 : 1;       // sideband of the Posted ring: n_before
     logic [A:0] lvl;
+    logic [31:0][SB-1:0] sb;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [15:0][SB-1:0] sb_win;                          // only the first DW of the head is used
+    /* verilator lint_on UNUSEDSIGNAL */
+    if (c == 0) begin : g_before
+      assign sb = wr_before;
+      assign p_before = sb_win[0];
+    end else begin : g_none
+      assign sb = '0;
+    end
     p6_tl_ring #(
         .DEPTH(D),
         .SB   (SB)
@@ -269,10 +278,10 @@ module p6_tl_rx
         .rst_n   (rst_n),
         .wr_n_i  (wr_n[c]),
         .wr_dw_i (wr_dw[c]),
-        .wr_sb_i (wr_sb[c]),
+        .wr_sb_i (sb),
         .rd_off_i(cur_q == 2'(c) ? A'(rd_off) : '0),
         .rd_dw_o (win[c]),
-        .rd_sb_o (win_sb[c]),
+        .rd_sb_o (sb_win),
         .pop_i   (pop[c]),
         .pop_n_i ((A + 1)'(pop_n)),
         .level_o (lvl)
@@ -295,7 +304,8 @@ module p6_tl_rx
   // per-class head: size, complete, stamp, goes to the application
   logic [2:0][10:0] hsize;
   logic [2:0]       hready;
-  logic [7:0]       p_out_q;
+  logic [2:1][7:0]  out_q;         // NP and Cpl TLPs that have left, modulo 256
+  logic [2:1]       older_gone;    // no older Posted TLP is waiting
   always_comb begin
     for (int c = 0; c < 3; c++) begin
       hsize[c] = tlp_size_dw(bswap(win[c][0]));
@@ -303,17 +313,19 @@ module p6_tl_rx
     end
   end
 
-  function automatic logic order_ok(input logic [7:0] stp, input logic [7:0] done);
-    order_ok = 8'(done - stp) < 8'd128;
-  endfunction
+  // §2.4.1: the head of class c is behind the oldest Posted TLP if as many TLPs of c have left as arrived before that one.
+  // (More cannot be: they would have passed it. So the counts are never far apart, whatever number of Posted TLPs passes.)
+  always_comb for (int c = 1; c < 3; c++) older_gone[c] = level[0] == '0 || p_before[c] != out_q[c];
 
   logic np_to_app;   // NP head is a memory read (goes to the application); byte 0 = Type
   assign np_to_app = win[1][0][7:0] == TLP_MRD32 || win[1][0][7:0] == TLP_MRD64;
 
   logic [2:0] elig;
   assign elig[0] = hready[0];
-  assign elig[1] = hready[1] && order_ok(win_sb[1][0][7:0], p_out_q) && (!np_to_app || app_np_ok_i);
-  assign elig[2] = hready[2] && order_ok(win_sb[2][0][7:0], p_out_q);
+  // ic_ready_i stays 1 until this block gives a completion, so S_ICPL never waits while the Link is up. A memory read may
+  // need one too (BAR4, Unsupported Request): that is known only after its header is decoded
+  assign elig[1] = hready[1] && ic_ready_i && older_gone[1] && (!np_to_app || app_np_ok_i);
+  assign elig[2] = hready[2] && older_gone[2];
 
   // round robin over Posted / Completion / Non-Posted heads that ordering allows (p6_tl_arb)
   logic [2:0] arb_gnt;
@@ -524,7 +536,7 @@ module p6_tl_rx
       ocdata_q  <= '0;
       ocdata_v_q <= 1'b0;
       odc_q     <= '0;
-      p_out_q   <= '0;
+      out_q     <= '0;
       ev_mal_q  <= 1'b0;
       ev_ur_q   <= 1'b0;
       ev_msg_q  <= 1'b0;
@@ -583,7 +595,7 @@ module p6_tl_rx
         end
         S_ICPL: if (ic_ready_i) ost_q <= S_DONE;
         default: begin  // S_DONE
-          if (cur_q == 2'd0) p_out_q <= p_out_q + 8'd1;
+          for (int c = 1; c < 3; c++) if (cur_q == 2'(c)) out_q[c] <= out_q[c] + 8'd1;
           ost_q <= S_SEL;
         end
       endcase
@@ -715,7 +727,7 @@ module p6_tl_rx
   assign ev_prefix_o = split && any_prefix;
 
   logic unused;
-  assign unused = ^{bar4_base_i[11:0], own_id_i, win_sb, osize_q};  // osize_q: only LW bits are used with small rings
+  assign unused = ^{bar4_base_i[11:0], own_id_i, osize_q};  // osize_q: only LW bits are used with small rings
 
 `ifdef P6_CHECKS  // defined by the formal jobs and by the TL / core simulations
   // --- Assertions, checked every clock in the block and core simulations (FORMAL defined) ---
@@ -745,7 +757,49 @@ module p6_tl_rx
     f_icd <= ic_data_o;
   end
 
+`ifndef FORMAL  // the formal job cuts the rings away
   localparam int unsigned DEP[3] = '{DEP_P, DEP_NP, DEP_CPL};
+
+  // ordering, with counts that do not wrap
+  logic [31:0] f_p_in, f_p_out;                // Posted TLPs that have arrived, left
+  logic [31:0] f_stamp[3][256];                // of each NP and Cpl TLP: Posted TLPs that arrived before it
+  logic [31:0] f_p_d;
+  logic [31:0][31:0] f_st;                     // DW j is the first one of an NP or Cpl TLP (f_n): its stamp ...
+  logic [31:0][7:0] f_at;                      // ... and place
+  logic [31:0] f_n;
+  always_comb begin
+    logic [10:0] r;
+    logic [2:1][7:0] n;
+    r = rem_q;
+    n = in_q;
+    f_p_d = f_p_in;
+    f_n = '0;
+    f_st = '0;
+    f_at = '0;
+    for (int j = 0; j < 32; j++) begin
+      if (v[j] && r != 0) r = r - 11'd1;
+      else if (v[j]) begin
+        r = tlp_size_dw(bswap(w[j])) - 11'd1;
+        if (cl[j] == C_P) f_p_d = f_p_d + 32'd1;
+        else begin
+          f_n[j]  = 1'b1;
+          f_st[j] = f_p_d;
+          f_at[j] = n[cl[j]];
+          n[cl[j]] = n[cl[j]] + 8'd1;
+        end
+      end
+    end
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_p_in  <= '0;
+      f_p_out <= '0;
+    end else begin
+      for (int j = 0; j < 32; j++) if (f_n[j]) f_stamp[cl[j]][f_at[j]] <= f_st[j];
+      f_p_in <= f_p_d;
+      if (pop[0]) f_p_out <= f_p_out + 32'd1;
+    end
+  end
 
   always_comb begin
     if (rst_n && f_past) begin
@@ -762,6 +816,9 @@ module p6_tl_rx
         assert (int'(level[c]) + int'(wr_n[c]) <= int'(DEP[c]));
         if (pop[c]) assert (int'(pop_n) <= int'(level[c]));
       end
+      // an NP or Cpl TLP may leave exactly when every older Posted TLP has left
+      for (int c = 1; c < 3; c++)
+        if (level[c] != '0 && ost_q == S_SEL) assert (older_gone[c] == (f_p_out >= f_stamp[c][out_q[c]]));
       // only one output at a time, and only for the class being output
       assert (32'(app_valid_o) + 32'(cfg_valid_o) + 32'(ic_valid_o) <= 1);
       if (cfg_valid_o) assert (cur_q == 2'd1);
@@ -769,6 +826,220 @@ module p6_tl_rx
       assert (ost_q inside {S_SEL, S_HDR, S_APP, S_CFG, S_REG, S_ICPL, S_DONE});
     end
   end
+`endif
+
+`ifdef FORMAL
+  // --- Formal properties (dv/formal/p6_tl_rx_accept.sby): a Posted Request or a Completion is taken in the end, also
+  // when
+  // no completion of ours can be sent (§2.4.1). The rings, the credit counters and the split are cut away: what lies in
+  // the rings is free ---
+  // p6_tl_tx: ic_ready_i = room in the queue that only this block fills; the Link stays up (else all of it is reset)
+  logic f_icr;
+  always_ff @(posedge clk) f_icr <= ic_ready_i && !(ic_valid_o && ic_ready_i) && rst_n;
+  always_comb if (f_past && f_icr) assume (ic_ready_i);
+  // a TLP lies in the ring of its class (p6_tl_ring keeps what the split writes)
+  always_comb if (ost_q == S_HDR) assume (tlp_class(win[cur_q][0][7:0]) == tl_class_e'(cur_q) ||
+                                          (cur_q == 2'd0 && tlp_class(win[cur_q][0][7:0]) == C_NONE));
+  // a head that is complete stays until it is popped
+  logic [2:0] f_rdy;
+  always_ff @(posedge clk) f_rdy <= {3{rst_n}} & ~pop & {elig[2], 1'b0, hready[0]} & {3{ost_q == S_SEL}};
+  logic [1:0] f_which;                          // 0: a Posted Request waits, 2: a Completion that ordering allows
+  always_ff @(posedge clk) f_which <= f_which;
+  always_comb assume (f_which == 2'd0 || f_which == 2'd2);
+  logic f_waits;                                // it has waited in S_SEL since
+  logic [1:0] f_oth;                            // TLPs of other classes that went first
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_waits <= 1'b0;
+      f_oth   <= '0;
+    end else if (ost_q == S_SEL) begin
+      f_waits <= elig[f_which] && !arb_gnt[f_which == 2'd0 ? 0 : 1];
+      f_oth   <= !elig[f_which] || arb_gnt[f_which == 2'd0 ? 0 : 1] ? '0 : f_oth + 2'(arb_gnt != '0);
+    end
+  end
+  always_comb if (ost_q == S_SEL && f_waits) assume (elig[f_which]);
+  // turns of the arbiter (Posted, Completion, Non-Posted) since that class had its last chance: 2 is the most
+  logic [1:0] f_past3;
+  assign f_past3 = f_which == 2'd0 ? (u_arb.last_q[0] ? 2'd0 : u_arb.last_q[1] ? 2'd1 : 2'd2)
+                                   : (u_arb.last_q[1] ? 2'd0 : u_arb.last_q[2] ? 2'd1 : 2'd2);
+  // clocks the output machine spends on one TLP, without those in which the application or the configuration space
+  // waits
+  logic [6:0] f_clk;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) f_clk <= '0;
+    else if (ost_q == S_SEL) f_clk <= '0;
+    else if (!(ost_q == S_APP && !app_ready_i) && !(ost_q == S_CFG && !cfg_ack_i)) f_clk <= f_clk + 7'd1;
+  end
+  always_comb begin
+    if (rst_n && f_past) begin
+      if (ost_q == S_ICPL) assert (ic_ready_i && cur_q == 2'd1);             // never waits for a TLP of ours
+      if (cur_q == 2'd1 && ost_q inside {S_HDR, S_APP, S_CFG, S_REG}) assert (ic_ready_i);
+      if (ost_q == S_CFG) assert (cur_q == 2'd1);
+      if (ost_q == S_REG && oh_q.kind == K_MRD) assert (cur_q == 2'd1);
+      // an application that takes no Non-Posted request (app_np_ok_i = 0) stops nothing else
+      if (ost_q == S_SEL && arb_gnt[2]) assert (ic_ready_i && (!np_to_app || app_np_ok_i));
+      // it goes after at most two others, and each one ends: 64 beats at most and four more clocks
+      if (ost_q == S_SEL) assert ((arb_gnt != '0) == (elig != '0));
+      if (f_waits) assert (f_oth <= 2'd2 && f_oth != '0);
+      if (f_waits) assert (f_oth <= f_past3);
+      else assert (f_oth == '0);
+      if (ost_q == S_APP) assert (obeat_q < nbeats && f_clk == 7'd1 + obeat_q);
+      if (ost_q == S_HDR) assert (f_clk == '0);
+      if (ost_q inside {S_CFG, S_REG}) assert (f_clk == 7'd1);
+      if (ost_q == S_ICPL) assert (f_clk <= 7'd2);
+      if (ost_q == S_DONE) assert (f_clk <= 7'd65);
+      assert (opdw_q <= 11'd1024);
+    end
+  end
+  always_ff @(posedge clk) begin
+    cover (rst_n && ost_q == S_ICPL);
+    cover (rst_n && ost_q == S_DONE && cur_q == 2'd2 && !ic_ready_i);
+    cover (rst_n && f_waits && f_oth == 2'd2);
+  end
+`endif
+`endif
+
+`ifdef P6_F_ORDER
+  // --- Ordering (§2.4.1, Table 2-42), dv/formal/p6_tl_order.sby. Counts nothing but the TLPs that are there: one Non-Posted
+  // request or Completion Y (class f_c), chosen freely, is followed from its first DW on. f_old: Posted TLPs waiting that
+  // arrived before Y; f_ahead: TLPs of its own class in front of it. No numbers, no wrap-around. The received DWs are free ---
+  logic f_past = 1'b0;
+  always_ff @(posedge clk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!rst_n);
+
+  localparam int unsigned FQ = 4;                        // most TLPs waiting per class: header credits, a parameter
+  logic [1:0] f_c;
+  logic f_go;                                            // free: the TLP that starts in DW f_j is the one to follow
+  logic [4:0] f_j;
+  always_ff @(posedge clk) f_c <= f_c;
+  always_comb assume (f_c == 2'd1 || f_c == 2'd2);
+  logic [2:0][2:0] f_n, f_nd;                            // TLPs waiting, per class (one being output still counts)
+  logic [2:0] f_old, f_oldd, f_ahead, f_aheadd;
+  logic f_y, f_yd;
+  logic [FQ-1:0][15:0] f_q, f_qd;     // what the split wrote with each Posted TLP waiting, oldest first
+  logic [31:0] f_start;                                  // first DW of each TLP, from the sizes alone
+  logic [2:0][32:0][2:0] f_cnt;                          // TLPs of each class that start before DW j of this chunk
+  for (genvar j = 0; j < 32; j++) begin : g_f_dw
+    logic [10:0] r, rn;                                  // DW still to come before and after this one
+    if (j == 0) begin : g_first
+      assign r = rem_q;
+    end else begin : g_next
+      assign r = g_f_dw[j-1].rn;
+    end
+    assign f_start[j] = v[j] && r == '0;
+    assign rn = !v[j] ? r : (r == '0 ? tlp_size_dw(bswap(w[j])) : r) - 11'd1;
+    for (genvar c = 0; c < 3; c++) begin : g_c
+      assign f_cnt[c][j+1] = f_cnt[c][j] + 3'(f_start[j] && cl[j] == tl_class_e'(c));
+    end
+  end
+  logic [2:0][2:0] f_np;                                 // waiting after the pop of this clock
+  logic [FQ-1:0][15:0] f_qp;
+  logic f_room, f_new;
+  assign f_new = f_go && !f_y && f_start[f_j] && cl[f_j] == tl_class_e'(f_c);
+  assign f_qp = pop[0] ? f_q >> 16 : f_q;
+  for (genvar c = 0; c < 3; c++) begin : g_f_n
+    assign f_cnt[c][0] = '0;
+    assign f_np[c] = f_n[c] - 3'(pop[c]);
+    assign f_nd[c] = f_np[c] + f_cnt[c][32];
+  end
+  assign f_room = 4'(f_np[0]) + 4'(f_cnt[0][32]) <= 4'(FQ) && 4'(f_np[1]) + 4'(f_cnt[1][32]) <= 4'(FQ) &&
+                  4'(f_np[2]) + 4'(f_cnt[2][32]) <= 4'(FQ);
+  for (genvar p = 0; p < int'(FQ); p++) begin : g_f_q
+    logic [31:0][15:0] at;                               // the Posted TLP that takes place p
+    for (genvar j = 0; j < 32; j++) begin : g_at
+      assign at[j] = (f_start[j] && cl[j] == C_P && 4'(f_np[0]) + 4'(f_cnt[0][j]) == 4'(p)) ? n_before[j] : 16'd0;
+    end
+    always_comb begin
+      f_qd[p] = p < int'(f_np[0]) ? f_qp[p] : 16'd0;
+      for (int j = 0; j < 32; j++) f_qd[p] = f_qd[p] | at[j];
+    end
+  end
+  assign f_yd = f_new || (f_y && !(pop[f_c] && f_ahead == '0));
+  assign f_oldd = f_new ? f_np[0] + f_cnt[0][6'(f_j)] : f_old - 3'(pop[0] && f_old != '0);
+  assign f_aheadd = f_new ? f_np[f_c] + f_cnt[f_c][6'(f_j)] : f_ahead - 3'(pop[f_c] && f_ahead != '0);
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_n     <= '0;
+      f_q     <= '0;
+      f_old   <= '0;
+      f_ahead <= '0;
+      f_y     <= 1'b0;
+    end else begin
+      f_n     <= f_nd;
+      f_q     <= f_qd;
+      f_old   <= f_oldd;
+      f_ahead <= f_aheadd;
+      f_y     <= f_yd;
+    end
+  end
+  // assumed: the sender keeps to its credits; and the rings, which are cut away, give their heads (p6_tl_ring.sby: what is
+  // written at a place is read there). A ring is empty when no TLP of its class waits, its head is the oldest TLP
+  always_comb begin
+    assume (f_room);
+    for (int c = 0; c < 3; c++) for (int j = 0; j < 33; j++) assume (f_cnt[c][j] <= 3'(FQ));     // 3 bits do not wrap
+    for (int c = 0; c < 3; c++) assume ((level[c] == '0) == (f_n[c] == '0));
+    if (f_n[0] != '0) assume (p_before == f_q[0]);
+  end
+
+  // the split: each Posted TLP gets the numbers of NP and Cpl TLPs before it. Proven in task rxsplit; the task rx,
+  // which cuts
+  // the split away, uses it
+  logic f_split_ok;
+  always_comb begin
+    f_split_ok = (f_start & ~v) == '0 && (split || v == '0);
+    for (int c = 1; c < 3; c++) begin
+      if (split && in_d[c] != 8'(in_q[c] + 8'(f_cnt[c][32]))) f_split_ok = 1'b0;
+      for (int j = 0; j < 32; j++) if (f_start[j] && n_before[j][c] != 8'(in_q[c] + 8'(f_cnt[c][j]))) f_split_ok = 1'b0;
+    end
+    for (int j = 0; j < 32; j++) if (f_start[j] && cl[j] == C_NONE) f_split_ok = 1'b0;
+  end
+`ifdef P6_F_SPLIT
+  always_comb if (rst_n && f_past) assert (f_split_ok);
+`else
+  always_comb assume (f_split_ok);
+
+  logic f_leaves;                                        // Y is chosen
+  assign f_leaves = f_y && f_ahead == '0 && ost_q == S_SEL && arb_gnt[f_c == 2'd1 ? 2 : 1];
+  always_comb begin
+    if (rst_n && f_past) begin
+      if (f_leaves) assert (f_old == '0);                            // never passes an older Posted TLP
+      if (f_y && f_ahead == '0 && ost_q == S_SEL) assert (older_gone[f_c] == (f_old == '0));     // nor is it held back
+    end
+  end
+
+  // helper invariants, over all Posted TLPs waiting: TLPs of each class in front of a Posted one
+  logic [FQ-1:0][2:1][7:0] f_d;
+  always_comb begin
+    for (int p = 0; p < int'(FQ); p++) for (int c = 1; c < 3; c++) f_d[p][c] = f_q[p][8*(c-1)+:8] - out_q[c];
+    if (rst_n && f_past) begin
+      for (int c = 0; c < 3; c++) begin
+        assert (32'(f_n[c]) <= FQ);
+        if (ost_q != S_SEL && cur_q == 2'(c)) assert (f_n[c] != '0);
+      end
+      if (ost_q != S_SEL) assert (cur_q != 2'd3);
+      for (int c = 1; c < 3; c++) begin
+        assert (8'(in_q[c] - out_q[c]) == 8'(f_n[c]));
+        if (ost_q != S_SEL && cur_q == 2'(c) && f_n[0] != '0) assert (f_d[0][c] != '0);
+        for (int p = 0; p < int'(FQ); p++) begin
+          if (p < int'(f_n[0])) begin
+            assert (f_d[p][c] <= 8'(f_n[c]));
+            if (p > 0) assert (f_d[p][c] >= f_d[p-1][c]);
+          end
+        end
+      end
+      if (f_y) begin
+        assert (f_ahead < f_n[f_c] && f_old <= f_n[0]);
+        for (int p = 0; p < int'(FQ); p++)
+          if (p < int'(f_n[0])) assert ((p < int'(f_old)) == (f_d[p][f_c] <= 8'(f_ahead)));
+      end
+    end
+  end
+  always_ff @(posedge clk) begin
+    cover (rst_n && f_leaves && f_n[0] != '0);                                          // a younger Posted TLP waits
+    cover (rst_n && f_y && f_ahead == '0 && f_old != '0 && ost_q == S_SEL && hready[f_c]);
+    cover (rst_n && $countones(f_start) >= 3 && f_y);
+  end
+`endif
 `endif
 
 endmodule

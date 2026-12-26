@@ -174,6 +174,7 @@ addrmap p6_cfg_regs {
         ro_0  l0s_latency[8:6];
         ro_0  l1_latency[11:9];
         field { sw = r; hw = na; reset = 1; } rber[15:15]; // Role-Based Error Reporting: must be 1
+        field { sw = r; hw = na; reset = 1; } rx_mps_fixed[17:17];   // the receive limit is mps_supported (§2.2.2)
         field { sw = r; hw = w; we; reset = 0; } slot_power_value[25:18];   // from the Set_Slot_Power_Limit Message
         field { sw = r; hw = w; we; reset = 0; } slot_power_scale[27:26];
         ro_0  flr[28:28];
@@ -252,6 +253,8 @@ addrmap p6_cfg_regs {
         name = "Link Capabilities 2";
         ro_hw supported_speeds[7:1];
         ro_0  crosslink[8:8];
+        field { sw = r; hw = na; reset = 1; } retimer_det[23:23];     // Retimer and Two Retimers Presence Detect
+        field { sw = r; hw = na; reset = 1; } two_retimer_det[24:24]; // Supported (required with Flit Mode)
         field { sw = r; hw = na; reset = 1; } drs_supported[31:31];   // required with Flit Mode (§6.22.1)
     } linkcap2 @ 0x7C;
 
@@ -264,6 +267,8 @@ addrmap p6_cfg_regs {
         rw_f  enter_mod_compliance[10:10];
         rw_f  compliance_sos[11:11];
         rw_f  compliance_preset[15:12];
+        ro_hw retimer[22:22];                               // Link Status 2 bits 6 and 7: Retimer and Two Retimers
+        ro_hw two_retimers[23:23];                          // Presence Detected
         ro_hw flit_mode_status[26:26];                      // Link Status 2 bit 10
     } linkctl2 @ 0x80;
 

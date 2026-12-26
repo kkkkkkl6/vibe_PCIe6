@@ -4,6 +4,8 @@ fixed taps. The receiver runs on its own clock, made by its CDR.
   Bit exact   decisions, slicer values, phase code and frequency register of a whole bring-up against refmodel.phy,
               fed with the ADC codes of the simulation; the codes themselves against the Python channel and ADC
   Lock        three channels with receiver clocks up to +/-600 ppm off: lock from reset, no errors, right RxData
+              Also from 8 sampling points over the whole UI, with the clocks 600 ppm apart (SRNS, §4.2.8)
+  Gain        the gain loop from both ends (code 0 and 63, where every sample is limited): the same gain, no errors
   Error rate  no error in 3.2 million symbols on the 32 dB channel: below 1e-6 (the FBER limit, PCIe 6.0 §4.2.3.1.1)
               with 95 % confidence; with more noise the counted rate agrees with the Python Lane
   Jitter      tones of the Sj mask, Figure 8-49
@@ -251,6 +253,26 @@ async def lock_and_no_errors(dut):
             assert e == 0 and b.ppm() == pytest.approx(-ppm, abs=25)
 
 
+@cocotb.test()
+async def lock_from_every_phase(dut):
+    """The receiver waits in reset while its clock drifts: 32 UI * 600 ppm a block, 52 blocks for 1 UI."""
+    b = Bench(dut)
+    phases, bad = set(), []
+    for name in ("short", "medium", "long"):
+        for ppm in (-600.0, 600.0):
+            for k in range(8):
+                await b.start("64", name, ppm=ppm, salt=k)
+                await b.blocks(round(k * 52.1 / 8))
+                phases.add(round(k * 52.1 / 8 * 32 * ppm * 1e-6 % 1, 1))
+                await b.bring_up()
+                e, n = await b.count(600)
+                if e or abs(b.ppm() + ppm) > 25:
+                    bad.append((name, ppm, k, e, round(b.ppm(), 1)))
+    dut._log.info("48 starts, sampling points %s", sorted(phases))
+    assert not bad, bad
+    assert len(phases) >= 8
+
+
 async def _target(dut, salt: int) -> None:
     b = Bench(dut)
     await b.start("64", "long", ppm=300.0, salt=salt)
@@ -364,10 +386,10 @@ async def lost_signal_and_holdover(dut):
     assert (await b.count(2000))[0] == 0
 
 
-async def self_tuning(b: Bench, blocks: tuple[int, int, int] = (link.T_LOCK, link.T_NRZ, link.T_PAM4)) -> None:
+async def self_tuning(b: Bench, blocks: tuple[int, int, int] = (link.T_LOCK, link.T_NRZ, link.T_PAM4), vga: int = 0) -> None:
     """Bring-up from reset values: gain from code 0, lock on two levels, gain again, LMS, then PAM4 (phy_model.md §6)."""
     d = b.dut
-    b.set(taps=pack((0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0), 8), d1=0, vga=0)
+    b.set(taps=pack((0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0), 8), d1=0, vga=vga)
     d.rx_rst_n.value = 1
     await b.load()
 
@@ -432,6 +454,27 @@ async def adapts_from_reset(dut):
         _, _, vga0, taps0, _ = SETUP["64", name]
         ratio = taps[3] * rx.vga_gain(vga) / (taps0[3] * rx.vga_gain(vga0))
         assert ratio == pytest.approx(1, abs=0.1)
+
+
+@cocotb.test()
+async def gain_from_both_ends(dut):
+    b = Bench(dut)
+    for name, ppm in (("short", -600.0), ("medium", 600.0), ("long", -600.0)):
+        gains = []
+        for vga in (0, 63):
+            await b.start("64", name, ppm=ppm)
+            await self_tuning(b, vga=vga)
+            assert int(dut.locked_o.value) == 1, "no lock"
+            b.set(eye_len=9, eye_off=20)
+            dut.eye_start_i.value = 1
+            await b.blocks(1)
+            dut.eye_start_i.value = 0
+            e, n = await b.count(1500)
+            rms = np.sqrt(int(dut.eye_mse_o.value) / (512 * 32))
+            gains.append(int(dut.vga_o.value))
+            dut._log.info("%s from code %d: VGA %d, %d errors in %d, rms error %.2f", name, vga, gains[-1], e, n, rms)
+            assert int(dut.eye_done_o.value) == 1 and e == 0 and rms < 5.5
+        assert 0 <= gains[1] - gains[0] <= 2, (name, gains)        # the limits are 2 codes apart
 
 
 @cocotb.test()
@@ -555,7 +598,7 @@ async def tuned_by_registers(dut):
 
 CASES = ("bit_exact", "front_end_matches_python", "lock_and_no_errors", "ber_target_a", "ber_target_b",
          "error_rate_like_python", "sj_mask_low", "sj_mask_high", "other_rates", "lost_signal_and_holdover",
-         "adapts_from_reset", "taps_match_python", "tuned_by_registers")
+         "adapts_from_reset", "taps_match_python", "tuned_by_registers", "lock_from_every_phase", "gain_from_both_ends")
 
 
 @pytest.mark.parametrize("case", CASES)

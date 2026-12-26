@@ -20,6 +20,7 @@ one to equalize; needs No Equalization Needed or Equalization Bypass, §4.2.7.3.
 from __future__ import annotations
 
 import logging
+import random
 from collections import deque
 from dataclasses import replace
 from itertools import islice
@@ -98,6 +99,11 @@ class LinkPartner:
                           flits_tx=0, lane_misaligned=0, flit_cut=0, l0_errors=0, deskews=0, recoveries=0,
                           hot_resets=0, speed_changes=0, eq_runs=0, framing_errors=0, streams_rx=0, eios_rx=0))
         self.on_state: list[Callable[[str, str], None]] = []
+        self.eios_tail = 0      # tests, 2.5 GT/s: up to so many random Symbols after the EIOS for L1 or L2, on each Lane others
+        self.tail: dict[int, int] = {}
+        self.tail_rng, self.tail_syms = random.Random(11), 0
+        self.cut_flit = False   # tests, 2.5 GT/s: TS1 of a Recovery start in the middle of a flit, not after it
+        self.sym_error = None   # tests, 2.5 GT/s: (unit kind, symbol in the unit, Lane, 10-bit code, disparity) -> bits to flip
         self.l0p = None         # optional L0p controller (l0p.py): Link width changes in L0
         self.pm = None          # optional power manager (pm.py): agrees to enter L1 or L2
         self.flit_link = None   # optional FlitLink (flit retry + Data Link Layer); None: IDLE Flits only
@@ -527,6 +533,10 @@ class LinkPartner:
             for i in act:                          # the Data Stream is over
                 segs[i].clear()
             return False
+        if gone and self.state != L0:              # we are in Recovery already, the other Port is still in L0 and does the
+            for s in segs.values():                # change that was agreed before: the rest of its Data Stream is not used
+                s.clear()
+            return False
         if gone:
             if self.l0p is None or not self.l0p.rx_down(gone):
                 self._l0p_fail(f"EIOS on lanes {gone} without an agreement")
@@ -585,6 +595,7 @@ class LinkPartner:
     def _set_flit_link(self) -> None:
         eq = self.eq                               # §4.2.4: who may send DLLPs when equalization is used
         ok = not eq.bypass or (eq.next_rate() is None if eq.dsp else eq.dllp_seen)
+        self.flit_link.no_dllp = eq.dsp and not ok     # the Upstream Port must wait for our first DLLP
         fl, w = self.flit_link, max(len(self.hs_tx.act) if self.hs_tx is not None else self.width, 1)
         fl.rate64 = self.rate == R64G
         fl.flit_ns = {R2G5: 1024.0, R32G: 65.0, R64G: 32.0}[self.rate] / w     # 256 bytes, 10b / 130b / 1b/1b
@@ -1362,6 +1373,8 @@ class LinkPartner:
             else:
                 self.unit_kind, self.unit_cols, self.unit_len = "EIOS", [EIOS if x else None for x in on], len(EIOS)
                 self.eios_sent = True
+                if self.eios_tail and (self.going_low or st in (L1, L2)):
+                    self.tail = {i: self.tail_rng.randint(0, self.eios_tail) for i in range(n) if on[i]}
             self.since_skp = 0
             return
         if self.since_skp >= self.cfg.skp_interval:      # §4.2.8.4: SKP every 1180-1538 Symbol times
@@ -1397,7 +1410,7 @@ class LinkPartner:
         self._count_ts()
 
     def _tx(self) -> None:
-        if self.upos >= self.unit_len:
+        if self.upos >= self.unit_len or (self.cut_flit and self.unit_kind == "DATA" and self.state == RCV_LOCK):
             self._next_unit()
         kind, pos = self.unit_kind, self.upos
         ks = 0
@@ -1410,10 +1423,18 @@ class LinkPartner:
                 self.tx_lfsr = self._tab[self.tx_lfsr][1]
         chunks = []
         for i, col in enumerate(self.unit_cols):
-            if col is None:
+            if col is None and self.tail.get(i) and kind == "EI":
+                self.tail_syms += 1
+                self.tail[i] -= 1                    # nothing is defined on the wire until Electrical Idle is reached
+                chunks.append((self.tail_rng.getrandbits(10), 0x3FF))
+            elif col is None:
                 chunks.append((0, 0))
             else:
-                chunks.append((self.lane_tx[i].encode(col[pos] ^ ks), 0x3FF))
+                rd = self.lane_tx[i].rd
+                code = self.lane_tx[i].encode(col[pos] ^ ks)
+                if self.sym_error is not None:
+                    code ^= self.sym_error(kind, pos, i, code, rd)
+                chunks.append((code, 0x3FF))
         self.port.tx_chunk(chunks, 10)
         self.upos += 1
         if kind != "EI":

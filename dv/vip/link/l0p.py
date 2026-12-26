@@ -61,6 +61,7 @@ class L0p:
         self.asked: float | None = None        # the other Port waits for our answer since then
         self.rx_ts2_n = -1
         self.started = False
+        self.early: float | None = None        # Lanes left Electrical Idle before our own training started
         self.ts2_rx: dict[int, int] = {}       # TS2 received on Lanes being activated
 
     # ---------------------------------------------------------------- helpers
@@ -120,6 +121,8 @@ class L0p:
         cmd, code = f["l0p_cmd"], f["link_width"] if f["l0p_cmd"] == REQUEST else f["response_payload"]
         if f["lm_type"] != 0 or cmd not in (REQUEST, ACK, NAK) or code not in WIDTH:
             return                                                     # silently ignored (§4.2.6.7.1)
+        if not self.usable:                    # L0p is a part of L0 (§4.2.6.7). In Recovery the last flits of the
+            return                             # Data Stream still come in: a request in them is made again afterwards
         if self.drop_rx:
             self.drop_rx -= 1
             return
@@ -177,6 +180,7 @@ class L0p:
         self.t_start = self.now
         self.rx_ts2_n = -1
         self.started = False
+        self.early = None
         if self.target == w:
             self.state = IDLE
         elif self.target < w:
@@ -231,7 +235,11 @@ class L0p:
             rside = self.lanes(self.width, self.target)
             # only the Port that asked starts by itself; the other one waits for our signal (§4.2.6.7)
             if self.mine and not tx.side_sync and side and any(not p.rx_idle[i] for i in rside):
+                self.early = self.early or self.now
+            # Recovery of the other Port also wakes these Lanes, and its TS1 on the others are seen a little later
+            if self.early and self.now - self.early > 600:
                 self._err("training started by the Port that did not ask")
+                self.early = None
             if not self.started and not self.no_train and (self.mine or any(not p.rx_idle[i] for i in rside)):
                 self.started = True
                 tx.start_side(side)

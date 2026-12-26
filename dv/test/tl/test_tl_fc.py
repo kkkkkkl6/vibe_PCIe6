@@ -41,19 +41,20 @@ async def fc_tx_vs_model(dut):
     await RisingEdge(dut.clk)
 
     # ---- advertisement
-    all_x1 = rng.random() < 0.4                 # Optimized_Update_FC needs scale 01b
+    mixed = os.environ.get("FC_MIXED") == "1"   # P headers infinite, P data not: the parts are independent (Table 3-2)
+    all_x1 = mixed or rng.random() < 0.4                 # Optimized_Update_FC needs scale 01b
     model, scale = {}, {}
     iv = 0
     for c in range(3):
         f = {}
         for part, fsz, width in (("H", FS_H, 8), ("D", FS_D, 12)):
-            sc = 1 if all_x1 else rng.choice([0, 1, 2, 3]) if c == 2 else rng.choice([1, 2, 3])
+            sc = (0 if mixed and (c, part) == (0, "H") else 1 if part == "D" and c == 0 else rng.choice([0, 1, 1])) if all_x1 else rng.choice([0, 1, 2, 3]) if c == 2 else rng.choice([1, 2, 3])
             if sc == 0:
                 val = 0                          # infinite
             else:
                 most = ((1 << (fsz[sc] - 1)) - 1) >> SHIFT[sc]
                 val = rng.choice([1, 2, rng.randint(1, most), most])
-                val = min(val, (1 << width) - 1)
+                val = min(val, (1 << width) - 1) if (c, part) != (0, "D") else rng.randint(1, 40)   # P waits often
             m = SharedTx(fsz[sc])
             m.init_limit(val << SHIFT.get(sc, 0), infinite=sc == 0)
             model[(c, part)], scale[(c, part)] = m, sc
@@ -80,11 +81,22 @@ async def fc_tx_vs_model(dut):
         step -= step % (1 << SHIFT[sc])
         return (m.limit + step) % mod
 
+    first = [m.limit for m in model.values()]
     checks = sends = stalls = 0
     max_d = rng.choice([8, 16, 32])
     dut.max_d_i.value = max_d
     bigs = {True: 0, False: 0}
-    for cyc in range(int(os.environ.get("FC_CYCLES", "20000"))):
+    cycles = int(os.environ.get("FC_CYCLES", "20000"))
+    for cyc in range(cycles):
+        if cyc == cycles // 2:                   # DL_Down and up again: the initial state, also of the open blocks of 4
+            dut.clear_i.value, dut.init_i.value = 1, 0
+            dut.consume_i.value = dut.upd_valid_i.value = dut.opt_valid_i.value = 0
+            await ClockCycles(dut.clk, 2)
+            assert int(dut.ok_o.value) == 0
+            dut.clear_i.value, dut.init_i.value = 0, 1
+            for m, val in zip(model.values(), first):
+                m.init_limit(val, infinite=m.infinite)
+            await ClockCycles(dut.clk, 2)
         need = [rng.choice([0, 1, 2, 3, 4, 5, 8, 32, rng.randint(0, 256)]) for _ in range(3)]
         dut.need_d_i.value = need[0] | need[1] << 9 | need[2] << 18
         dut.consume_i.value = 0
@@ -190,4 +202,4 @@ async def fc_tx_illegal_init(dut):
 def test_tl_fc(k):
     seed = int(os.environ.get("SEED", "0")) * 10 + k
     run_cocotb(filelist="rtl/ctrl/tl/tl.f", toplevel="p6_tl_fc_tx", test_module="dv.test.tl.test_tl_fc",
-               build_name="p6_tl_fc_tx", expect_tests=2, extra_env={"FC_SEED": str(seed)})
+               build_name="p6_tl_fc_tx", expect_tests=2, extra_env={"FC_SEED": str(seed), "FC_MIXED": str(int(k == 1))})

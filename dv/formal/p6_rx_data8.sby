@@ -1,0 +1,25 @@
+# p6_rx_data with eight Lanes: the properties of task rx_data4 of p6_mac_ctrl.sby. Too long for `make formal`, so it is not in
+# FORMAL_JOBS: run by hand, `make formal FORMAL_JOBS=dv/formal/p6_rx_data8.sby`.
+[tasks]
+prove
+
+[options]
+prove: mode prove
+prove: depth 6
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL --blackboxed-module p6_scrambler -G NL=8 p6_mac_pkg.sv p6_scrambler.sv p6_rx_data.sv --top p6_rx_data
+delete t:p6_scrambler
+setundef -undriven -anyseq
+delete -output w:*
+opt_clean -purge
+prep -top p6_rx_data
+
+[files]
+../../rtl/ctrl/mac/p6_mac_pkg.sv
+../../rtl/ctrl/mac/p6_scrambler.sv
+../../rtl/ctrl/mac/p6_rx_data.sv

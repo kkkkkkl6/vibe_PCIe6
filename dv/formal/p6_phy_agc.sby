@@ -1,0 +1,24 @@
+# Gain loop (p6_phy_agc): the gain moves one code at a time, never over the end of its range, not while it is stopped, and
+# only from a sum of a whole window that starts at least one window after the last step; the sums cannot overflow.
+# Proof by k-induction (window of 64 blocks, the real size). Cover with a window of 4.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 3
+cover: mode cover
+cover: depth 20
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+prove: read_slang -D FORMAL p6_phy_agc.sv --top p6_phy_agc
+cover: read_slang -D FORMAL -G WINDOW=4 p6_phy_agc.sv --top p6_phy_agc
+prep -top p6_phy_agc
+
+[files]
+../../phy/rtl/adapt/p6_phy_agc.sv

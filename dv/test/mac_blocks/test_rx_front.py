@@ -7,6 +7,8 @@
                   random bit position on each lane; for every TS, the difference of the two stamps
                   must equal the difference of the real arrival times in symbol times (the deskew
                   logic relies on this, §4.2.5.12)
+                  rx_lane_skp: in L0 one wrong bit makes a SKP out of the data symbol right behind a SKP Ordered Set
+                  of 1 to 5 SKP: one wrong symbol, the others keep their place (§4.2.1.1.3)
   p6_rx_ts_parse  TS1 / TS2 recognition (§4.2.5.1, Tables 4-25/4-26) and inverted identifiers
                   (§4.2.5.5): random mixes of good, inverted, damaged TSs and other words
 
@@ -59,7 +61,7 @@ class AlignModel:
                 elif pos:
                     self.stray = pos[0]
                 out = (1, (cat >> self.off) & M80)
-            else:
+            elif not unlock:            # no new lock in the clock of the request: locked_o shows the loss (DE-3)
                 for k in range(80):
                     if (cat >> k) & 0x7F in COMMAS:
                         self.locked, self.off = True, k
@@ -404,6 +406,71 @@ async def rx_lane_stamps(dut):
                 f"trial {trial}: starts {start} bits, stamps {a} / {b}: difference {(a - b) & 0x7F}, want {want}"
             checked += 1
     dut._log.info("checked %d TS stamp pairs", checked)
+
+
+@cocotb.test()
+async def rx_lane_skp(dut):
+    rng = random.Random(cocotb.RANDOM_SEED)
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    cocotb.start_soon(Clock(dut.rx_clk, 4, unit="ns").start())
+    skp_codes = {ENC[(SKP, rd)][0] for rd in (-1, 1)}
+    hits = 0
+    for trial in range(60):
+        dut.rst_n.value = 0
+        dut.rx_data0.value = dut.rx_data1.value = dut.stream_i.value = 0
+        await ClockCycles(dut.clk, 6)
+        dut.rst_n.value = 1
+        tx = LaneTx()
+        start = rng.randrange(0, 80)
+        codes = [tx.encode(s) for s in TS1_SYMS * 10]
+        n_train = len(codes)
+        want = []                                       # the data symbols of each word, None: the damaged one
+        for _ in range(4):
+            codes += [tx.encode(s) for s in [COM] + [SKP] * rng.randint(1, 5)]
+            data = [0x1C] + [rng.randrange(256) for _ in range(63)]
+            for i, s in enumerate(data):
+                c = tx.encode(s)
+                if i == 0:
+                    flip = [1 << b for b in range(10) if c ^ 1 << b in skp_codes]
+                    if flip:                            # only with one of the two disparities
+                        c ^= flip[0]
+                        data[0] = None
+                        hits += 1
+                codes.append(c)
+            want += [data[i:i + 8] for i in range(0, 64, 8)]
+        codes += [tx.encode(D10_2) for _ in range(64)]
+        bits = sum(1 << i for i in range(0, start, 2)) + sum(c << (start + 10 * k) for k, c in enumerate(codes))
+        n = (start + 10 * len(codes)) // 80
+        got, skps = [], [0]
+
+        async def collect():
+            while True:
+                await RisingEdge(dut.clk)
+                await Timer(1, unit="ps")
+                if int(dut.valid_o.value) & 1:
+                    v = int(dut.word_o.value) & M80
+                    skps[0] += int(dut.skp_o.value) & 1
+                    if skps[0]:
+                        got.append([(v >> (10 * i)) & 0x3FF for i in range(8)])
+
+        mon = cocotb.start_soon(collect())
+        for w in range(n):
+            await FallingEdge(dut.rx_clk)
+            dut.rx_data0.value = (bits >> (80 * w)) & M80
+            dut.stream_i.value = int(80 * w > start + 10 * (n_train - 16))      # before the first SKP comes out
+        await ClockCycles(dut.clk, 20)
+        mon.cancel()
+        assert skps[0] == 4, f"trial {trial}: {skps[0]} SKP Ordered Sets seen"
+        assert len(got) >= len(want)
+        for k, (g, e) in enumerate(zip(got, want)):
+            assert all(b is None or a == b for a, b in zip(g, e)), f"trial {trial}, word {k}: {g}, sent {e}"
+    dut._log.info("%d damaged symbols", hits)
+    assert hits > 40, hits
+
+
+def test_rx_lane_skp():
+    run_cocotb(filelist="dv/test/mac_blocks/rx_lane2.f", toplevel="tb_rx_lane2",
+               test_module="dv.test.mac_blocks.test_rx_front", testcase="rx_lane_skp", expect_tests=1)
 
 
 def test_rx_lane_stamps():

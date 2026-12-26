@@ -161,6 +161,7 @@ class EyeResult:
     mse: int                    # sum of e^2, e limited to +/-127
     near: int                   # samples closer than `off` to the nearest used threshold
     symbols: int
+    err: int = 0                # sum of e, limited in the same way
 
     def height(self, pam4: bool = True) -> int:
         return min(u + d for u, d in zip(self.up, self.down)) if pam4 else self.up[1] + self.down[1]
@@ -195,7 +196,8 @@ def eye_monitor(z: np.ndarray, s: np.ndarray, pam4: bool, off: int) -> EyeResult
         if np.any(d < 0):
             down[i] = int((-d[d < 0]).min())
         close[near] = np.minimum(close[near], np.abs(d))
-    return EyeResult(up, down, int(np.sum(np.clip(z - TARGET * s, -127, 127) ** 2)), int(np.sum(close < off)), len(z))
+    e = np.clip(z - TARGET * s, -127, 127)
+    return EyeResult(up, down, int(np.sum(e ** 2)), int(np.sum(close < off)), len(z), int(np.sum(e)))
 
 
 class Equalizer:

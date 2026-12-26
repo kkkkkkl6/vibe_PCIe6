@@ -24,9 +24,10 @@ class FakeLane:
         self.rng = random.Random(seed)                    # used in the order of the accesses
         self.log: list[tuple] = []
         self.addr = {a: n for n, (a, _) in registers().items()}
-        self.st = dict(eval=0, restricted=1, train=0, cal=1, p0=0, standby=0, rx_idle=1, rate=0, eval_seq=0, eq=0)
+        self.st = dict(eval=0, restricted=1, train=0, cal=1, p0=0, standby=0, rx_idle=1, rate=0, eval_seq=0, train_seq=0,
+                       eq=0)
         self.eye_end = self.gain_end = None
-        self.ctle = self.eye_len = 0
+        self.ctle = self.eye_len = self.train_answer = 0
         self.best_ctle = self.rng.randrange(1, 16)
         self.done: collections.Counter = collections.Counter()
         self.story = sorted(self._story(random.Random(seed + 1)))
@@ -58,7 +59,7 @@ class FakeLane:
                     t += rng.choice((900, 8_000, 40_000, 40_000))
                     at("eval end", eval=0)
                 elif what == "train":
-                    at("train", train=1)
+                    at("train", train=1, train_seq=-1)
                     t += rng.choice((1_500, 8_000))
                     at("train end", train=0)
                 elif what == "idle":
@@ -95,8 +96,7 @@ class FakeLane:
         self.t += ns
         while self.story and self.story[0][0] <= self.t:
             _, _, _, change = self.story.pop(0)
-            if change.get("eval_seq") == -1:
-                change = {**change, "eval_seq": (self.st["eval_seq"] + 1) % 16}
+            change = {k: (self.st[k] + 1) % 4096 if v == -1 else v for k, v in change.items()}
             self.st.update(change)
 
     def read(self, addr: int) -> int:
@@ -104,7 +104,9 @@ class FakeLane:
         v = 0
         if name == "pipe_status":
             f = registers()[name][1]
-            v = sum(self.st[k] << f[k][0] for k in self.st)
+            v = sum(self.st[k] << f[k][0] for k in self.st if k != "eval_seq")
+        elif name == "pipe_eval":
+            v = self.st["eval_seq"]
         elif name == "rx_status":
             v = int(self.eye_end is not None and self.t >= self.eye_end) << 1 | int(self.rng.random() < 0.3) << 2
         elif name == "eye_mse_lo":
@@ -117,6 +119,8 @@ class FakeLane:
             v = self.mse & M32
         elif name == "eye_mse_hi":
             v = self.mse >> 32
+        elif name == "eye_sum":
+            v = int(self.rng.uniform(-1, 1) ** 3 * (40 << 5 + self.eye_len)) & 0xFFFFFFF
         elif name.startswith("rx_taps_now") or name in ("rx_now", "cdr_freq"):
             v = self.rng.getrandbits({"rx_now": 22, "cdr_freq": 27}.get(name, 32))
         else:
@@ -133,9 +137,11 @@ class FakeLane:
             self.eye_len = v & 15
         elif name == "rx_cmd" and v & 2:
             self.eye_end = self.t + (1 << self.eye_len)
+        elif name == "pipe_train":
+            self.train_answer = v & 0xFFF
         elif name == "pipe_cmd":
             for bit, key in ((1, "eval"), (2, "train"), (4, "cal")):
-                if v & bit:
+                if v & bit and (key != "train" or self.train_answer == self.st["train_seq"]):
                     self.done[key] += 1
                     self.st[key] = 0
 

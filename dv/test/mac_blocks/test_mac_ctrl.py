@@ -751,6 +751,38 @@ async def _path(dut, partner, det, done, limit=60_000) -> list[tuple[str, int]]:
 
 
 @cocotb.test()
+async def ltssm_retimer(dut):
+    """Configuration.Complete at 2.5 GT/s (§4.2.7.3.5): Retimer Present and Two Retimers Present (TS2 symbol 5 bits 4 and 5) of
+    any configured Lane go to Link Status 2; the eight TS2 must be identical in them; every training sets them again."""
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    for bits in ((0, 0, 0, 0), (0, 0, 1, 0), (3, 3, 3, 3), (0, 0, 0, 0), (0, 3, 1, 0), (1, 1, 1, 1)):
+        for change in (False, True):
+            await ltssm_reset(dut)
+            assert int(dut.retimer_o.value) == 0
+            log, p, n = Log(), Partner(dut), [0]
+
+            def fix(s, l, t):
+                if s != "COMPLETE":
+                    return t
+                n[0] += l == 0
+                # change: on Lane 1 another value in every seventh TS2, 10 times: never eight in a row until then
+                b = bits[l] ^ (2 * (change and l == 1 and n[0] % 7 == 0 and n[0] <= 70))
+                return ts_pack(1, LINK, l, p.rate, ctrl=b << 4)
+
+            p.fix = fix
+            env = cocotb.start_soon(ltssm_env(dut, p, [0xF], log))
+            for _ in range(40_000):
+                await RisingEdge(dut.clk)
+                if log and log[-1] == "L0":
+                    break
+            assert log[-1] == "L0", log[-1]
+            want = bits[0] | bits[1] | bits[2] | bits[3]
+            assert int(dut.retimer_o.value) == want, (bits, change, int(dut.retimer_o.value))
+            assert n[0] >= (78 if change else 8) and (change or n[0] < 40), (n, change)
+            env.kill()
+
+
+@cocotb.test()
 async def ltssm_rare(dut):
     """Ways out of the training states that a normal partner never causes (Upstream Port)."""
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
@@ -1556,6 +1588,12 @@ def test_ltssm():
     run_cocotb(filelist="dv/test/mac_blocks/ltssm.f", toplevel="p6_ltssm",
                parameters={"NL": NL, "FAST_SIM": 1}, test_module="dv.test.mac_blocks.test_mac_ctrl",
                testcase="ltssm_scenarios", expect_tests=1, defines={"P6_CHECKS": 1}, build_args=["--assert"])
+
+
+def test_ltssm_retimer():
+    run_cocotb(filelist="dv/test/mac_blocks/ltssm.f", toplevel="p6_ltssm",
+               parameters={"NL": NL, "FAST_SIM": 1}, test_module="dv.test.mac_blocks.test_mac_ctrl",
+               testcase="ltssm_retimer", expect_tests=1, defines={"P6_CHECKS": 1}, build_args=["--assert"])
 
 
 def test_ltssm_speed():

@@ -423,6 +423,96 @@ module p6_l0p
       if (st_q inside {S_DOWN, S_UP} && f_st != st_q) assert (f_sent);
     end
   end
+
+  // ---- the answers, the rule for two requests at the same time, and the end of every request (§4.2.6.7)
+  function automatic logic [3:0] f_w(input logic [3:0] c);                   // L0p width code: {legal, log2}
+    f_w = c == 4'h0 ? 4'b1100 : c == 4'h1 ? 4'b1000 : c == 4'h2 ? 4'b1001 : c == 4'h4 ? 4'b1010
+        : c == 4'h8 ? 4'b1011 : 4'b0000;
+  endfunction
+  dllp_link_mgmt_t f_tx;
+  assign f_tx = dllp_o;
+  logic f_req, f_other, f_nakd, f_ackd, f_en, f_mine, f_nakdn;               // the clock before
+  logic [2:0] f_rw, f_tgt, f_rxw, f_txw;
+  st_t f_s;
+  logic [3:0] f_wr, f_wa;
+  assign f_wr = f_w(rx.link_width);
+  assign f_wa = f_w(rx.response_payload);
+  logic f_lm;                                                                // a Link Management DLLP for L0p counts
+  assign f_lm = rx_dllp_valid_i && rx.dllp_type == 8'h28 && rx.lm_type == 8'h00 && usable && !hold_i;
+  logic f_owin;                                                              // the request received wins
+  always_comb begin
+    if (prio_q != rx.l0p_priority) f_owin = rx.l0p_priority;                 // the one with priority
+    // both: lower; none: higher
+    else if (f_wr[2:0] != tgt_q) f_owin = prio_q ? f_wr[2:0] < tgt_q : f_wr[2:0] > tgt_q;
+    else f_owin = !IS_DSP;                                                   // the same width: the Downstream Port
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      {f_req, f_other, f_nakd, f_ackd, f_en, f_mine, f_nakdn} <= '0;
+      {f_rw, f_tgt, f_rxw, f_txw} <= '0;
+      f_s <= S_IDLE;
+    end else begin
+      f_req   <= f_lm && rx.l0p_cmd == 4'b0100 && f_wr[3] && f_wr[2:0] <= cfg_wl_i;
+      f_other <= f_owin;
+      f_nakd  <= f_lm && rx.l0p_cmd == 4'b0111 && f_wa == {1'b1, tgt_q};
+      f_ackd  <= f_lm && rx.l0p_cmd == 4'b0110 && f_wa == {1'b1, tgt_q};
+      f_en    <= en_i;
+      f_nakdn <= nak_dn_i && !rx.l0p_priority;
+      f_mine  <= mine_q;
+      f_rw    <= f_wr[2:0];
+      f_tgt   <= tgt_q;
+      f_rxw   <= rx_wl_i;
+      f_txw   <= tx_wl_i;
+      f_s     <= st_q;
+    end
+  end
+  logic f_own;                                                               // a request of ours is out
+  // its Ack was lost: the partner is there already
+  logic f_lost;
+  assign f_lost = f_tgt < f_cfg && f_rxw == f_tgt;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) f_own <= 1'b0;
+    else f_own <= st_q != S_IDLE && mine_q;
+  end
+  always_comb begin
+    if (rst_n && f_past && f_rst && f_us && usable) begin
+      // a request while nothing is going on is always answered: Ack and the change starts, or Nak and it does not
+      if (f_req && f_s == S_IDLE) begin
+        assert (snd_q && f_w(f_tx.response_payload) == {1'b1, f_rw});
+        if (!f_en || (f_rw < f_rxw && f_nakdn)) assert (f_tx.l0p_cmd == 4'b0111 && !(st_q inside {S_DOWN, S_UP}));
+        else begin
+          assert (f_tx.l0p_cmd == 4'b0110 && tgt_q == f_rw && !mine_q);
+          assert (st_q == (f_rw < f_txw ? S_DOWN : f_rw > f_txw ? S_UP : S_IDLE));
+        end
+      end
+      // both ask at once: exactly one side gives in
+      // (not in the clock in which the partner has just turned its Lanes off for our own request: its next request
+      // comes 1 µs
+      // later at the earliest)
+      if (f_req && f_s == S_WAIT && !f_ackd && !f_lost && f_en && f_other) assert (snd_q
+          && f_tx.l0p_cmd == 4'b0110 && tgt_q == f_rw);
+      if (f_req && f_s == S_WAIT && !f_other && !f_ackd && !f_nakd && !f_lost)
+        assert (st_q inside {S_WAIT, S_IDLE} && scmd_q == C_REQ);
+      // our own request: the change starts with its Ack, and it always ends with one ack_o
+      if (f_ackd && f_s == S_WAIT) assert (st_q == (f_tgt < f_txw ? S_DOWN : f_tgt > f_txw ? S_UP : S_IDLE));
+      if (f_own && f_s != S_IDLE && st_q == S_IDLE && !(f_ackd && f_tgt == f_txw) && mine_q && !(f_s == S_WAIT
+          && f_sent))
+        assert (ack_o);
+      if (ack_o && ok_o && f_own) assert (f_tgt == f_rxw && f_tgt == f_txw);
+    end
+    if (rst_n && f_past) begin
+      if (dllp_ov_o && f_tx.l0p_cmd == 4'b0100) assert (f_w(f_tx.link_width) == {1'b1, swl_q}
+          && f_tx.l0p_priority == sprio_q);
+      if (dllp_ov_o && f_tx.l0p_cmd != 4'b0100) assert (f_w(f_tx.response_payload) == {1'b1, swl_q});
+      // no wait without an end: 24 ms for the training of Lanes, three requests of 2 µs
+      if (st_q == S_UP) assert (32'(t_q) <= T_UP);
+      if (st_q == S_WAIT) assert (try_q <= 2'd2);
+      // the receiver is told which Lanes may leave or join
+      assert (rx_dn_o == (st_q inside {S_DOWN, S_WAIT} && tgt_q < rx_wl_i) && rx_up_o == (st_q == S_UP));
+      assert (rx_dn_wl_o == tgt_q && rx_up_wl_o == tgt_q && tx_wl_o == tgt_q);
+      assert (busy_o == (st_q != S_IDLE || snd_q));
+    end
+  end
 `endif
 
 endmodule

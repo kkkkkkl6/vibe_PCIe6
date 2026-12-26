@@ -137,6 +137,29 @@ module p6_phy_rx_gearbox (
       if (!pam4) assert (!(div_q && full));                  // the word is stable while RxCLK is high
     end
   end
+
+  // The bits of a symbol: PAM4 both bits of the level, two levels: the upper half is 1. RxValid of a word: stable_i
+  // in the
+  // clock of its last block. RxCLK gets an edge for every word.
+  logic f_full, f_stable, f_v, f_rst;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_full <= 1'b0;
+      f_v    <= 1'b0;
+    end else begin
+      f_full <= full;
+      if (full) f_v <= stable_i;
+    end
+  end
+  always_comb begin
+    for (int s = 0; s < 32; s++) begin
+      if (rate_i == 4'd5) assert (bits[2*s] == (level_i[s] == 2'd1 || level_i[s] == 2'd3)
+          && bits[2*s+1] == (level_i[s] >= 2'd2));
+      else assert (bits[s] == (level_i[s] >= 2'd2));
+    end
+    if (rst_n) assert (rx_valid_o == f_v && rx_data_o == word_q);
+    if (rst_n && !pam4) assert (rx_clk_o == f_full);
+  end
 `endif
 
 endmodule

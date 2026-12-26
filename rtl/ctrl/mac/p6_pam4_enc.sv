@@ -32,6 +32,7 @@ module p6_pam4_enc
     dc_o = '0;
     for (int u = 0; u < 32; u++) begin
       g = sym_i[2*u+:2];
+      p = g;                                          // in every branch: no feedback from the last value
       case (kind_i[u/4])
         PK_HALF: begin
           t = {g[1], g[1]};

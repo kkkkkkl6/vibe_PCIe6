@@ -27,6 +27,7 @@ module p6_pam4_dec
     pr = pre_q;
     for (int u = 0; u < 32; u++) begin
       r = level_i[2*u+:2];
+      p = r;                                          // in every branch: no feedback from the last value
       case (kind_i[u/4])
         PK_SCR: begin
           p = precode_i ? r + (pr ? rp : 2'd0) : r;   // mod 4

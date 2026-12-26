@@ -22,6 +22,7 @@ The MAC trains the Link to L0 over a PIPE 7.1 SerDes-architecture interface ([ph
 | `p6_eq` | `p6_eq.sv` | Equalization at 32 and 64 GT/s: phases, answers, requests, preset table, precoding (section 10) | 4.2.4, 4.2.7.4.2 |
 | `p6_eq_bus` | `p6_eq_bus.sv` | One Lane: equalization jobs as groups of PHY register writes, registers the PHY writes back | phy_arch.md §6 |
 | `p6_rx_lane` | `p6_rx_lane.sv` | Per lane: elastic buffer, polarity, symbol lock, 8b/10b decode, Ordered Set alignment, SKP removal, TS parse | 4.2.1, 4.2.5.5, 4.2.8 |
+| `p6_rx_skp_drop` | `p6_rx_skp_drop.sv` | Clock tolerance at 32 and 64 GT/s: shortens SKP Ordered Sets before the elastic buffer | 4.2.8, 4.3.6.7 |
 | `p6_rx_align` | `p6_rx_align.sv` | Finds a comma in the raw 80-bit words and cuts the stream into symbols | 4.2.1.1 |
 | `p6_rx_symalign` | `p6_rx_symalign.sv` | Puts every Ordered Set at symbol 0 of a word; removes SKP Ordered Sets (1–5 SKPs) | 4.2.8.1 |
 | `p6_rx_ts_parse` | `p6_rx_ts_parse.sv` | TS1/TS2 fields; inverted identifiers request a polarity flip | 4.2.5.1, 4.2.5.5 |
@@ -39,9 +40,56 @@ The MAC trains the Link to L0 over a PIPE 7.1 SerDes-architecture interface ([ph
 | Word | 80 bits = 8 symbols per lane | PIPE width 3 |
 | TX rate | one word per lane every other PCLK | TxDataValid toggles |
 | RX | 80-bit RxData per RxCLK (PCLK / 2), raw and unaligned | The MAC aligns (SerDes architecture) |
-| Elastic buffer | `p6_fifo_async`, 8 words per lane | Crosses RxCLK → PCLK. No clock offset is modeled yet, so no SKP add/remove is needed for rate; SKP Ordered Sets are removed in `p6_rx_symalign` |
+| Elastic buffer | `p6_fifo_async`, 8 words per lane | Crosses RxCLK → PCLK. PCLK can take a word every clock and gets one every other clock, so a partner that is faster (up to 600 ppm) is no problem; SKP Ordered Sets are removed in `p6_rx_symalign`. 32 and 64 GT/s: below |
 
 **Word alignment.** After `p6_rx_symalign`, every Ordered Set starts at symbol 0 of a word. A TS is exactly 2 words. A flit is 256 / width symbols per lane (16 to 256), a multiple of 8, so flits stay word-aligned. SKP Ordered Sets are removed. The next word is flagged so the descrambler reloads its seed there (COM resets the LFSR; SKP does not advance it).
+
+**K Symbols inside a flit at 2.5 GT/s.** One wrong bit can turn a data Symbol into a K Symbol. In a Data Stream in Flit Mode (L0) this is an error for the FEC, like any other wrong byte (§4.2.1.1.3):
+
+| Case | What the receiver does |
+|---|---|
+| COM alone, inside the data | Stays where it is. A COM moves the stream of a Lane only with a second sign of an Ordered Set: SKP, IDL or PAD right behind it, or a COM 16 Symbols before it (second TS1 of a partner in Recovery) |
+| Other K Symbol or invalid code | One wrong byte; the flit goes on |
+| COM as Symbol 0 on every configured Lane at once (x1: with a K Symbol behind it) | An Ordered Set. The started flit is cut (`cut_o`): see the next row |
+| Any Ordered Set in the middle of a flit | Symbols were lost, or it was a false one. The flit layer gets an invalid flit (`lost_o`), so its sequence number is counted and it is sent again (§4.2.3.4.2.1) |
+| SKP with the wrong disparity, also right behind a SKP Ordered Set | One wrong byte, not a longer SKP Ordered Set: one wrong bit can make a SKP out of data only with the wrong disparity (Appendix B), and the COM in front has set it right |
+| A word that looks like the start of a TS on one Lane | `p6_rx_deskew` stays aligned: it checks TS against each other only outside of this Data Stream |
+
+Limits (but for the last row, the data stays right; it needs a replay or a Recovery):
+
+| Damage | Result |
+|---|---|
+| Two damaged Symbols side by side that look like COM + SKP, not at the start of a flit; at x1 also COM + PAD, IDL or COM | An Ordered Set out of place: Recovery at once (see below), with any number of Lanes |
+| COM + SKP exactly at the start of a flit | No signal at once: it looks like a SKP Ordered Set where one may be. The flits behind it are shifted and fail CRC. The next real SKP Ordered Set is out of place then and starts Recovery |
+| Several of these between two real SKP Ordered Sets | Not seen if the Symbols taken away add up to a whole flit on every Lane: a flit could then be replaced without an error. One of them takes 8 Symbols at most (COM and 7 SKP), so it needs at least 2 on each Lane at x16 (16 Symbols of a flit per Lane) and 32 at x1 (256) |
+
+**Data that never came, in L0 (all rates).** When a Lane loses its lock, whole flits can be missing, and nobody can count them. The next flit without an explicit number would get the number of a lost one. So `p6_mac` (`data_lost`) sends the LTSSM to Recovery at once, where the sequence numbers are exchanged again (§4.2.3.4.2.1). The deskew buffers are cleared in the clock in which L0 ends, before any word behind the gap. From the signal on no flit goes to the flit layer until that exchange, except the invalid one that `lost_o` reports.
+
+| | |
+|---|---|
+| Lane without Symbol lock (2.5 GT/s) or Block alignment (32, 64 GT/s) | Recovery, as soon as the Lane is not in Electrical Idle. A loss in Configuration.Idle or Recovery.Idle counts too, once in L0 |
+| Lanes out of step (`p6_rx_deskew` not aligned, also after a full buffer) | Recovery |
+| 2.5 GT/s, Flit Mode: an Ordered Set that does not start at Symbol 0 of a word (`moved_o`) | Recovery. A flit is a multiple of 8 Symbols on each Lane, so in a stream in step this cannot happen, whatever the length of a SKP Ordered Set |
+| 2.5 GT/s: one Lane is shifted because one of its SKP Ordered Sets was damaged | Every flit fails its check until the next SKP Ordered Set (6.2 µs at most), which does not start at Symbol 0 on that Lane then (`moved_o`). If exactly 8 Symbols are left in the data (two SKP Ordered Sets back to back, both damaged), the next one cuts a flit instead (`lost_o`) |
+| 2.5 GT/s, Flit Mode: an Ordered Set cuts a flit (`lost_o`) | Recovery |
+| 32 and 64 GT/s: a Lane in use shows neither flit data nor an EIOS (`stream_end_o` of `p6_rx_deskew`) | Recovery. An EIEOS has ended the Data Stream; after a real one TS come. One damaged Symbol can make a false one at 32 GT/s (symbol 0 of a SKP Ordered Set, 99h to 00h) |
+| ... while other Lanes go on, or have an EIOS | Also a Framing Error (§4.2.3.2; at 32 GT/s a Receiver may check it, §4.2.2.3.4) |
+| Lane that has received an EIOS in L0 (L1, L2, L0p) | Does not count, until it receives TS again |
+| Lane that is off for L0p | Does not count |
+
+**Known limit at 64 GT/s (DV-16).** If a Recovery comes in the middle of an L0p width increase, the FIFO of a Lane that was being added can fill up while `p6_rx_deskew` still searches; all FIFOs are cleared then, and the last common marker can be lost. The Link waits in Recovery.Idle until its timeout (2 ms; 40 µs with `FAST_SIM`) and trains again. No wrong data.
+
+**Clock tolerance at 32 and 64 GT/s.** Without SRIS the partner may send up to 600 ppm faster than PCLK runs: one word too many every 1666 clocks (§4.2.8). The receive path takes one word per PCLK, so `p6_rx_skp_drop` takes a part out of every SKP Ordered Set in the RxCLK domain. A slower partner only leaves gaps.
+
+| | 32 GT/s | 64 GT/s |
+|---|---|---|
+| Removed from each SKP | 4 SKP Symbols (32 bits) | 8 bytes (64 bits) |
+| Rate gained with SKPs 375 / 750 Blocks apart | 656 ppm | 664 ppm |
+| Found by | 2 equal half words of the pattern 99h | 5 equal half words of the pattern F0h 0Fh |
+| EIOS, the same pattern at another position | Loses its last 4 symbols. `p6_rx32_lane` reports it from its first half (symbols 0–3 decide, §4.2.5.3). If Electrical Idle comes before that half is complete or has been taken, the Sync Header and symbols 0–3 in its buffer are enough | Shorter than 5 half words at any offset: stays whole |
+| No RxValid or Electrical Idle | One idle word of four is left out; else the buffer would be full when the data starts | The same |
+
+The words are not aligned yet at this point. A whole number of pattern periods is taken out of a run of them, so nothing else moves. The arrival times for the deskew at these rates come from a PCLK counter, not from a count of words: the recovered clocks of the Lanes start one by one and slip while the receivers train.
 
 **SKP transmission.** Every 1180 symbol times at a unit boundary (§4.2.8.4), the transmitter sends one word holding two SKP Ordered Sets back to back. This keeps the transmit word boundary. Receivers accept back-to-back SKP Ordered Sets.
 
@@ -69,9 +117,9 @@ A stamp of whole words (the first design) could not tell these apart. A lane tha
 | Configuration.Linkwidth.Accept | 4.2.7.3.2 | DSP: Link N. USP: echoes N on the lanes that got it | Lane numbers chosen → Lanenum.Wait; Flit_Mode_Enabled set |
 | Configuration.Lanenum.Wait | 4.2.7.3.4 | TS1 with Lane numbers; other lanes PAD/PAD | DSP: received numbers changed on all lanes. USP: numbers changed or TS2 |
 | Configuration.Lanenum.Accept | 4.2.7.3.3 | TS1 | DSP: numbers match, or are reversed (lane reversal) → Complete; a smaller group matches → narrower Link. USP: matching TS2 → Complete |
-| Configuration.Complete | 4.2.7.3.5 | TS2 with the agreed numbers; unused lanes idle | 8 TS2 with matching numbers on all lanes, 16 TS2 sent, deskew done |
+| Configuration.Complete | 4.2.7.3.5 | TS2 with the agreed numbers; unused lanes idle | 8 TS2 with matching numbers and, at 2.5 GT/s, identical Retimer Present bits on all lanes, 16 TS2 sent, deskew done. The Retimer bits of any lane go to Link Status 2 |
 | Configuration.Idle | 4.2.7.3.6 | IDLE Flits or Idle data | 2 IDLE Flits received and 4 sent after the first (Flit Mode); 8 Idle symbols received and 16 sent (Non-Flit) |
-| L0 | 4.2.7.5 | IDLE Flits / Idle data with SKPs | TS1 / TS2 on a configured lane, directed (`retrain`: REPLAY_NUM rollover, Sequence Number Handshake timeout, Retrain Link; `hot_reset_req` on a Downstream Port), or Electrical Idle detected on all configured lanes for 128 µs (permitted by 4.2.7.5), or an EIOS that was not agreed → Recovery.RcvrLock. `low_req`: EIOS sent and received → L1 or L2 ([pm_arch.md](pm_arch.md)) |
+| L0 | 4.2.7.5 | IDLE Flits / Idle data with SKPs | TS1 / TS2 on a configured lane, directed (`retrain`: REPLAY_NUM rollover, Sequence Number Handshake timeout, Flow Control Update timeout, Retrain Link; `hot_reset_req` on a Downstream Port), or Electrical Idle detected on all configured lanes for 128 µs (permitted by 4.2.7.5), or an EIOS that was not agreed → Recovery.RcvrLock. `low_req`: EIOS sent and received → L1 or L2 ([pm_arch.md](pm_arch.md)) |
 | L1, L2 | 4.2.7.7, 4.2.7.8 | Electrical Idle (PowerDown = P1) | L1: `low_wake` or an exit from Electrical Idle → Recovery.RcvrLock. L2: an exit → Detect |
 | Recovery.RcvrLock | 4.2.7.4.1 | TS1 with the configured Link and Lane numbers | 8 consecutive TS1/TS2 with our numbers and speed_change = 0 on all configured lanes → RcvrCfg (with Extended Synch set, not before 1024 TS1 were sent). 24 ms: Configuration (a TS with our numbers arrived) or Detect |
 | Recovery.RcvrCfg | 4.2.7.4.4 | TS2, same numbers; Hot Reset bit set by a Downstream Port directed to Hot Reset (Flit Mode) | 8 consecutive TS2 with our numbers, same rate ID, speed_change = 0 on all configured lanes, 16 TS2 sent after one received, deskew done (2.5 GT/s only) → Recovery.Idle. 48 ms → Detect |
@@ -113,7 +161,7 @@ All Configuration substates also go to Detect on their timeout (24 ms / 2 ms) or
 | Equalization redo, 8 and 16 GT/s equalization, Phases 2 and 3 skipped by a Downstream Port | 4.2.4, 4.2.7.4.2 | See section 10, gaps |
 | Disabled, Loopback (every Port must be able to be a Loopback Follower, 4.2.6.11), Polling.Compliance; Recovery.RcvrCfg → Configuration (partner-initiated width change in Flit Mode); directed Configuration / Disabled / Loopback from Recovery.Idle | 4.2.7.2.2, 4.2.7.4.4, 4.2.7.9–4.2.7.10 | Later. A partner that starts a width change makes this side time out in Recovery.RcvrCfg (48 ms) and train again from Detect |
 | L0s | 4.2.7.6 | Not planned (Flit Mode uses L0p) |
-| Clock offset (SRNS/SRIS ppm): SKP add/remove in the elastic buffer | 4.2.8 | When the channel model gets ppm |
+| SRIS (5600 ppm) | 4.2.8 | Not in v1.0. SRNS (600 ppm) is built |
 | Crosslinks, upconfigure, Modified TS1/TS2 | 4.2.5.1, 4.2.7.3 | Not in v1.0 |
 
 ## 4. Parameters
@@ -149,11 +197,14 @@ Inputs `retrain` (go to Recovery from L0), `speed_req` (level: go to the highest
 | Test | File | Shows |
 |---|---|---|
 | `test_mac_train` | `dv/test/mac/test_mac_train.py` | The RTL MAC trains with the VIP over PIPE: x1, x4, x16 as Endpoint; x4, x16 as Root Port; skew + polarity + lane reversal; x8 DUT with a x4 partner; Non-Flit Mode; reversal done by the DUT; a reversed board where neither side can reverse (no L0, back to Detect); Fundamental Reset of the DUT in L0, then a new training. Each passing case checks L0 on both ends, width and mode, Lane numbers across each wire, polarity per lane, error-free IDLE Flits both ways, no PIPE rule broken (VIP PIPE monitor), and every LTSSM state visited. M8 cases: Recovery started by the VIP (TS1 in L0) or by the DUT (`retrain`), as Endpoint and Root Port, Flit and Non-Flit Mode; Hot Reset directed by the VIP (DUT Endpoint, Flit and Non-Flit Mode) and by the DUT (Root Port). Both ends must take the Recovery / Hot Reset path and come back to L0 with the same checks |
-| `test_symalign` | `dv/test/symalign/test_symalign.py` | `p6_rx_symalign` vs. a Python model: random TS, data and SKP Ordered Sets with 1–5 SKPs |
+| `test_mac_train`, data lost in L0 | `dv/test/mac/test_mac_train.py` | The DUT must leave L0 by itself at once and train back. 2.5 GT/s: a Lane loses Symbol lock (`unlock`), two damaged symbols look like an Ordered Set in the middle of a word (`moved`) or of a flit (`cut`). 32 and 64 GT/s: a false EIEOS in an Ordered Set slot (`eieos`). 64 GT/s: a SKP Ordered Set of 32 or 48 bytes on one Lane (`skp_short`, `skp_long`), with a Receiver Error |
+| `test_symalign` | `dv/test/symalign/test_symalign.py` | `p6_rx_symalign` vs. a Python model: random TS, data and SKP Ordered Sets with 1–5 SKPs; in a Data Stream in L0: single K symbols in the data stay where they are, TS1 in the middle of a flit move the stream and give `moved_o` once |
 | `test_rx_align`, `test_ts_parse` | `dv/test/mac_blocks/test_rx_front.py` | `p6_rx_align` vs. a bit-level model: random comma offsets, polarity, lock loss on Electrical Idle and `unlock_i`. `p6_rx_ts_parse` vs. a model that decides from word contents: TS0 detection, TS1/TS2 fields, PAD Link / Lane, inverted TS identifiers (D21.5 / D26.5) |
 | `test_rx_lane_stamps` | `dv/test/mac_blocks/test_rx_front.py` | Two `p6_rx_lane`s (`tb_rx_lane2.sv`) get the same TS1 stream at different random bit positions; for every TS the difference of their stamps equals the real difference in arrival symbol time |
-| `test_deskew` | `dv/test/mac_blocks/test_rx_back.py` | `p6_rx_deskew`: skews of 0–5 symbol times, a skew change mid-stream (detected, re-aligned), lane masks, lanes that come up one or more TSs late (including first heads exactly 11 symbol times apart), a lane that stops (FIFO full). Every output must hold the same word on all lanes, one word up each time |
+| `test_rx_lane_skp` | `dv/test/mac_blocks/test_rx_front.py` | L0: one wrong bit makes a SKP out of the data symbol behind a SKP Ordered Set of 1–5 SKPs: one wrong symbol, the others keep their place |
+| `test_deskew` | `dv/test/mac_blocks/test_rx_back.py` | `p6_rx_deskew`: skews of 0–5 symbol times, a skew change mid-stream (detected, re-aligned), lane masks, lanes that come up one or more TSs late (including first heads exactly 11 symbol times apart), a lane that stops (FIFO full). Every output must hold the same word on all lanes, one word up each time. False markers on one lane in L0 at 2.5 GT/s do not end the alignment |
 | `test_rx_data` | `dv/test/mac_blocks/test_rx_back.py` | `p6_rx_data`: words built as a transmitter sends them (TS, removed SKP, flits striped over logical lanes, scrambled) at x1/x2/x4 with a random lane order. Every flit byte for byte; IDLE Flits flagged; flits cut by an Ordered Set reported; Non-Flit Idle data |
+| `test_rx_data_pair` | `dv/test/mac_blocks/test_rx_back.py` | x1 in L0 at 2.5 GT/s: COM with PAD, IDL or COM behind it in every word of a flit: never fewer reports (`flit_valid_o`, `lost_o`) than flits |
 | `test_tx` | `dv/test/mac_blocks/test_mac_ctrl.py` | `p6_tx`: every output bit decoded per lane by the VIP receiver (comma lock, 8b/10b with disparity, Ordered Sets, descrambling). TS1/TS2 fields per lane, SKP every 1180–1538 symbol times, Electrical Idle on unused lanes, flits rebuilt from the lanes equal the flits taken (x4, x2, x1, random lane order), Idle data 00h |
 | `test_pipe_ctrl` | `dv/test/mac_blocks/test_mac_ctrl.py` | `p6_pipe_ctrl` with a PHY responder with random delays: Reset# held 16 PCLKs, PowerDown changes only after PhyStatus, receiver detection only in P1, detected-lane mask equals RxStatus 011b per lane |
 | `test_msgbus` | `dv/test/mac_blocks/test_msgbus.py` | `p6_msgbus` against a model of the PHY end: write groups in both directions, reads, no write before write_ack, `hold_i` only stops new groups, every broken bus rule is reported |
@@ -165,11 +216,15 @@ Inputs `retrain` (go to Recovery from L0), `speed_req` (level: go to the highest
 
 | Job | Block | Proven |
 |---|---|---|
-| `p6_rx_symalign` | `p6_rx_symalign` | Buffer never over- or under-runs; words go out only with 8 symbols; no symbol lost or reordered between a COM and the next Ordered Set (tracked symbol reaches the output port at its place) |
-| `p6_rx_deskew` | `p6_rx_deskew` (x2) | FIFO occupancy ≤ depth; pops only from non-empty configured lanes; aligned reads take one word from every configured lane; data integrity of a tracked word |
-| `p6_mac_ctrl` | `p6_pipe_ctrl`, `p6_tx`, `p6_rx_data`, `p6_rx_align` | PIPE handshake rules (PowerDown only P0/P1, TxDetectRx only in P1 with nothing pending, no PowerDown change while one is pending); transmit unit lengths and SKP spacing counter, flit taken only at a flit unit start; flit word counter bounds; comma offset inside the window |
-| `p6_msgbus` | `p6_msgbus` | Length and framing of every M2P transaction, no write between write_committed and write_ack, receive buffer bound |
-| `p6_ltssm` | `p6_ltssm` (x2) | Only the allowed state transitions (Figures 4-49 to 4-52, incl. Recovery and Hot Reset); every timeout leads to a state change; LinkUp never in Detect, Polling or Hot Reset, always in L0 and Recovery; an Idle substate goes to RcvrLock at most once before L0 (idle_to_rlock_transitioned); Hot Reset sends TS1 with the Hot Reset bit; Electrical Idle in Detect; configured lanes non-empty and a subset of the detected lanes |
+| `p6_rx_symalign` | `p6_rx_symalign` | Buffer never over- or under-runs; words go out only with 8 symbols; no symbol lost or reordered between a COM and the next Ordered Set (tracked symbol reaches the output port at its place); only the symbols before a COM that starts an Ordered Set and whole SKP Ordered Sets are removed; the word after one is marked, no other. **Limit:** the symbol tracking ends at the first K symbol; what one inside a flit does is proven in `p6_rx_flit_pos` |
+| `p6_rx_flit_pos` | `p6_rx_symalign` (one lane of x1, x4, x16), `p6_rx_data` (x1, x4, x16), L0 in Flit Mode at 2.5 GT/s | With one damaged symbol anywhere in a flit (§4.2.1.1.3): no symbol of a flit is ever removed, and each flit position gives exactly one flit. The expectation comes from labels that the source puts on the symbols, not from counters of the RTL. **Limits:** one damaged symbol in 17 symbol times; Ordered Sets not damaged; the first symbol behind a SKP Ordered Set not damaged into a SKP; lanes in step; lock, decoder and clock crossing not included |
+| `p6_rx_skp_drop` | `p6_rx_skp_drop` | 32 and 64 GT/s: only repeated half words of the SKP pattern are left out, exactly 32 or 64 bits of each run; every other half word comes out once, unchanged, in order. 2.5 GT/s and Electrical Idle: words pass unchanged, at most one idle word of four is left out |
+| `p6_rx_hs_lanes` | `p6_rx32_lane`, `p6_rx64_lane` | 32 GT/s: one EIOS gives one `eios_o`, none without its Sync Header and first four symbols at a Block boundary (search for the Block alignment and scrambler cut away; not covered: an EIOS more than a Block behind the head of the buffer). 64 GT/s: every aligned word is parsed once, unchanged; `word_i` has no effect without `valid_i`; a complete EIOS always gives `eios_o`; Framing Error exactly when a SKP Ordered Set in a Data Stream has no SKP_END up to its 5th chunk after the first. **Limit:** words are counted from the alignment of the RTL on; that it gives up its alignment only for a reason is not proven |
+| `p6_fifo_async` | `p6_fifo_async` (elastic buffer) | Any clock ratio, resets ending in any order: no overflow or underflow, every word read once, unchanged, in order |
+| `p6_rx_deskew` | `p6_rx_deskew` (x2) | FIFO occupancy ≤ depth; pops only from non-empty configured lanes; aligned reads take one word from every configured lane; data integrity of a tracked word of any lane; the lanes go out together only from marker words at most `LIMIT` symbol times apart, and the search ends as soon as they are there; an alignment ends only with a full FIFO, markers that do not fit (not in L0 at 2.5 GT/s) or an L0p error, always reported, else every word goes out. **Limit:** lanes that are out of step without a marker are not noticed here |
+| `p6_mac_ctrl` | `p6_pipe_ctrl`, `p6_tx`, `p6_rx_data`, `p6_rx_align` | PIPE handshake rules (PowerDown only P0/P1, TxDetectRx only in P1 with nothing pending, no PowerDown change while one is pending); transmit unit lengths and SKP spacing counter, flit taken only at a flit unit start; flit word counter bounds; comma offset inside the window; every flit unit takes its flit; a detection asked for is made and its result is the RxStatus of the PHY; the aligned word is cut at the offset; a complete EIOS on a symbol boundary is found; every byte of a received flit is the descrambled one of its lane and symbol (x1, x2; task `rx_data4`: up to x4, any descrambling value); symbol lock ends only by Electrical Idle, `unlock_i` or two commas in a row at the same wrong place. **Limit:** the flit word counter of `p6_rx_data` is the RTL's own: that no flit is missed is proven in `p6_rx_flit_pos` only. `p6_rx_data` at x8 is not in `make formal` (`p6_rx_data8.sby`, no result yet) |
+| `p6_msgbus` | `p6_msgbus` | Length and framing of every M2P transaction, no write between write_committed and write_ack, receive buffer bound; address and data of every write sent; one write_ack for each committed write received; the writes of a group are given with their address and data |
+| `p6_ltssm` | `p6_ltssm` (x2) | Only the allowed state transitions (Figures 4-49 to 4-52, incl. Recovery and Hot Reset); every timeout leads to a state change; LinkUp never in Detect, Polling or Hot Reset, always in L0 and Recovery; an Idle substate goes to RcvrLock at most once before L0 (idle_to_rlock_transitioned); Hot Reset sends TS1 with the Hot Reset bit; Electrical Idle in Detect; configured lanes non-empty and a subset of the detected lanes; at least 1024 TS1 in Polling.Active before the regular exit; 16 TS2 after one was received before the regular exits of Polling.Configuration, Configuration.Complete and Recovery.RcvrCfg (not those by a timeout); TS type, Link and Lane numbers sent in each state; the pulses to the flit layer and the deskew |
 
 **Known gaps.** Disabled and Loopback are not built (Hot Reset is). The LTSSM block test does not cover Polling.Compliance entry from a received Compliance Receive bit. The Recovery paths of a Downstream Port (DUT as Root Port) are tested over PIPE against the VIP, not by the scripted block test, which plays a Downstream Port partner.
 
@@ -205,7 +260,7 @@ Field tables for TS1/TS2 (`ts_1b1b`, `ts1_1b_eq`, `ts2_1b_eq`) and TS0 (`ts0`) a
 | Test / proof | Shows |
 |---|---|
 | `test_tx64` (`dv/test/mac_blocks/test_tx64.py`) | Every word decoded per Lane by an independent receiver (`refmodel.pam4.LaneRx` and a unit parser). TS identifiers and symbols 1–6 as asked (TS0 on its odd bits), valid halves, DC Balance symbols exactly when the running balance (tracked from the levels) is past ±47, otherwise the parity decoded as a scrambled symbol; TS0 only on levels 0 / 3; EIEOS before the first TS after a request and at most 32 TS apart; SKP 740–750 Blocks apart outside a Data Stream; SKP payload = LFSR payload with the receiver's own LFSR and the Data Parity computed from the received data; Data Stream: two SDS, a SKP, every flit byte equal to the flits taken, an Ordered Set after exactly the Table 4-21 number of flits, the stream ended by EIEOS + SKP. x4 with a random logical Lane order (precoding off and on), x2 on Lanes 1–2 |
-| `p6_tx64` proof (`dv/formal/p6_tx64.sby`, k-induction; scrambler and PAM4 coder black-boxed) | Unit lengths; at most 32 TS between EIEOS; the SKP spacing counter bounded; the Ordered Set slot after exactly the Table 4-21 number of flits; flits only inside a Data Stream that started with SDS + SKP; flits taken only at a FLIT unit start; Electrical Idle ends a Data Stream |
+| `p6_tx64` proof (`dv/formal/p6_tx64.sby`, k-induction; scrambler and PAM4 coder black-boxed) | Unit lengths; at most 32 TS between EIEOS; the SKP spacing counter bounded; the Ordered Set slot after exactly the Table 4-21 number of flits; flits only inside a Data Stream that started with SDS + SKP; flits taken only at a FLIT unit start; Electrical Idle ends a Data Stream; every flit byte is at its place on its lane, before scrambling (x1; task `x4`: x1, x2, x4; task `x16`: x1 to x16 on Lane 0 with any logical number); contents of SDS and SKP Ordered Sets with Data Parity (Lane 0) |
 
 **Receive RTL (`p6_rx64_lane`, `p6_pam4_dec`, `p6_scrambler`; deskew `p6_rx_deskew`).** One raw word of 32 levels per Lane per PCLK, after the elastic buffer.
 
@@ -214,13 +269,16 @@ Field tables for TS1/TS2 (`ts_1b1b`, `ts1_1b_eq`, `ts2_1b_eq`) and TS0 (`ts0`) a
 | Block alignment | Unaligned: an exact EIEOS (32 UIs of level 0 then 32 of level 3) at any 2-bit offset sets the alignment. Aligned: an exact EIEOS at another offset moves it only in Recovery.RcvrLock (`shift_ok_i`). Locked (Data Stream): never moves. Electrical Idle: back to Unaligned | 4.2.3.1.6 |
 | Ordered Sets | Parsed one word late, so both halves of a Block are seen together. EIEOS, SKP, EIOS: 5 or more of the 8 bytes match, and symbol 0 or 8 matches; SDS: 5 of 8; anything else is a TS | 4.2.3.1.5 |
 | SKP length | After its first chunk, a chunk of SKP_END or the chunk of bytes 40–47 means one more chunk (the payload): 24 to 56 bytes | 4.2.8.3 |
+| SKP without SKP_END | In a Data Stream: the chunk of bytes 40–47 is not SKP_END either (5 of 8 bytes): Framing Error, the stream ends | 4.2.3.2 |
+| SKP of unequal length across the Lanes in use | In a Data Stream: Framing Error (`p6_rx_deskew`, `l0p_err_o`). `p6_rx_skp_drop` takes 8 bytes out of a SKP of 40 bytes or more before the clock crossing and marks the word behind the cut in spare bit 8 of the Lane's word; `p6_rx64_lane` adds the 8 bytes again (`out_len_o`) | 4.2.3.2 |
 | Data Stream | An SDS followed by a SKP starts it; after `os_flits` flits the Ordered Set slot: SKP continues, EIEOS / EIOS end it, anything else is a Framing Error | 4.2.3.2, 4.2.5.7 |
+| Data Stream in Recovery.RcvrLock | Does not start (`shift_ok_i`): the partner has not seen our TS yet and may still finish an L0p width change on this Lane, with the slots of another width. Its SKP and EIEOS are found as outside of a stream | 4.2.3.1.6, 4.2.3.4.5 |
 | TS | A half is valid with a TS identifier, a good parity (TS0: odd bits) and a Symbol 7 that is not 00h / FFh on the wire; reported from the valid half. After `recover_i`, TS are ignored until an EIEOS | 4.2.5.1, 4.2.3.1.6 |
 | Deskew | `p6_rx_deskew` with D = 16, 11-bit stamps, window 96 symbol times, the first word of an EIEOS as marker (EIEOS are ≥ 528 symbol times apart; LRX-SKEW is 5 ns = 80 symbol times) | 4.2.5.12, Table 8-11 |
 
 | Test | Shows |
 |---|---|
-| `test_rx64` (`dv/test/mac_blocks/test_rx64.py`) | A stream from the reference transmitter, shifted by a random number of UIs, decoded by `p6_rx64_lane`; every event compared in order with the reference receiver: TS kind and symbols (one half corrupted: reported from the other), EIEOS, SDS, SKP of 24–56 bytes with up to 3 wrong bytes in the first chunk (and a TS after each, decoded right only if the SKP was parsed right), every Data Stream word, the Ordered Set slot after exactly `os_flits` flits, EIEOS ending a stream, data in the slot as a Framing Error, TS ignored after `recover_i` until an EIEOS, realignment after the Lane slips. x4 / x16 widths with precoding, x1 without |
+| `test_rx64` (`dv/test/mac_blocks/test_rx64.py`) | A stream from the reference transmitter, shifted by a random number of UIs, decoded by `p6_rx64_lane`; every event compared in order with the reference receiver: TS kind and symbols (one half corrupted: reported from the other), EIEOS, SDS, SKP of 24–56 bytes with up to 3 wrong bytes in the first chunk (and a TS after each, decoded right only if the SKP was parsed right), every Data Stream word, the Ordered Set slot after exactly `os_flits` flits, EIEOS ending a stream, data in the slot as a Framing Error, TS ignored after `recover_i` until an EIEOS, realignment after the Lane slips. x4 / x16 widths with precoding, x1 without. The longest and the shortest SKP in a slot; one without SKP_END (a Framing Error there, none outside a Data Stream) |
 
 The receive path finds and checks everything, but is not yet connected into `p6_mac`; the 64 GT/s receive flit assembly comes with that (speed change).
 
@@ -252,7 +310,11 @@ The receive path finds and checks everything, but is not yet connected into `p6_
 | Test / proof | Shows |
 |---|---|
 | `test_tx32` (`dv/test/mac_blocks/test_tx32.py`) | The serial bits decoded by the reference receiver, Block by Block: every rule of the transmit table, DC Balance recomputed from the wire, SKP contents against the receiver's own LFSR and Data Parity, every flit byte, TxElecIdle per 2 symbols. x4 with a random logical Lane order (precoding off and on), x2 on Lanes 1–2, x1 on Lane 3. Also the restart of the TS count, and the minimum time in Electrical Idle |
-| `p6_tx32` proof (`dv/formal/p6_tx32.sby`, k-induction; one Lane, scrambler black-boxed) | Gearbox never holds more than one word; unit lengths; at most 32 TS between EIEOSQ; SKP counter bounded; slot after the Table 4-21 number of flits; flits only inside a Data Stream; Electrical Idle only after an EIOS, and always after one |
+| `p6_tx32` proof (`dv/formal/p6_tx32.sby`, k-induction; one Lane, scrambler black-boxed) | Gearbox never holds more than one word; unit lengths; at most 32 TS between EIEOSQ; SKP counter bounded; slot after the Table 4-21 number of flits; flits only inside a Data Stream; Electrical Idle only after an EIOS, and always after one; every flit byte is at its place on its lane, before scrambling (x1; task `x4`: x1, x2, x4; task `x16`: x1 to x16 on Lane 0 with any logical number); contents of SDS and SKP Ordered Sets with Data Parity (Lane 0); the gearbox sends every bit of a half Block once, in order (Lane 0) |
+| `test_rx_ppm` (`dv/test/mac_blocks/test_rx_ppm.py`) | Reference streams at 32 and 64 GT/s through `p6_rx_lane` at −600, 0 and +600 ppm: every bit comes out in order but the part of each SKP; all bit positions, both polarities, EIOS, 20,000 words without RxValid before the data |
+| `test_skp_drop` (`dv/test/mac_blocks/test_skp_drop.py`) | `p6_rx_skp_drop` alone: received SKPs of every legal length, at any bit position and distance; Electrical Idle of any length and resets between the streams; every other bit comes out once, in order. 64 GT/s: a marker for each shortened SKP, at the right word |
+| `test_rx_eios` (`dv/test/mac_blocks/test_rx_eios.py`) | `p6_rx_lane` and `p6_rx_hs` at 32 and 64 GT/s: an EIOS that ends in Symbol 14 or 15, right before RxElecIdle, at every bit position; a rate change while words go on; every EIEOS and TS of a long training at −600, 0 and +600 ppm |
+| `test_rx_l0p` (`dv/test/mac_blocks/test_rx_l0p.py`) | x4 through the same blocks with L0p width changes at −600, 0 and +600 ppm: Lanes go with an EIOS in a slot and come back with EIEOSQ, TS and an SDS; every flit in order, none cut |
 | `test_rx32` (`dv/test/mac_blocks/test_rx32.py`) | A reference stream at bit offsets 0, 1, 37 and 63 with word gaps; every event compared in order: TS (wrong parity and wrong identifier dropped), SKPs of all lengths, Data Streams, each kind of Framing Error, slips of 2 to 63 bits, Electrical Idle, deskew marker and stamp. x16 and x4 settings with precoding, x1 without |
 
 **Electrical Idle entry, all rates.** `p6_tx`, `p6_tx32` and `p6_tx64` send one EIOS (§4.2.5.3) on the Lanes that were sending, then stay in Electrical Idle for at least 20 ns, even when the mode or the Lane mask changes meanwhile. `p6_pipe_ctrl` leaves P0 only when TxElecIdle is 1 on every Lane (PIPE Table 6-5: Electrical Idle is required in P1; monitor check PIPE-EI). Checked by `test_tx_eios` (2.5 GT/s), `test_tx32` and `test_tx64`, and proven in `p6_mac_ctrl`, `p6_tx32` and `p6_tx64`. This includes the way to Detect: only Lanes on which no Receiver was detected may skip the EIOS (§4.2.7.1.2).
@@ -274,12 +336,12 @@ A Rate change goes before a PowerDown change, and no receiver detection runs dur
 | Item | Value |
 |---|---|
 | Deskew marker | First word of an EIEOS (§4.2.5.12), at least 512 symbol times apart |
-| Skew handled | 5 ns (LRX-SKEW, Table 8-11): 20 symbol times at 32 GT/s, 40 at 64 GT/s. Heads up to 48 symbol times apart are taken as the same EIEOS |
+| Skew handled | 5 ns (LRX-SKEW, Table 8-11): 20 symbol times at 32 GT/s, 40 at 64 GT/s. Heads up to 96 symbol times apart are taken as the same EIEOS |
 | Deskew FIFO | 16 words of 8 symbols per Lane |
 | Descrambling | Per Lane, in the Lane receivers; `p6_rx_data` gets `plain_i` = 1 |
 | Lane loses its Data Stream | The started flit is dropped (`cut_o`), no flit comes out until all Lanes have a stream again |
 
-Checked by `dv/test/mac_blocks/test_rx_hs.py`: x1 to x16 at both rates, random Lane order, 0 to 5 ns skew, a skew change between two streams, a Lane that breaks inside a flit (32 GT/s).
+Checked by `dv/test/mac_blocks/test_rx_hs.py`: x1 to x16 at both rates, random Lane order, 0 to 5 ns skew, a skew change between two streams, a Lane that breaks inside a flit (32 GT/s); Lanes that start one by one, with gaps between the words and up to 88 symbol times of skew.
 
 **Speed change (`p6_ltssm`, §4.2.7.4).** Built and checked as a block (parameter `SPEED_CHANGE`).
 
@@ -323,7 +385,7 @@ Checked by `test_ltssm_speed`, `test_ltssm_dsp_speed` and `test_ltssm_fixed_rate
 |---|---|
 | Path choice | The PIPE `Rate` selects the receive path and the transmitter. The transmitters not in use are held in Electrical Idle |
 | PCLK | `pclk_sel` asks the clock generator outside for a PCLK Rate code, `pclk_cur` reports what runs. The LTSSM timers count 16 ns units, whatever PCLK is |
-| Elastic buffer | No writes while a rate change is in progress; the reader drains it and the arrival-time counters of all Lanes restart, so every Lane counts from the same word at the new rate |
+| Elastic buffer | No writes while a rate change is in progress; the reader drains it |
 | Polarity | Found at 2.5 GT/s and kept. Applied to the raw words at 32 and 64 GT/s (an inverted wire turns PAM4 level L into 3 − L, which inverts both bits) |
 | `TxElecIdle` at 64 GT/s | PIPE uses 2 bits per Lane; the MAC repeats them in the other 2, so a PHY still at the old rate sees 4 idle bits when `Rate` changes |
 | Leaving a state during the SDS | Once an SDS is sent its Control SKP and a Data Stream follow, up to the first Ordered Set slot, also when the LTSSM has left Recovery.Idle by then (Hot Reset); IDLE Flits fill it (§4.2.3.4.5) |
@@ -423,7 +485,7 @@ A rejected request is sent back with Reject Coefficient Values and the setting s
 | `test_mac_train`, cases `eq` | `dv/test/mac/test_mac_train.py` | Whole path 2.5 → 32 → 64 GT/s with the VIP and the PHY model, as Endpoint and Root Port, x1 to x16, FS of 24 and 48, with precoding, rejected presets, a Reserved starting preset (sent back in Phases 0 and 1), a partner that hangs in Phase 1 or 2 or whose answers fit no request (back to 2.5 GT/s), an evaluation that never ends, Recovery and Hot Reset afterwards. Both directions must end with the best setting that was tried; the VIP compares each answer with the setting the PHY really has |
 | `test_eq_bus` | `dv/test/mac_blocks/test_eq_bus.py` | Every job writes the right registers in one group; a job asked for again uses the new data; nothing starts during a rate change; all registers from the PHY |
 | `test_ts_map` | `dv/test/mac_blocks/test_ts_map.py` | TS0, TS1 and EQ TS2 fields at 32 and 64 GT/s in both directions against the VIP codec |
-| `p6_eq` proof | `dv/formal/p6_eq.sby` | Phases go up one at a time and end by their time limit; TS0 only at 64 GT/s; `RxEqEval` only on an accepted request; only presets of the list are asked for; no bus job lost, none started in a rate change |
+| `p6_eq` proof | `dv/formal/p6_eq.sby` | Phases go up one at a time and end by their time limit; TS0 only at 64 GT/s; `RxEqEval` only on an accepted request; only presets of the list are asked for; no bus job lost, none started in a rate change; the final request is the preset with the best figure of merit; an evaluation is not left before its result, except by its time limit |
 
 | Gap | Note |
 |---|---|

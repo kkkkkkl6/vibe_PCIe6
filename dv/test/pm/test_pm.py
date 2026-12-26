@@ -7,6 +7,8 @@ random speeds, and checks every clock:
   * the request matches the reason (ASPM enabled, D3Hot, after PME_TO_Ack); L1 / L2 only after PM_Request_Ack
   * after PM_Active_State_Nak no ASPM request for 10 us in L0; time in Recovery does not count
   * a negotiation cut by Recovery starts again with the request, also if a TLP waits
+  * no negotiation begins while an L0p width change is in progress (busy_i), not even for a clock: it would make p6_l0p
+    drop the DLLPs of the other Port
   * an UpdateFC gets through during a long negotiation; a waiting TLP wakes L1 up, L2 is not left
   * PM_PME: only with PME_En, once, again after the service timeout, not after PME_Turn_Off
 """
@@ -51,12 +53,14 @@ class Tb:
         self.low_exit = False
         self.waited = False
         self.fast = False
+        self.l0p = self.l0p_left = self.l0p_n = 0       # an L0p width change is in progress
+        self.blocked = 0
 
     async def start(self) -> None:
         d = self.d
         cocotb.start_soon(Clock(d.clk, 2, unit="ns").start())
         for s in ("in_l0_i", "in_low_i", "normal_i", "tl_pend_i", "retry_empty_i", "credits_ok_i", "rx_dllp_valid_i",
-                  "rx_dllp_i", "dllp_take_i", "aspm_l1_i", "d3_i", "pme_en_i", "pme_sts_i", "nak_i", "turn_off_i",
+                  "rx_dllp_i", "dllp_take_i", "busy_i", "aspm_l1_i", "d3_i", "pme_en_i", "pme_sts_i", "nak_i", "turn_off_i",
                   "msg_ready_i"):
             getattr(d, s).value = 0
         d.rate_i.value = self.rate
@@ -77,6 +81,17 @@ class Tb:
             d.rx_dllp_valid_i.value = d.nak_i.value = d.dllp_take_i.value = 0
             in_l0 = self.state == "L0"
             self.l0_us += in_l0
+            # --- L0p: starts only when no negotiation is on the way (p6_l0p, hold_i), ends with L0
+            blk = int(d.block_o.value)
+            assert not (blk and not self.blocked and self.l0p), "a negotiation begins during an L0p width change"
+            self.blocked = blk
+            self.l0p_left -= self.l0p_left > 0
+            if self.l0p and (not in_l0 or not self.l0p_left):
+                self.l0p = 0
+            elif not self.l0p and in_l0 and not blk and not self.fast and rng.random() < 0.04 / self.us:
+                self.l0p, self.l0p_left = 1, rng.randint(50, 12 * self.us)
+                self.l0p_n += 1
+            d.busy_i.value = self.l0p
             if not in_l0:
                 self.run = 0
             # --- LTSSM
@@ -208,6 +223,7 @@ async def pm_aspm(dut):
             t.tlps += 1
         s = t.sent + t.tlps
         await t.until(lambda: t.sent >= s, 60, "the TLPs after L1")
+    assert t.l0p_n >= 2, t.l0p_n
     # no credits for the largest TLP: no request
     await t.until(lambda: t.state == "L0" and not t.busy, 300, "L0") if t.state != "LOW" else None
     t.low_exit = t.state == "LOW"
@@ -242,7 +258,12 @@ async def pm_d3_pme(dut):
     assert t.state == "LOW" and not int(d.wake_o.value)
     # negotiation cut by Recovery with a TLP waiting: the request comes again first (§5.2)
     t.low_exit, t.cut = True, 3
-    await t.until(lambda: t.cut == 0, 100, "three interruptions")
+    for _ in range(20):                             # L1 may be reached without an interruption: out again
+        await t.until(lambda: t.cut == 0 or t.state == "LOW", 100, "an interruption")
+        if t.cut == 0:
+            break
+        t.low_exit = True
+    assert t.cut == 0
     s = t.sent
     t.tlps += 1
     await t.until(lambda: t.state == "LOW", 60, "L1 after the interruptions")

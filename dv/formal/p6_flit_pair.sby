@@ -1,0 +1,42 @@
+# Not in FORMAL_JOBS (minutes to hours): run by hand. Flit retry end to end: two p6_flit_link over a channel that damages any flits, TLPs one way: each arrives once, in order,
+# unchanged. BOUNDED: checked to the depth below, not proven. pair: one stretch in L0; recovery: also Recovery at any time, with
+# or without one more invalid flit at B that was never sent (FV-11). clean: no flit damaged, only
+# Recoveries with that flit: then no Nak, no replay.
+[tasks]
+pair
+recovery
+clean
+cover
+
+[options]
+~cover: mode bmc
+pair: depth 20
+recovery: depth 20
+clean: depth 36
+cover: mode cover
+cover: depth 34
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+~clean: read_slang p6_link_regs_pkg.sv p6_fields_pkg.sv p6_flit_pkg.sv p6_flit_rx_buf.sv p6_flit_link.sv p6_flit_pair.sv --top p6_flit_pair
+clean: read_slang -D CLEAN -G RTO=60 p6_link_regs_pkg.sv p6_fields_pkg.sv p6_flit_pkg.sv p6_flit_rx_buf.sv p6_flit_link.sv p6_flit_pair.sv --top p6_flit_pair
+hierarchy -top p6_flit_pair
+proc
+flatten
+pair: connect -set rec_i 1'b0
+clean: connect -set bad_ab_i 1'b0
+clean: connect -set bad_ba_i 1'b0
+opt_clean -purge
+opt -full
+prep -top p6_flit_pair
+
+[files]
+../../rtl/ctrl/err/p6_link_regs_pkg.sv
+../../rtl/ctrl/common/p6_fields_pkg.sv
+../../rtl/ctrl/flit/p6_flit_pkg.sv
+../../rtl/ctrl/flit/p6_flit_rx_buf.sv
+../../rtl/ctrl/flit/p6_flit_link.sv
+p6_flit_pair.sv

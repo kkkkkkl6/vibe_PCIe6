@@ -3,6 +3,7 @@
 track_random   random reads (8-, 10-, 14-bit Tags, all byte enables, 1 to 1024 DW), completions split at random; most
                are right, others have one wrong field, no outstanding request, or too much data. The answer to every
                completion, the free entries and Transactions Pending are compared every time
+track_race     completions in the very clock in which the timer looks at their overdue request: the completion wins, no timeout
 track_timeout  requests time out 40 to 50 ms (FAST_SIM: / 100) after they were sent, at each PCLK rate; not before they
                are sent, not when completed in time, not while Completion Timeout Disable is set
 """
@@ -70,7 +71,7 @@ async def track_random(dut):
     dut.disable_i.value = 1
     out: dict[int, dict] = {}                       # Tag[7:0] -> request
     seen = dict.fromkeys(("done", "part", "error", "tag", "req_id", "tc", "attr", "byte_count", "lower_addr", "kind",
-                          "too_long", "none", "not_sent", "full", "ido"), 0)
+                          "too_long", "none", "not_sent", "full", "ido", "err_data"), 0)
     for _ in range(6000):
         op = rng.random()
         if op < 0.35:
@@ -112,7 +113,7 @@ async def track_random(dut):
                 why = "error" if good else why
             elif x < 0.45:
                 why, good = rng.choice(["tag", "req_id", "tc", "attr", "byte_count", "lower_addr", "kind", "too_long",
-                                        "none", "ido"]), False
+                                        "none", "ido", "err_data"]), False
                 if why == "tag":
                     c["tag"] ^= 1 << rng.randint(8, 13)
                 elif why == "req_id":
@@ -130,6 +131,8 @@ async def track_random(dut):
                     c["lower_addr"] ^= 1 << rng.randrange(7)
                 elif why == "kind":                 # Successful Completion without data
                     c.update(kind=K_CPL, len=0)
+                elif why == "err_data":             # only a Successful Completion can have data (§2.2.9.1)
+                    c["cpl_status"] = rng.choice([1, 2, 4, 7])
                 elif why == "too_long":
                     if whole >= 1024:
                         continue
@@ -209,6 +212,39 @@ async def track_timeout(dut):
     assert int(dut.pending_o.value) == 0
 
 
+@cocotb.test(timeout_time=20, timeout_unit="ms")
+async def track_race(dut):
+    await _start(dut)
+    rng = random.Random(int(os.environ.get("TRK_SEED", "1")))
+    h = dict(tc=0, attr=0, len=1, first_be=0xF, last_be=0, addr=0x1000)
+    for tag in range(256):
+        await _take(dut, dict(h, tag=tag))
+        await _sent(dut, tag)
+    late = set(rng.sample(range(256), 128))              # these are completed at the last moment, the others never
+    timeouts, won = [], 0
+    for _ in range(40_000):
+        scan = int(dut.scan_q.value)                     # the entry whose time is checked in this clock
+        overdue = (int(dut.now_q.value) - (int(dut.stamp_q.value) >> 6 * scan & 63)) % 64 >= 44
+        hit = overdue and scan in late
+        dut.cpl_valid_i.value = int(hit)
+        dut.cpl_i.value = hdr_pack(kind=K_CPLD, tag=scan, tc=0, attr=0, len=1, req_id=OWN, byte_count=4, lower_addr=0,
+                                   cpl_status=0)
+        await ReadOnly()
+        if hit:
+            assert int(dut.cpl_ok_o.value), f"Tag {scan}"
+            late.discard(scan)
+            won += 1
+        await FallingEdge(dut.clk)
+        if int(dut.tmo_o.value):
+            timeouts.append(int(dut.tmo_tag_o.value))
+        if not int(dut.pending_o.value):
+            break
+    dut.cpl_valid_i.value = 0
+    await FallingEdge(dut.clk)
+    assert won == 128 and len(set(timeouts)) == len(timeouts) == 128, (won, len(timeouts))
+    assert not int(dut.pending_o.value)
+
+
 def _run(**env):
     run_cocotb(filelist="rtl/ctrl/tl/tl.f", toplevel="p6_tl_cpl_track", test_module="dv.test.tl.test_tl_cpl_track",
                build_name="p6_tl_cpl_track", parameters={"FAST_SIM": 1}, defines={"P6_CHECKS": 1},
@@ -217,6 +253,10 @@ def _run(**env):
 
 def test_track_random():
     _run(testcase="track_random", extra_env={"TRK_SEED": os.environ.get("SEED", "1")})
+
+
+def test_track_race():
+    _run(testcase="track_race", extra_env={"TRK_SEED": os.environ.get("SEED", "1")})
 
 
 @pytest.mark.parametrize("rate", [0, 4, 5])

@@ -299,6 +299,9 @@ module p6_tx
       if ($past(unit_q) == U_EIOS) assert (unit_q inside {U_EIOS, U_EI});
     end
   end
+
+  // every flit unit takes its flit
+  always_comb if (rst_n) assert (flit_take_o == (tick_i && start && unit == U_FLIT));
 `endif
 
 endmodule

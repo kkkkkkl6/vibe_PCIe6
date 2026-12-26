@@ -12,7 +12,7 @@ smtbmc bitwuzla
 
 [script]
 plugin -i slang
-read_slang -D FORMAL p6_fields_pkg.sv p6_dll.sv --top p6_dll
+read_slang -D FORMAL -G SHARED_P_HDR=40 -G SHARED_P_DATA=300 -G SHARED_NP_HDR=24 -G SHARED_NP_DATA=8 -G SHARED_CPL_HDR=50 -G SHARED_CPL_DATA=200 p6_fields_pkg.sv p6_dll.sv --top p6_dll
 prep -top p6_dll
 
 [files]

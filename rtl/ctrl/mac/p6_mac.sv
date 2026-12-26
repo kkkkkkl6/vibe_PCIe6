@@ -179,9 +179,11 @@ module p6_mac
 
   // ---- receive lanes
   logic pol_en, pol_clr;
-  logic [NL-1:0] ln_idle, ln_ts_valid, ln_wvalid, ln_skp, ln_marker, ln_cerr;
+  logic lo_stream;                   // 2.5 GT/s, L0 in Flit Mode
+  logic flits_off;                   // data was lost in L0: no flit is good until the next sequence number handshake
+  logic [NL-1:0] ln_idle, ln_ts_valid, ln_wvalid, ln_skp, ln_marker, ln_cerr, ln_moved;
   ts_t [NL-1:0] ln_ts;
-  logic [NL-1:0] ln_locked, raw_valid, ln_eios, ei_raw;
+  logic [NL-1:0] ln_locked, raw_valid, raw_mark, ln_eios, ei_raw;
   logic [NL-1:0][63:0] raw_word;
   sym_t [NL-1:0][7:0] ln_word;
   logic [NL-1:0][6:0] ln_stamp;
@@ -208,7 +210,9 @@ module p6_mac
         .pol_en_i    (pol_en),
         .pol_clr_i   (pol_clr),
         .hs_i        (hs),
+        .r64_i       (rate64),
         .flush_i     (!rate_ok),
+        .stream_i    (lo_stream),
         .idle_o      (ln_idle[l]),
         .locked_o    (ln_locked[l]),
         .inverted_o  (rx_inverted[l]),
@@ -216,12 +220,14 @@ module p6_mac
         .code_err_o  (ln_cerr[l]),
         .raw_valid_o (raw_valid[l]),
         .raw_word_o  (raw_word[l]),
+        .raw_mark_o  (raw_mark[l]),
         .ts_valid_o  (ln_ts_valid[l]),
         .ts_o        (ln_ts[l]),
         .word_valid_o(ln_wvalid[l]),
         .word_o      (ln_word[l]),
         .stamp_o     (ln_stamp[l]),
         .skp_o       (ln_skp[l]),
+        .moved_o     (ln_moved[l]),
         .marker_o    (ln_marker[l])
     );
   end
@@ -235,8 +241,8 @@ module p6_mac
   sym_t [NL-1:0][7:0] dk_word;
   logic idle_flit, bad_flit, idle_word, flit_cut;
   // the 2.5 GT/s path (lo_) and the 32 / 64 GT/s path (hi_)
-  logic lo_dk_ok, lo_misalign, lo_idle_flit, lo_bad_flit, lo_flit_valid, lo_cut;
-  logic hi_dk_ok, hi_misalign, hi_idle_flit, hi_bad_flit, hi_flit_valid, hi_cut;
+  logic lo_dk_ok, lo_misalign, lo_idle_flit, lo_bad_flit, lo_flit_valid, lo_cut, lo_lost;
+  logic hi_dk_ok, hi_misalign, hi_idle_flit, hi_bad_flit, hi_flit_valid, hi_cut, hi_end;
   logic [8*256-1:0] lo_flit, hi_flit;
 
   /* verilator lint_off PINCONNECTEMPTY */
@@ -246,6 +252,7 @@ module p6_mac
       .clk       (pclk),
       .rst_n     (srst_n),
       .clear_i   (deskew_clear),
+      .stream_i  (lo_stream),
       .mask_i    (cfg_mask),
       .valid_i   (ln_wvalid),
       .word_i    (ln_word),
@@ -255,6 +262,7 @@ module p6_mac
       .logical_i (logical),
       .wlog2_i   (wlog2),
       .first_i   ('0),
+      .len_i     ('0),
       .eios_i    ('0),
       .sds_i     ('0),
       .dn_ok_i   (1'b0),
@@ -264,6 +272,7 @@ module p6_mac
       .act_o     (),
       .wl_o      (),
       .l0p_err_o (),
+      .stream_end_o(),
       .valid_o   (dk_valid),
       .word_o    (dk_word),
       .skp_o     (dk_skp),
@@ -284,6 +293,7 @@ module p6_mac
       .word_i     (dk_word),
       .skp_i      (dk_skp),
       .plain_i    (1'b0),
+      .stream_i   (lo_stream),
       .mask_i     (cfg_mask),
       .logical_i  (logical),
       .wlog2_i    (wlog2),
@@ -295,6 +305,7 @@ module p6_mac
       .flit_o     (lo_flit),
       .flit_valid_o(lo_flit_valid),
       .cut_o      (lo_cut),
+      .lost_o     (lo_lost),
       .data_err_o ()
   );
 
@@ -319,6 +330,7 @@ module p6_mac
       .rate64_i     (rate64),
       .valid_i      (raw_valid),
       .word_i       (raw_word),
+      .mark_i       (raw_mark),
       .idle_i       (ln_idle | {NL{!hs}}),
       .precode_i    ({NL{rx_precode}}),
       .mask_i       (cfg_mask),
@@ -335,6 +347,7 @@ module p6_mac
       .act_o        (rx_act),
       .wl_o         (rx_wl),
       .l0p_err_o    (l0p_err),
+      .stream_end_o (hi_end),
       .aligned_o    (hs_locked),
       .stream_o     (),
       .ts_valid_o   (hs_ts_valid),
@@ -358,8 +371,11 @@ module p6_mac
   assign idle_flit     = hs ? hi_idle_flit : lo_idle_flit;
   assign bad_flit      = hs ? hi_bad_flit : lo_bad_flit;
   assign flit_cut      = hs ? hi_cut : lo_cut;
-  assign rx_flit       = hs ? hi_flit : lo_flit;
-  assign rx_flit_valid = hs ? hi_flit_valid : lo_flit_valid;
+  assign lo_stream     = !hs && flit_en && ltssm_state == ST_L0;
+  // a flit that lost symbols: all ones, which neither FEC nor CRC accept, so the flit layer counts an invalid flit
+  // (§4.2.3.4.2.1) and asks for it again
+  assign rx_flit       = hs ? hi_flit : lo_lost ? '1 : lo_flit;
+  assign rx_flit_valid = ((hs ? hi_flit_valid : lo_flit_valid) && !flits_off) || (!hs && lo_lost);
   assign rx_locked     = hs ? hs_locked : ln_locked;
 
   // ---- TS1 / TS2 of the present rate
@@ -421,6 +437,39 @@ module p6_mac
   assign frame_err = hs && (|(hs_ferr & (ltssm_state == ST_L0 ? act : cfg_mask)) || (l0p_err && ltssm_state == ST_L0));
   // Receiver Error in L0 (Table 4-48). Not for 8b/10b errors: in Flit Mode the Symbol goes to the FEC (§4.2.1.1.3)
   assign rx_link_err = frame_err && ltssm_state == ST_L0;
+
+  // Data that never came: a Lane in use without Symbol lock (2.5 GT/s) or Block alignment, or the Lanes out of step; at
+  // 2.5 GT/s also an Ordered Set, real or not, in the middle of a word or of a flit; at 32
+  // and 64 GT/s an EIEOS, which ends the Data Stream, real or not. Flits may be missing then, and nobody
+  // can count them, so the Link goes to Recovery, where the sequence numbers are exchanged again (Link Error in L0,
+  // §4.2.7). That clears the deskew buffers in the same clock, and flits_off stops what is behind them: nothing behind the
+  // gap reaches the flit layer. A Lane without a signal is left to the Electrical Idle rules of the LTSSM until the signal
+  // is back. An EIOS ends the data for good (L1, L2, L0p).
+  logic [NL-1:0] eios_seen_q, eios_seen, gap_q, gap;
+  logic data_lost, flits_off_q;
+  assign eios_seen = eios_seen_q | (hs ? hs_eios : ln_eios);
+  assign gap = (gap_q | ~rx_locked) & act & ~(ltssm_state == ST_L0 ? eios_seen : '0);
+  assign data_lost = ltssm_state == ST_L0 && (|(gap & ~ln_idle) || |(ln_moved & act & ~eios_seen) ||
+                     ((!deskew_ok || lo_lost || (hs && hi_end)) && (eios_seen & act) == '0));
+  // from then on no flit is good until the sequence numbers were exchanged again
+  assign flits_off = data_lost || flits_off_q;
+  always_ff @(posedge pclk or negedge srst_n) begin
+    if (!srst_n) begin
+      eios_seen_q <= '0;
+      gap_q       <= '0;
+    end else if (ltssm_state inside {ST_L0, ST_RCV_IDLE, ST_CFG_IDLE}) begin
+      // a Lane that comes back (L0p) gets TS first; an EIOS before L0 is a false one (nothing is agreed yet)
+      eios_seen_q <= ltssm_state == ST_L0 ? eios_seen & ~rx_ts_valid : '0;
+      gap_q       <= gap;
+    end else begin
+      eios_seen_q <= '0;
+      gap_q       <= '0;
+    end
+  end
+  always_ff @(posedge pclk or negedge srst_n) begin
+    if (!srst_n) flits_off_q <= 1'b0;
+    else flits_off_q <= flits_off && ltssm_state inside {ST_L0, ST_RCV_LOCK, ST_RCV_CFG};
+  end
   assign eq_request = {2{eq_req}} & {rate64, hs && !rate64};
   p6_ltssm #(
       .NL           (NL),
@@ -457,7 +506,7 @@ module p6_mac
       .idle_flit_i   (idle_flit),
       .bad_flit_i    (bad_flit),
       .idle_word_i   (idle_word),
-      .frame_err_i   (frame_err),
+      .frame_err_i   (frame_err || data_lost),
       .retrain_i     (retrain || l0p_tmo),
       .speed_req_i   (speed_req && (noeq || byp)),
       .eq_done_i     (eq_done),
@@ -475,6 +524,7 @@ module p6_mac
       .byp_dis_i     (eq_byp_dis),
       .noeq_dis_i    (eq_noeq_dis),
       .enh_o         (link_sts.enh_ctrl),
+      .retimer_o     (link_sts.retimer),
       .eq_req_o      (eq_req),
       .eq_block_o    (eq_block),
       .hot_reset_req_i(hot_reset_req),
@@ -765,5 +815,119 @@ module p6_mac
   end
   assign rx_code_err = hs ? |(hs_ferr & cfg_mask) : |ln_cerr;
   assign rx_flit_cut = flit_cut && link_up;
+
+`ifdef P6_F_LOSS      // not FORMAL: the blocks below keep their own checks out
+  // --- Formal properties (dv/formal/p6_mac_loss.sby), DE-3: whatever is lost in the Data Stream at 2.5 GT/s in L0
+  // ends L0 at
+  // once, and no flit goes to the flit layer from then on until the LTSSM starts the handshake of the sequence
+  // numbers. The
+  // LTSSM is real, all other blocks are cut away and their outputs are free ---
+  logic f_past = 1'b0;
+  always_ff @(posedge pclk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!srst_n);
+  // an EIOS came in this stay in L0; without Symbol lock at some time since
+  logic [NL-1:0] f_eios, f_nolock;
+  logic f_loss, f_off, f_was, f_l0;
+  ltssm_t f_st;
+  logic f_hs, f_hsr;
+  always_ff @(posedge pclk) begin
+    f_hs  <= idle_hs;
+    f_hsr <= hs;
+  end
+  // the rate changes only in Recovery.Speed or on the way to Detect (p6_ltssm.sby); p6_pipe_ctrl is cut away here
+  always_comb if (f_past && ltssm_state inside {ST_L0, ST_RCV_IDLE, ST_CFG_IDLE, ST_RCV_LOCK,
+      ST_RCV_CFG}) assume (hs == f_hsr);
+  assign f_l0 = ltssm_state == ST_L0 && !hs;
+  always_comb begin
+    f_loss = 1'b0;
+    if (f_l0) begin
+      for (int l = 0; l < int'(NL); l++) begin
+        if (cfg_mask[l] && !f_eios[l] && !ln_eios[l]) begin
+          // a) lock lost, and data again
+          if ((f_nolock[l] || !ln_locked[l]) && !ln_idle[l]) f_loss = 1'b1;
+          if (ln_moved[l]) f_loss = 1'b1;                                                     // b) and overflow
+        end
+      end
+      if (((f_eios | ln_eios) & cfg_mask) == '0 && (lo_lost || !lo_dk_ok)) f_loss = 1'b1;     // c), d)
+    end
+  end
+  always_ff @(posedge pclk or negedge srst_n) begin
+    if (!srst_n) begin
+      f_eios   <= '0;
+      f_nolock <= '0;
+      f_off    <= 1'b0;
+      f_was    <= 1'b0;
+      f_st     <= ST_DETECT_QUIET;
+    end else begin
+      f_st <= ltssm_state;
+      f_was <= f_loss;
+      f_eios <= f_l0 ? (f_eios | ln_eios) & ~ln_ts_valid : '0;
+      f_nolock <= f_l0 ? (f_nolock | ~ln_locked) & cfg_mask & ~(f_eios | ln_eios) : '0;
+      f_off <= (f_loss || f_off) && ltssm_state inside {ST_L0, ST_RCV_LOCK, ST_RCV_CFG};
+    end
+  end
+  always_comb begin
+    if (srst_n && f_past) begin
+      // the words that wait in the deskew are dropped
+      if (f_loss) assert (deskew_clear);
+      if (f_was) assert (ltssm_state == ST_RCV_LOCK);                    // and L0 is left with the next clock
+      if (f_loss || f_off) assert (rx_flit_valid == (!hs && lo_lost));   // only the invalid flit of c) passes
+      if (!hs && lo_lost) assert (rx_flit == '1 && rx_flit_valid);
+      // L0 is entered again only through the handshake of the sequence numbers
+      if (ltssm_state == ST_L0 && f_st != ST_L0) assert (f_st inside {ST_RCV_IDLE, ST_CFG_IDLE});
+      if (ltssm_state inside {ST_RCV_IDLE, ST_CFG_IDLE} && f_st != ltssm_state) assert (f_hs);
+      // invariants
+      if (f_l0) assert ((f_nolock & ~f_eios) == (f_nolock & gap_q) && (f_eios & cfg_mask) == (eios_seen_q & cfg_mask));
+      if (f_off) assert (flits_off_q);
+      if (f_off && f_st != ltssm_state) assert (!f_l0 || f_was);
+    end
+  end
+
+  // The same at 32 and 64 GT/s. Losses there: a Framing Error on a Lane in use, Block alignment lost, the Data Stream
+  // over without an EIOS (FV-12), Lanes out of
+  // step, an L0p
+  // change against the agreement. f_heios: an EIOS came on this Lane in this stay in L0, and no TS since (L1, L2, L0p)
+  logic [NL-1:0] f_heios, f_hnoal;
+  logic f_hloss, f_hgap, f_hoff, f_hwas, f_hl0;   // f_hgap: all but Framing Errors and L0p errors
+  assign f_hl0 = ltssm_state == ST_L0 && hs;
+  always_comb begin
+    f_hloss = 1'b0;
+    f_hgap = 1'b0;
+    if (f_hl0) begin
+      for (int l = 0; l < int'(NL); l++) begin
+        if (act[l] && hs_ferr[l]) f_hloss = 1'b1;
+        if (act[l] && !f_heios[l] && !hs_eios[l] && (f_hnoal[l] || !hs_locked[l]) && !ln_idle[l]) f_hgap = 1'b1;
+      end
+      if (l0p_err) f_hloss = 1'b1;
+      if (((f_heios | hs_eios) & act) == '0 && (!hi_dk_ok || hi_end)) f_hgap = 1'b1;
+      f_hloss = f_hloss || f_hgap;
+    end
+  end
+  always_ff @(posedge pclk or negedge srst_n) begin
+    if (!srst_n) begin
+      f_heios <= '0;
+      f_hnoal <= '0;
+      f_hoff  <= 1'b0;
+      f_hwas  <= 1'b0;
+    end else begin
+      f_hwas  <= f_hloss;
+      f_heios <= f_hl0 ? (f_heios | hs_eios) & ~rx_ts_valid : '0;
+      f_hnoal <= f_hl0 ? (f_hnoal | ~hs_locked) & act & ~(f_heios | hs_eios) : '0;
+      f_hoff  <= (f_hgap || f_hoff) && ltssm_state inside {ST_L0, ST_RCV_LOCK, ST_RCV_CFG};
+    end
+  end
+  always_comb begin
+    if (srst_n && f_past) begin
+      if (f_hloss) assert (deskew_clear);
+      if (f_hwas) assert (ltssm_state == ST_RCV_LOCK);
+      // no flit until the handshake. After a Framing Error p6_mac does not block: the Lanes give no data then before
+      // a new SDS and
+      // SKP (p6_rx_hs_lanes.sby), the deskew nothing before a new TS or EIEOS (p6_rx_deskew.sby)
+      if (hs && (f_hgap || f_hoff)) assert (!rx_flit_valid);                  // nothing goes up until the handshake
+      if (f_hl0) assert (f_heios == eios_seen_q && (f_hnoal & ~gap_q) == '0);
+      if (f_hoff) assert (flits_off_q);
+    end
+  end
+`endif
 
 endmodule

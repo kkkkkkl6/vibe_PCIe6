@@ -121,6 +121,8 @@ module tb_phy_rx_lane (
   logic [3:0] ki, csr_ki;
   logic stable, csr_stable;
   logic [3:0] csr_ctle;
+  logic signed [7:0] csr_offset;
+  logic signed [27:0] eye_sum;
   logic signed [26:0] csr_freq;
   assign pam4 = use_csr_i ? csr_pam4 : pam4_i;
   assign load = use_csr_i ? csr_load : load_i;
@@ -223,6 +225,7 @@ module tb_phy_rx_lane (
       .phase_code_i(phase_code),
       .vga_i       (vga_o),
       .off_i       (0.0),
+      .trim_i      (csr_offset),
       .clk_o       (rx_dsp_clk_o),
       .t_o         (rx_t),
       .v_i         (rx_v),
@@ -265,6 +268,7 @@ module tb_phy_rx_lane (
       .ki_o(csr_ki),
       .stable_o(csr_stable),
       .ctle_o(csr_ctle),
+      .offset_o(csr_offset),
       .freq_o(csr_freq),
       .eye_done_i   (eye_done_o),
       .agc_settled_i(agc_settled_o),
@@ -277,6 +281,7 @@ module tb_phy_rx_lane (
       .eye_up_i     (eye_up_o),
       .eye_down_i   (eye_down_o),
       .eye_mse_i    (eye_mse_o),
+      .eye_sum_i    (eye_sum),
       .eye_near_i   (eye_near_o),
       .pclk         (pclk),                    // the PIPE side is not used in this bench
       .prst_n       (rst_n),
@@ -330,6 +335,7 @@ module tb_phy_rx_lane (
       .eye_up_o    (eye_up_o),
       .eye_down_o  (eye_down_o),
       .eye_mse_o   (eye_mse_o),
+      .eye_sum_o   (eye_sum),
       .eye_near_o  (eye_near_o),
       .det_i       (det),
       .beta_i      (beta),

@@ -13,8 +13,9 @@ The firmware polls `pipe_status` of each Lane and does the first of these that a
 | 3 | Receiver not trained | `train` |
 | 4 | 64 GT/s, trained on two levels, `restricted` = 0 | `to_pam4` |
 | 5 | `eval` | `evaluate`, answer with the number of the evaluation |
-| 6 | `train` (RxEqTraining) | LMS for 3,500 blocks, then `train_done` |
-| 7 | Equalization mode and it has ended | Normal integral gain again |
+| 6 | `train` (RxEqTraining) | LMS for 3,500 blocks, then `train_done` with the number of the training |
+| 7 | Equalization mode and it has ended | `eq_end`: 2,000 blocks of finer steps, then the normal gains |
+| 8 | Equalization mode, no evaluation (64 GT/s: after `to_pam4`) | `follow` |
 
 Every wait also looks at `pipe_status`. A new calibration, RxStandby, Electrical Idle, leaving P0, or the end of the evaluation stops the sequence.
 
@@ -26,6 +27,8 @@ Every wait also looks at `pipe_status`. A new calibration, RxStandby, Electrical
 | `train`, 2.5 GT/s | Bang-bang detector, 200 blocks, RxValid |
 | `train`, 32 and 64 GT/s | Gain loop; bang-bang lock (600); gain loop again; Mueller-Müller with LMS (2,500); CTLE sweep; equalization mode; RxValid |
 | CTLE sweep | From the setting of the attempt (9, 5 or 1) up in steps of 2, then from it down: 700 blocks of LMS, then the rms error. A direction ends at 1.5 times the best error. The best setting is loaded with its taps. On a short channel the lock point then changes (§3), with 2,500 blocks of LMS |
+| `follow` | LMS and gain loop run on; rms error over 512 blocks. Above 9 (PAM4) or 20: from the values of the training again, as in `evaluate`. Stops when an evaluation is asked for |
+| Offset of the ADC | From the mean slicer error of an eye measurement, before the CTLE sweep and after it: offset = mean error · 8 / sum of the FFE taps, in ADC steps. It goes into `rx_start.offset` (1/16 step) and stays over rate changes. If the first one moves it by a quarter of a step or more, the taps are learned again from the start values |
 | `to_pam4` | PAM4 slicer, LMS on, 2,500 blocks |
 | `evaluate` | Twice: load the values of the training; gain loop and LMS (1,800); LMS (3,500); small steps (2,000); eye measurement over 2,048 blocks. The better result gives the figure of merit, and its taps stay |
 
@@ -44,6 +47,9 @@ Every wait also looks at `pipe_status`. A new calibration, RxStandby, Electrical
 | Equalization mode: frequency held (`ki` = 1) from the end of the training until RxEqInProgress ends, and again from the start of any later evaluation | When the partner changes its preset, PAM4 decisions are wrong for a while. With the normal integral gain the frequency is lost |
 | Values for the evaluations are saved at the end of the training | From then on the partner may change its preset at any time |
 | Each evaluation starts from the saved taps, gain and frequency | Otherwise it starts from what the preset before has left, and one bad preset spoils the next ones |
+| Taps learned again after the offset is found | With an offset the LMS puts the first post-cursor into the FFE instead of the DFE (more noise), and later has little reason to move it back: 10 to 15 less in the figure of merit on the 32 dB channel |
+| ADC offset removed to a few hundredths of an ADC step | Python Lane: half a step costs half of the figure of merit on the 32 dB channel. The mean of the ADC codes is not good enough (scatter 0.4 to 0.6 steps over 2,048 symbols); the slicer error is |
+| Between evaluations the receiver follows the signal | The MAC asks for the best preset once more at the end, without an evaluation, and must read the answer of the partner. The gain of two presets differs by up to 5 dB; with the taps of the last evaluation the answer is unreadable |
 | Two attempts per evaluation | The sign-sign LMS ends in a worse place now and then, never in a better one. Six presets, 16 runs each, 20 dB channel: pairs 6 or more apart ranked right 98 % with one attempt, 100 % with the better of two |
 | Frequency saved as the mean of 16 readings | The register moves by up to 10 ppm |
 
@@ -58,7 +64,35 @@ Equalization mode ends after 2 ms without an evaluation if the MAC never sets Rx
 | Training at 64 GT/s, with the CTLE sweep | About 13 µs, 3 µs more on a short channel; about 5 µs more for each failed attempt | |
 | Evaluation | About 23 µs | 2 ms (PCIe 6.0 §4.2.7.4.2) |
 
-## 5. Known limits
+## 5. C firmware
+
+| Folder | Contents |
+|---|---|
+| `fw/hal/` | Access functions; register header generated from `defs/regs/phy_csr.rdl` |
+| `fw/drivers/` | Receiver of one Lane in terms of its registers |
+| `fw/seq/` | The sequences of §1 and §2, and the scheduler for all Lanes |
+| `fw/main.c` | Endless loop of the CPU |
+| `fw/test/` | Host build for the tests |
+
+**Several Lanes, one CPU.** A sequence that waits gives the CPU back, so the Lanes run at the same time. There is no operating system and one stack: each Lane keeps its place in the sequence and its variables in its own `struct phy_fw`. `phy_fw_poll` serves every Lane that is due and returns the time until the next one.
+
+| Test | Checks |
+|---|---|
+| [`test_fw_host.py`](../../dv/test/fw/test_fw_host.py) `test_same_accesses` | C firmware and `firmware_model.py` against the same imitation of a Lane, with requests and interruptions at random moments: the same register accesses, in the same order, at the same times (about 700,000) |
+| `test_lanes` | 16 Lanes with different stories: each makes the accesses it would make alone |
+| `test_slow_cpu` | A CPU that needs time for each access (table below) |
+| `test_lane_without_lock` | One of 4 Lanes never locks: no RxValid, a new attempt with each CTLE start; the others train and evaluate within the limits |
+| [`test_phy_pair.py`](../../dv/test/phy/test_phy_pair.py), `c` | Every case of the two-PHY bench with the C firmware on the registers of the RTL (`dv/phy/firmware_c.py`) |
+
+**Computing time.** On the host the firmware computes in no time. The table charges a fixed time for each register access and everything around it; all Lanes train and evaluate at once. Limits: 2 ms for an evaluation, 12 ms for the shortest equalization phase that contains a training (PCIe 6.0 §4.2.7.4.2).
+
+| Time per access | 1 Lane: training / evaluation | 4 Lanes | 16 Lanes |
+|---|---|---|---|
+| 12 ns | 16 / 22 µs | 17 / 22 µs | 34 / 26 µs |
+| 400 ns | 71 / 42 µs | 251 / 102 µs | 1,082 / 410 µs |
+| 1,000 ns | 145 / 73 µs | 575 / 256 µs | 2,432 / 1,024 µs |
+
+## 6. Known limits
 
 | Limit | |
 |---|---|

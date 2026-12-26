@@ -3,8 +3,9 @@
 //      + OHC and stored whole (header entry + payload beats) in the Posted, Non-Posted or Completion
 //      queue. The core's own completions (config, UR) go into a separate small queue; its Posted TLPs
 //      (messages, MSI) share the Posted queue with the application, so they stay in order with its writes.
-//   2. Ordering (§2.4.1): each NP / Cpl entry carries the number of Posted TLPs queued before it and
-//      may leave only after that many Posted TLPs were sent. Posted TLPs may pass NP and Cpl.
+//   2. Ordering (§2.4.1): an NP / Cpl entry leaves only after every Posted TLP queued before it. Each Posted entry carries
+//      the number of entries of the other queues before it, and its head tells which of them are older. Posted TLPs may
+//      pass NP and Cpl without a limit.
 //   3. Arbiter: Posted, then completions, then Non-Posted, among heads allowed by ordering and by the
 //      shared credit gate (p6_tl_fc_tx).
 //   4. Packer (§4.2.3.4.1): writes the chosen TLP into the 59-DW TLP area of a flit, up to 16 DW per
@@ -76,7 +77,6 @@ module p6_tl_tx
     logic [2:0]           pre_dw;
     logic [10:0]          pay_dw;   // payload DW in the data queue (0 for core completions)
     logic [8:0]           dcred;    // data credits
-    logic [7:0]           stamp;    // Posted TLPs queued before this one
   } entry_t;
 
   localparam int unsigned EW = $bits(entry_t);
@@ -85,7 +85,10 @@ module p6_tl_tx
   logic       pick;
   logic       cpl_from_core;   // which completion queue is offered to the Cpl gate
   logic       core_turn_q;
-  logic [7:0] p_queued_q, p_sent_q;
+  // [q]: entries of queue q (1 NP, 2 Cpl, 3 core completions) queued and sent, modulo 256
+  typedef logic [3:1][7:0] ord_t;
+  ord_t queued_q, queued_d, sent_cnt_q, p_before;    // p_before: queued before the head of the Posted queue
+  logic [3:1] older_gone;                                 // no Posted TLP queued before the head of queue q is waiting
 
   // =================================================================== header encode
   function automatic logic [32*PRE_DW-1:0] put_dws(input logic [32*PRE_DW-1:0] acc, input int at,
@@ -100,7 +103,7 @@ module p6_tl_tx
   // encode() reads only the header fields that the TLP kind uses
   /* verilator lint_off UNUSEDSIGNAL */
   function automatic entry_t encode(input tl_hdr_t h, input logic [15:0] id, input logic [8:0] seg,
-                                    input logic [7:0] stamp, input logic [63:0] data, input logic core);
+                                    input logic [63:0] data, input logic core);
     entry_t e;
     tlp_mem32_t m32;
     tlp_mem64_t m64;
@@ -113,7 +116,6 @@ module p6_tl_tx
     logic [3:0] lbe_imp;
     logic [10:0] pdw;
     e = '0;
-    e.stamp = stamp;
     is64 = h.addr[63:32] != 0;
     lbe_imp = (h.len == 10'd1) ? 4'h0 : 4'hF;
     need_a1 = h.first_be != 4'hF || h.last_be != lbe_imp;
@@ -244,16 +246,17 @@ module p6_tl_tx
   logic has_data, is_req, beat_ok;
   assign has_data = hdr_now.kind inside {K_MWR, K_CPLD};
   assign is_req = hdr_now.kind inside {K_MRD, K_MWR};
-  assign beat_ok = dl_up_i && !hq_full[q_now] && (!has_data || !dq_full[q_now]) && (!is_req || bme_i) &&
+  // without Bus Master Enable no new request; one that has begun may end
+  assign beat_ok = dl_up_i && !hq_full[q_now] && (!has_data || !dq_full[q_now]) && (!is_req || bme_i || in_tlp_q) &&
                    (hdr_now.kind != K_MRD || rd_free_i);
   assign app_ready_o = beat_ok;
 
   logic app_fire;
   assign app_fire = app_valid_i && app_ready_o;
   assign rd_take_o = app_fire && hdr_now.kind == K_MRD;
-  assign app_entry = encode(hdr_now, own_id_i, own_seg_i, p_queued_q, 64'd0, 1'b0);
-  assign ic_entry = encode(ic_hdr_i, own_id_i, own_seg_i, p_queued_q, ic_data_i, 1'b1);
-  assign cp_entry = encode(cp_hdr_i, own_id_i, own_seg_i, p_queued_q, {32'd0, cp_data_i}, 1'b1);
+  assign app_entry = encode(hdr_now, own_id_i, own_seg_i, 64'd0, 1'b0);
+  assign ic_entry = encode(ic_hdr_i, own_id_i, own_seg_i, ic_data_i, 1'b1);
+  assign cp_entry = encode(cp_hdr_i, own_id_i, own_seg_i, {32'd0, cp_data_i}, 1'b1);
 
   always_comb begin
     hq_push = '0;
@@ -272,10 +275,10 @@ module p6_tl_tx
       in_tlp_q   <= 1'b0;
       cur_hdr_q  <= '0;
       app_q      <= '0;
-      p_queued_q <= '0;
+      queued_q   <= '0;
     end else if (!dl_up_i) begin
       in_tlp_q   <= 1'b0;
-      p_queued_q <= '0;
+      queued_q   <= '0;
     end else begin
       if (app_fire) begin
         if (app_sop_i && !in_tlp_q) begin
@@ -284,10 +287,15 @@ module p6_tl_tx
         end
         in_tlp_q <= !app_eop_i;
       end
-      // Posted count: the app's Posted entry and a core completion pushed in the same cycle get
-      // the count before the Posted TLP (they are not behind it)
-      if (hq_push[0]) p_queued_q <= p_queued_q + 8'd1;
+      queued_q <= queued_d;
     end
+  end
+
+  // An entry pushed in the same clock as a Posted TLP counts as queued before it (it is not behind it)
+  always_comb for (int q = 1; q < 4; q++) queued_d[q] = queued_q[q] + 8'(hq_push[q]);
+
+  if (NP_HQ > 255 || CPL_HQ > 255 || IC_Q > 255) begin : g_bad_depth
+    $error("p6_tl_tx: the ordering counts need queues of at most 255 entries");
   end
 
   localparam int unsigned HQD[4] = '{P_HQ, NP_HQ, CPL_HQ, IC_Q};
@@ -313,6 +321,20 @@ module p6_tl_tx
     assign hq_full[q]  = !wr_rdy;
     assign hq_empty[q] = !rd_vld;
   end
+  p6_fifo_sync #(
+      .WIDTH($bits(ord_t)),
+      .DEPTH(P_HQ)
+  ) u_p_before (
+      .clk       (clk),
+      .rst_n     (rst_n),
+      .wr_valid_i(hq_push[0]),
+      .wr_ready_o(),
+      .wr_data_i (queued_d),
+      .rd_valid_o(),
+      .rd_ready_i(hq_pop[0]),
+      .rd_data_o (p_before),
+      .count_o   ()
+  );
   for (genvar q = 0; q < 3; q++) begin : g_dq
     logic wr_rdy, rd_vld;
     p6_fifo_sync #(
@@ -370,21 +392,20 @@ module p6_tl_tx
   );
 
   // =================================================================== arbiter
-  // ordering: an entry with stamp s may go once s Posted TLPs were sent (mod 256; < 128 apart)
-  function automatic logic order_ok(input logic [7:0] stamp, input logic [7:0] sent);
-    order_ok = (8'(sent - stamp)) < 8'd128;
-  endfunction
+  // ordering: the head of queue q is behind the oldest waiting Posted TLP if that many entries of q have been sent as were
+  // queued before the Posted TLP. (More cannot be: they would have passed it. So the counts are never far apart.)
+  always_comb for (int q = 1; q < 4; q++) older_gone[q] = hq_empty[0] || p_before[q] != sent_cnt_q[q];
 
   logic ic_rdy, ac_rdy;
-  assign ic_rdy = !hq_empty[3] && order_ok(hq_head[3].stamp, p_sent_q);
-  assign ac_rdy = !hq_empty[2] && order_ok(hq_head[2].stamp, p_sent_q) &&
+  assign ic_rdy = !hq_empty[3] && older_gone[3];
+  assign ac_rdy = !hq_empty[2] && older_gone[2] &&
                   (hq_head[2].pay_dw == 0 || !dq_empty[2]);
   assign cpl_from_core = ic_rdy && (!ac_rdy || core_turn_q);
 
   logic [3:0] elig;
   always_comb begin
     elig[0] = !hq_empty[0] && fc_ok[0] && (hq_head[0].pay_dw == 0 || !dq_empty[0]);
-    elig[1] = !hq_empty[1] && fc_ok[1] && order_ok(hq_head[1].stamp, p_sent_q);
+    elig[1] = !hq_empty[1] && fc_ok[1] && older_gone[1];
     elig[2] = ac_rdy && !cpl_from_core && fc_ok[2];
     elig[3] = ic_rdy && cpl_from_core && fc_ok[2];
   end
@@ -500,7 +521,7 @@ module p6_tl_tx
       pre_off_q <= '0;
       pay_rem_q <= '0;
       boff_q    <= '0;
-      p_sent_q  <= '0;
+      sent_cnt_q <= '0;
       sent_q    <= '0;
       core_turn_q <= 1'b0;
     end else if (!dl_up_i) begin
@@ -512,7 +533,7 @@ module p6_tl_tx
       m0_q     <= 1'b0;
       m1_q     <= 1'b0;
       out_v_q  <= 1'b0;
-      p_sent_q <= '0;
+      sent_cnt_q <= '0;
     end else begin
       if (tx_tlp_ready_i) out_v_q <= 1'b0;
       // full flit -> output buffer, start an empty one
@@ -539,7 +560,7 @@ module p6_tl_tx
           st_q <= S_PRE;
           m0_q <= 1'b0;
           m1_q <= 1'b0;
-          if (sel == 2'd0) p_sent_q <= p_sent_q + 8'd1;
+          for (int q = 1; q < 4; q++) if (sel == 2'(q)) sent_cnt_q[q] <= sent_cnt_q[q] + 8'd1;
           if (sel == 2'd3 || sel == 2'd2) core_turn_q <= sel == 2'd2;
           sent_q <= sent_q + 32'd1;
         end
@@ -580,13 +601,33 @@ module p6_tl_tx
   assign sent_o = sent_q;
 
   logic unused;
-  assign unused = ^{app_q, cur_q.dcred, cur_q.stamp};
+  assign unused = ^{app_q, cur_q.dcred};
 
 `ifdef P6_CHECKS  // defined by the formal jobs and by the TL / core simulations
   // --- Assertions, checked every clock in the block and core simulations (FORMAL defined) ---
   logic f_past = 1'b0;
   always_ff @(posedge clk) f_past <= 1'b1;
   always_comb if (!f_past) assume (!rst_n);
+
+  logic [31:0] f_p_in, f_p_sent;               // Posted TLPs queued, sent
+  logic [31:0] f_stamp[4][256];                // of each entry: Posted TLPs queued before it
+  logic [3:0][7:0] f_wr, f_rd;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_p_in   <= '0;
+      f_p_sent <= '0;
+      f_wr     <= '0;
+      f_rd     <= '0;
+    end else begin
+      f_p_in   <= f_p_in + 32'(hq_push[0]);
+      f_p_sent <= f_p_sent + 32'(hq_pop[0]);
+      for (int q = 1; q < 4; q++) begin
+        if (hq_push[q]) f_stamp[q][f_wr[q]] <= f_p_in;
+        f_wr[q] <= f_wr[q] + 8'(hq_push[q]);
+        f_rd[q] <= f_rd[q] + 8'(hq_pop[q]);
+      end
+    end
+  end
 
   logic f_v, f_rdy;
   logic [8*236-1:0] f_area;
@@ -614,14 +655,110 @@ module p6_tl_tx
       // a TLP is chosen only with credits (Equation 2-8) and when ordering allows it (§2.4.1)
       if (pick) begin
         assert (fc_ok[consume_class] && elig[sel]);
-        if (sel != 2'd0) assert (order_ok(hq_head[sel].stamp, p_sent_q));
       end
+      // ordering, with counts that do not wrap: an entry may go exactly when every older Posted TLP was sent
+      for (int q = 1; q < 4; q++)
+        if (!hq_empty[q]) assert (older_gone[q] == (f_p_sent >= f_stamp[q][f_rd[q]]));
       // flit area bookkeeping (§4.2.3.4.1): position in range, at most 8 TLPs per half
       assert (pos_q <= 6'(FLIT_DW));
       assert (cnt0_q <= 4'd8 && cnt1_q <= 4'd8);
       if (st_q == S_PRE) assert (pre_off_q < cur_q.pre_dw);
       if (st_q == S_PAY) assert (pay_rem_q != 0);
     end
+  end
+`endif
+
+`ifdef P6_F_ORDER
+  // --- Ordering (§2.4.1, Table 2-42), dv/formal/p6_tl_order.sby. Counts nothing but the TLPs that are there: one Non-Posted
+  // or Completion entry Y of queue f_c, chosen freely, is followed from its arrival on. f_old: Posted entries waiting that
+  // were queued before Y; f_ahead: entries of its own queue in front of it. No numbers, no wrap-around. The contents of the
+  // entries and the credits are free ---
+  logic f_past = 1'b0;
+  always_ff @(posedge clk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!rst_n);
+  logic f_up;                                  // p6_core: DL_Down resets this block
+  always_ff @(posedge clk) f_up <= rst_n && dl_up_i;
+  always_comb if (f_past && f_up) assume (dl_up_i || !rst_n);
+
+  logic [1:0] f_c;
+  always_ff @(posedge clk) f_c <= f_c;
+  always_comb assume (f_c != 2'd0);
+  logic f_go;                                  // free: the entry that comes now is the one to follow
+  localparam int unsigned CW = $clog2(P_HQ) + 1, YW = 9;
+  logic [CW-1:0] f_np, f_old;                  // Posted entries waiting: all, those older than Y
+  logic [YW-1:0] f_n[4];                       // entries waiting of the other queues
+  logic [YW-1:0] f_ahead;
+  logic f_y;                                   // Y waits
+  logic f_yout;
+  assign f_yout = f_y && f_ahead == '0 && hq_pop[f_c];
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_np    <= '0;
+      f_old   <= '0;
+      f_ahead <= '0;
+      f_y     <= 1'b0;
+      for (int q = 0; q < 4; q++) f_n[q] <= '0;
+    end else begin
+      f_np <= f_np + CW'(hq_push[0]) - CW'(hq_pop[0]);
+      for (int q = 1; q < 4; q++) f_n[q] <= f_n[q] + YW'(hq_push[q]) - YW'(hq_pop[q]);
+      if (!f_y) begin
+        if (f_go && hq_push[f_c]) begin
+          f_y     <= 1'b1;
+          f_old   <= f_np - CW'(hq_pop[0]);    // a Posted entry of the same clock is not older
+          f_ahead <= f_n[f_c] - YW'(hq_pop[f_c]);
+        end
+      end else begin
+        if (f_yout) f_y <= 1'b0;
+        if (hq_pop[0] && f_old != '0) f_old <= f_old - CW'(1);
+        if (hq_pop[f_c] && f_ahead != '0) f_ahead <= f_ahead - YW'(1);
+      end
+    end
+  end
+
+  always_comb begin
+    if (rst_n && f_past) begin
+      if (f_yout) assert (f_old == '0);                                    // never passes an older Posted TLP
+      if (f_y && f_ahead == '0 && f_old == '0) assert (older_gone[f_c]);   // nor held back by one younger or gone
+      if (f_y && f_ahead == '0 && f_old != '0) assert (!older_gone[f_c]);
+    end
+  end
+
+  logic [3:1][8:0] f_ptr;                      // fill level of each queue from its pointers
+  for (genvar q = 1; q < 4; q++) begin : g_f_ptr
+    localparam int unsigned PW = $clog2(HQD[q]) + 1;
+    assign f_ptr[q] = 9'(PW'(g_hq[q].u_hq.wr_ptr_q - g_hq[q].u_hq.rd_ptr_q));
+  end
+  // helper invariants, over the whole Posted queue: entries of each queue in front of a Posted entry
+  logic [P_HQ-1:0][3:1][7:0] f_d;
+  always_comb begin
+    for (int p = 0; p < int'(P_HQ); p++)
+      for (int q = 1; q < 4; q++)
+        f_d[p][q] = u_p_before.mem[$clog2(P_HQ)'(u_p_before.rd_ptr_q+CW'(p))][8*(q-1)+:8] - sent_cnt_q[q];
+    if (rst_n && f_past) begin
+      assert (CW'(u_p_before.wr_ptr_q - u_p_before.rd_ptr_q) == f_np && 32'(f_np) <= P_HQ);
+      assert (CW'(g_hq[0].u_hq.wr_ptr_q - g_hq[0].u_hq.rd_ptr_q) == f_np);
+      assert (hq_empty[0] == (f_np == '0) && hq_full[0] == (32'(f_np) == P_HQ));
+      for (int q = 1; q < 4; q++) begin
+        assert (hq_empty[q] == (f_n[q] == '0) && hq_full[q] == (32'(f_n[q]) == HQD[q]) && 32'(f_n[q]) <= HQD[q]);
+        assert (8'(f_ptr[q]) == f_n[q][7:0]);
+        assert (8'(queued_q[q] - sent_cnt_q[q]) == f_n[q][7:0]);
+      end
+      for (int p = 0; p < int'(P_HQ); p++) begin
+        if (p < int'(f_np)) begin
+          for (int q = 1; q < 4; q++) begin
+            assert (YW'(f_d[p][q]) <= f_n[q]);
+            if (p > 0) assert (f_d[p][q] >= f_d[p-1][q]);
+          end
+          if (f_y) assert ((p < int'(f_old)) == (YW'(f_d[p][f_c]) <= f_ahead));
+        end
+      end
+      if (f_y) assert (f_ahead < f_n[f_c] && f_old <= f_np);
+    end
+  end
+  always_ff @(posedge clk) begin
+    cover (rst_n && f_yout && f_c == 2'd1 && sent_q >= 32'd4);
+    cover (rst_n && f_yout && f_c == 2'd3 && f_np != '0);         // it goes although a younger Posted one waits
+    cover (rst_n && f_y && f_ahead == '0 && f_old != '0 && pick);          // it waits, the older Posted one goes
   end
 `endif
 

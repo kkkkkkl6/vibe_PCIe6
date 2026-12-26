@@ -10,7 +10,8 @@
 // The clock runs while en_i is 1. start_i is taken when en_i rises: it sets how far the receiver is behind.
 //
 // VGA: 0.5 dB per code, 0 .. 31.5 dB. ADC: 6 bits, +/-300 mV, codes -32 .. 31, plus the sign of a sample half a UI
-// before each data sample. off_i adds an ADC offset in volts.
+// before each data sample. off_i adds an ADC offset in volts, trim_i takes it
+// away: 1/16 LSB (0.59 mV) per code.
 module p6_phy_rx_afe #(
     parameter int unsigned SPB = 32,              // symbols per clock
     parameter real SQUELCH = 0.015
@@ -23,6 +24,7 @@ module p6_phy_rx_afe #(
     input  logic [5:0] phase_code_i,
     input  logic [5:0] vga_i,
     input  real        off_i,
+    input  logic signed [7:0] trim_i,
 
     output logic clk_o,
     output real  t_o   [2*SPB],                    // [0..31] data samples, [32..63] edge samples
@@ -99,13 +101,14 @@ module p6_phy_rx_afe #(
   /* verilator lint_on BLKSEQ */
 
   always_comb begin
-    real u;
+    real u, off;
+    off = off_i + real'(trim_i) * 0.3 / 512.0;
     sig_o = 1'b0;
     for (int s = 0; s < int'(SPB); s++) begin
       if (v_i[s] > SQUELCH || v_i[s] < -SQUELCH) sig_o = 1'b1;
-      u = $floor((v_i[s] * $pow(10.0, real'(vga_i) / 40.0) + off_i) / 0.3 * 32.0);
+      u = $floor((v_i[s] * $pow(10.0, real'(vga_i) / 40.0) + off) / 0.3 * 32.0);
       codes_o[s] = u > 31.0 ? 6'sd31 : u < -32.0 ? -6'sd32 : 6'($rtoi(u));
-      edge_neg_o[s] = v_i[int'(SPB)+s] * $pow(10.0, real'(vga_i) / 40.0) + off_i < 0.0;
+      edge_neg_o[s] = v_i[int'(SPB)+s] * $pow(10.0, real'(vga_i) / 40.0) + off < 0.0;
     end
   end
 

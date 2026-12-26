@@ -15,7 +15,7 @@ import random
 import cocotb
 import pytest
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 
 from dv.common.runner import run_cocotb
 from dv.vip.link.codec import EqInfo, TrainingSet
@@ -95,8 +95,10 @@ async def tx_l0p(dut):
         for _ in range(n):
             await step()
             f = next_flit.pop()
-            if f is not None:                    # the flit was taken at the clock edge that comes now
-                await cocotb.triggers.RisingEdge(dut.clk)
+            # inputs change right after the clock edge: the outputs depend on them in the same clock, and step() has
+            # looked at the outputs already
+            await RisingEdge(dut.clk)
+            if f is not None:                    # the flit was taken at this edge
                 dut.flit_i.value = int.from_bytes(f, "little")
 
     dut.mode_i.value = TX_TS1

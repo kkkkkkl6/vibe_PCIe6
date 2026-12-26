@@ -1,0 +1,78 @@
+# DE-3 and FV-12 in p6_mac: a loss of data in the Data Stream in L0 (2.5 GT/s: Symbol lock, a moved stream, a cut flit, Lanes
+# out of step; 32 and 64 GT/s: Block alignment, Lanes out of step, a stream that ends without an EIOS) clears the deskew and leaves L0 with the next clock, and no flit reaches the flit layer until the handshake of the
+# sequence numbers. The LTSSM is real, every other block is cut away with free outputs. Proof by k-induction.
+# LIMIT: no cover: L0 is thousands of clocks from reset, too far for one. That the rule is not empty is shown by deliberate
+# bugs only, and by simulation (x1_usp_unlock, x4_dsp_unlock in test_link_dll).
+[tasks]
+prove
+
+[options]
+prove: mode prove
+prove: depth 3
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang --max-constexpr-steps 200000000 -D P6_F_LOSS -G NUM_LANES=2 --blackboxed-module p6_rst_sync --blackboxed-module p6_sync_2ff --blackboxed-module p6_pipe_ctrl --blackboxed-module p6_rx_lane --blackboxed-module p6_rx_deskew --blackboxed-module p6_idle_flit --blackboxed-module p6_rx_data --blackboxed-module p6_rx_hs --blackboxed-module p6_ts_map --blackboxed-module p6_l0p --blackboxed-module p6_eq --blackboxed-module p6_tx --blackboxed-module p6_tx32 --blackboxed-module p6_tx64 p6_sync_2ff.sv p6_rst_sync.sv p6_fifo_sync.sv p6_fifo_async.sv p6_gf256_pkg.sv p6_fec_pkg.sv p6_flit_crc.sv p6_fec_enc.sv p6_fec_dec.sv p6_8b10b_pkg.sv p6_enc_8b10b.sv p6_dec_8b10b.sv p6_scrambler.sv p6_fields_pkg.sv p6_link_regs_pkg.sv p6_mac_pkg.sv p6_rx_align.sv p6_rx_symalign.sv p6_rx_ts_parse.sv p6_rx_skp_drop.sv p6_rx_lane.sv p6_rx_deskew.sv p6_rx_data.sv p6_idle_flit.sv p6_tx.sv p6_pam4_enc.sv p6_tx64.sv p6_pam4_dec.sv p6_rx64_lane.sv p6_tx32.sv p6_rx32_lane.sv p6_rx_hs.sv p6_ts_map.sv p6_pipe_ctrl.sv p6_msgbus.sv p6_eq_bus.sv p6_eq.sv p6_l0p.sv p6_ltssm.sv p6_mac.sv --top p6_mac
+delete t:p6_rst_sync
+delete t:p6_sync_2ff
+delete t:p6_pipe_ctrl
+delete t:p6_rx_lane
+delete t:p6_rx_deskew
+delete t:p6_idle_flit
+delete t:p6_rx_data
+delete t:p6_rx_hs
+delete t:p6_ts_map
+delete t:p6_l0p
+delete t:p6_eq
+delete t:p6_tx
+delete t:p6_tx32
+delete t:p6_tx64
+setundef -undriven -anyseq
+delete -output w:*
+opt_clean -purge
+prep -top p6_mac
+
+[files]
+../../rtl/ctrl/common/p6_sync_2ff.sv
+../../rtl/ctrl/common/p6_rst_sync.sv
+../../rtl/ctrl/common/p6_fifo_sync.sv
+../../rtl/ctrl/common/p6_fifo_async.sv
+../../rtl/ctrl/flit/p6_gf256_pkg.sv
+../../rtl/ctrl/flit/p6_fec_pkg.sv
+../../rtl/ctrl/flit/p6_flit_crc.sv
+../../rtl/ctrl/flit/p6_fec_enc.sv
+../../rtl/ctrl/flit/p6_fec_dec.sv
+../../rtl/ctrl/mac/p6_8b10b_pkg.sv
+../../rtl/ctrl/mac/p6_enc_8b10b.sv
+../../rtl/ctrl/mac/p6_dec_8b10b.sv
+../../rtl/ctrl/mac/p6_scrambler.sv
+../../rtl/ctrl/common/p6_fields_pkg.sv
+../../rtl/ctrl/err/p6_link_regs_pkg.sv
+../../rtl/ctrl/mac/p6_mac_pkg.sv
+../../rtl/ctrl/mac/p6_rx_align.sv
+../../rtl/ctrl/mac/p6_rx_symalign.sv
+../../rtl/ctrl/mac/p6_rx_ts_parse.sv
+../../rtl/ctrl/mac/p6_rx_skp_drop.sv
+../../rtl/ctrl/mac/p6_rx_lane.sv
+../../rtl/ctrl/mac/p6_rx_deskew.sv
+../../rtl/ctrl/mac/p6_rx_data.sv
+../../rtl/ctrl/mac/p6_idle_flit.sv
+../../rtl/ctrl/mac/p6_tx.sv
+../../rtl/ctrl/mac/p6_pam4_enc.sv
+../../rtl/ctrl/mac/p6_tx64.sv
+../../rtl/ctrl/mac/p6_pam4_dec.sv
+../../rtl/ctrl/mac/p6_rx64_lane.sv
+../../rtl/ctrl/mac/p6_tx32.sv
+../../rtl/ctrl/mac/p6_rx32_lane.sv
+../../rtl/ctrl/mac/p6_rx_hs.sv
+../../rtl/ctrl/mac/p6_ts_map.sv
+../../rtl/ctrl/mac/p6_pipe_ctrl.sv
+../../rtl/ctrl/mac/p6_msgbus.sv
+../../rtl/ctrl/mac/p6_eq_bus.sv
+../../rtl/ctrl/mac/p6_eq.sv
+../../rtl/ctrl/mac/p6_l0p.sv
+../../rtl/ctrl/mac/p6_ltssm.sv
+../../rtl/ctrl/mac/p6_mac.sv

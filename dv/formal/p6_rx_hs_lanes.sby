@@ -1,0 +1,64 @@
+# Receive Lanes at 32 and 64 GT/s. rx32 (p6_rx32_lane): exactly one eios_o for each EIOS, and none without the Sync Header
+# and symbols 0-3 of an EIOS at a Block boundary, all of them received; with Electrical Idle right behind it too. rx32buf: the
+# bit buffer holds the received bits at their place, for any EIEOS hit (assumed in rx32). Cut out there: the EIEOS search
+# (any hit, any offset) and the scrambler. rx64 (p6_rx64_lane): every aligned word is parsed once, unchanged, the
+# first one of a unit with the next word, the others at once; rx64twin: word_i has no effect without valid_i. Proof by k-induction.
+# rx32al, rx64: the first alignment, with an own search: only to an EIEOS that was received, the first one is not missed, and
+# the parser starts right behind it. rx64: length of a SKP Ordered Set with the marker of p6_rx_skp_drop.
+# LIMIT: a loss of alignment without a reason is not seen here.
+[tasks]
+rx32buf
+rx32al
+rx32
+rx32cov
+rx64
+rx64twin
+rx64cov
+
+[options]
+rx32buf: mode prove
+rx32buf: depth 2
+rx32al: mode prove
+rx32al: depth 3
+rx32: mode prove
+rx32: depth 3
+rx64: mode prove
+rx64: depth 3
+rx64twin: mode prove
+rx64twin: depth 2
+rx32cov: mode cover
+rx32cov: depth 14
+rx64cov: mode cover
+rx64cov: depth 28
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+rx32buf: read_slang -D FORMAL -D BUF_ONLY p6_fields_pkg.sv p6_mac_pkg.sv stub_scrambler.sv p6_rx32_lane.sv --top p6_rx32_lane
+rx32al: read_slang -D FORMAL -D BUF_ONLY -D P6_F_ALIGN p6_fields_pkg.sv p6_mac_pkg.sv stub_scrambler.sv p6_rx32_lane.sv --top p6_rx32_lane
+rx32: read_slang -D FORMAL p6_fields_pkg.sv p6_mac_pkg.sv stub_scrambler.sv p6_rx32_lane.sv --top p6_rx32_lane
+rx32cov: read_slang -D FORMAL p6_fields_pkg.sv p6_mac_pkg.sv stub_scrambler.sv p6_rx32_lane.sv --top p6_rx32_lane
+rx64: read_slang -D FORMAL p6_fields_pkg.sv p6_mac_pkg.sv p6_scrambler.sv p6_pam4_dec.sv p6_rx64_lane.sv --top p6_rx64_lane
+rx64cov: read_slang -D FORMAL p6_fields_pkg.sv p6_mac_pkg.sv p6_scrambler.sv p6_pam4_dec.sv p6_rx64_lane.sv --top p6_rx64_lane
+rx64twin: read_slang p6_fields_pkg.sv p6_mac_pkg.sv stub_scrambler.sv stub_pam4_dec.sv p6_rx64_lane.sv p6_rx64_twin.sv --top p6_rx64_twin
+hierarchy -auto-top
+proc
+rx32buf: connect -set hit f_hit
+rx32buf: connect -set hit_s f_hit_s
+rx32: connect -set hit f_hit
+rx32: connect -set hit_s f_hit_s
+setundef -undriven -anyseq
+prep -auto-top
+
+[files]
+stub_pam4_dec.sv stubs/p6_pam4_dec.sv
+stub_scrambler.sv stubs/p6_scrambler.sv
+p6_rx64_twin.sv
+../../rtl/ctrl/common/p6_fields_pkg.sv
+../../rtl/ctrl/mac/p6_mac_pkg.sv
+../../rtl/ctrl/mac/p6_scrambler.sv
+../../rtl/ctrl/mac/p6_pam4_dec.sv
+../../rtl/ctrl/mac/p6_rx32_lane.sv
+../../rtl/ctrl/mac/p6_rx64_lane.sv

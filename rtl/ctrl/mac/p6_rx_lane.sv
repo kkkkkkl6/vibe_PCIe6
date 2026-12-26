@@ -5,8 +5,8 @@
 // At 32 and 64 GT/s (hs_i) the words go to p6_rx_hs as raw serial bits after the elastic buffer and the
 // polarity found at 2.5 GT/s; the rest of this Lane then sees Electrical Idle. flush_i (rate change) empties
 // the elastic buffer: RxCLK and PCLK change at different times.
-// No clock offset is modeled yet (both ends share the reference clock), so the elastic buffer only
-// crosses clock domains; SKP Ordered Sets are removed in p6_rx_symalign.
+// Clock tolerance: at 2.5 GT/s PCLK takes a word every other clock at most, so it is always fast enough, and the SKP
+// Ordered Sets are removed in p6_rx_symalign. At 32 and 64 GT/s p6_rx_skp_drop shortens them before the buffer.
 module p6_rx_lane
   import p6_mac_pkg::*;
 (
@@ -21,7 +21,9 @@ module p6_rx_lane
     input  logic        pol_en_i,     // polarity may be changed (LinkUp = 0)
     input  logic        pol_clr_i,    // back to normal polarity (Detect)
     input  logic        hs_i,         // 32 or 64 GT/s
+    input  logic        r64_i,        // 64 GT/s
     input  logic        flush_i,      // a rate change is in progress
+    input  logic        stream_i,     // L0 in Flit Mode at 2.5 GT/s
     // status
     output logic        idle_o,       // the last word was Electrical Idle
     output logic        locked_o,
@@ -31,6 +33,7 @@ module p6_rx_lane
     // 32 and 64 GT/s: 8 bits of each 10-bit slice (phy_arch.md §4)
     output logic        raw_valid_o,
     output logic [63:0] raw_word_o,
+    output logic        raw_mark_o,   // 64 GT/s: a SKP Ordered Set was shortened here (p6_rx_skp_drop)
     // TS1 / TS2
     output logic        ts_valid_o,
     output ts_t         ts_o,
@@ -39,6 +42,7 @@ module p6_rx_lane
     output sym_t  [7:0] word_o,
     output logic [ 6:0] stamp_o,      // symbol time of the word's last symbol (mod 128)
     output logic        skp_o,
+    output logic        moved_o,      // pulse: symbols of the Data Stream were lost (p6_rx_symalign)
     output logic        marker_o      // first word of a TS
 );
 
@@ -46,6 +50,8 @@ module p6_rx_lane
   logic rx_rst_n;
   logic f_valid;
   logic [80:0] f_data;
+  logic hs_rx, r64_rx, s_v, s_idle;
+  logic [79:0] s_data;
   logic [3:0] stamp_q;
   logic idle_q;
 
@@ -65,6 +71,33 @@ module p6_rx_lane
       .q_o   (wr_off),
       .meta_o()
   );
+  // these change only while flush_i is 1
+  p6_sync_2ff u_hs (
+      .clk   (rx_clk),
+      .rst_n (rx_rst_n),
+      .d_i   (hs_i),
+      .q_o   (hs_rx),
+      .meta_o()
+  );
+  p6_sync_2ff u_r64 (
+      .clk   (rx_clk),
+      .rst_n (rx_rst_n),
+      .d_i   (r64_i),
+      .q_o   (r64_rx),
+      .meta_o()
+  );
+
+  p6_rx_skp_drop u_drop (
+      .clk    (rx_clk),
+      .rst_n  (rx_rst_n),
+      .hs_i   (hs_rx),
+      .r64_i  (r64_rx),
+      .idle_i (rx_idle || wr_off),
+      .data_i (rx_data),
+      .valid_o(s_v),
+      .idle_o (s_idle),
+      .data_o (s_data)
+  );
 
   p6_fifo_async #(
       .WIDTH(81),
@@ -72,9 +105,9 @@ module p6_rx_lane
   ) u_ebuf (
       .wr_clk    (rx_clk),
       .wr_rst_n  (rx_rst_n),
-      .wr_valid_i(!wr_off),
+      .wr_valid_i(s_v && !wr_off),
       .wr_ready_o(),
-      .wr_data_i ({rx_idle, rx_data}),
+      .wr_data_i ({s_idle, s_data}),
       .rd_clk    (clk),
       .rd_rst_n  (rst_n),
       .rd_valid_o(f_valid),
@@ -101,6 +134,7 @@ module p6_rx_lane
   logic ln_idle;  // Electrical Idle for the 2.5 GT/s path
   assign ln_idle = f_data[80] || hs_i || flush_i;
   assign raw_valid_o = f_valid && hs_i && !flush_i;
+  assign raw_mark_o = f_data[8];
   always_comb begin
     for (int k = 0; k < 8; k++) raw_word_o[8*k+:8] = f_data[10*k+:8] ^ {8{pol_q}};
   end
@@ -132,7 +166,7 @@ module p6_rx_lane
   // ---- 8b/10b decode
   logic d_valid;
   logic [63:0] d_data;
-  logic [7:0] d_k, d_cerr;
+  logic [7:0] d_k, d_cerr, d_derr;
 
   /* verilator lint_off PINCONNECTEMPTY */
   p6_dec_8b10b #(
@@ -148,7 +182,7 @@ module p6_rx_lane
       .data_o    (d_data),
       .k_o       (d_k),
       .code_err_o(d_cerr),
-      .disp_err_o(),
+      .disp_err_o(d_derr),
       .rd_o      ()
   );
   /* verilator lint_on PINCONNECTEMPTY */
@@ -175,6 +209,9 @@ module p6_rx_lane
   sym_t [7:0] d_syms;
   always_comb begin
     for (int i = 0; i < 8; i++) d_syms[i] = '{err: d_cerr[i], k: d_k[i], d: d_data[8*i+:8]};
+    // A data Symbol that one wrong bit turned into SKP always has the wrong disparity (Appendix B). Behind a SKP Ordered Set
+    // it would be taken away with it. The SKPs of an Ordered Set follow a COM, which sets the disparity right.
+    for (int i = 0; i < 8; i++) if (stream_i && d_derr[i] && is_k(d_syms[i], K_SKP)) d_syms[i].err = 1'b1;
   end
 
   // Two words in a row with code errors: lock is lost (realign)
@@ -196,6 +233,7 @@ module p6_rx_lane
       .clk       (clk),
       .rst_n     (rst_n),
       .flush_i   (unlock || f_valid && ln_idle),
+      .stream_i  (stream_i),
       .valid_i   (d_valid),
       .syms_i    (d_syms),
       .stamp_i   (d_stamp),
@@ -203,6 +241,7 @@ module p6_rx_lane
       .syms_o    (s_syms),
       .stamp_o   (s_stamp),
       .skp_o     (s_skp),
+      .moved_o   (moved_o),
       .overflow_o()
   );
   /* verilator lint_on PINCONNECTEMPTY */

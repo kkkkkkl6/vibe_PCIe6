@@ -101,6 +101,15 @@ module p6_fifo_sync #(
 
   // Keep the counters from wrapping during the proof.
   always_comb if (rst_n) assume (f_wr_count < 32'hFFFF_FF00);
+
+  // Not stuck, and the count is right: ready unless DEPTH items are stored, valid unless none is.
+  always_comb begin
+    if (rst_n) begin
+      assert (wr_ready_o == (f_wr_count - f_rd_count != DEPTH));
+      assert (rd_valid_o == (f_wr_count != f_rd_count));
+      assert (32'(count_o) == f_wr_count - f_rd_count);
+    end
+  end
 `endif
 
 endmodule

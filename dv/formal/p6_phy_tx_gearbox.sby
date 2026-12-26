@@ -1,0 +1,43 @@
+# TX gearbox (p6_phy_tx_gearbox) from TxData to blocks, with the real FIFO (8 words) and unpacker, any ratio of the two
+# clocks, the three rates: every bit of every word taken comes out once, in its block and at its place, with its Electrical
+# Idle flag; overflow_o pulses for exactly the words not taken; underflow_o when the blocks stop. Proof by k-induction.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 6
+cover: mode cover
+cover: depth 60
+multiclock on
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+read -formal p6_sync_2ff.sv p6_fifo_async.sv p6_phy_tx_gearbox.sv p6_phy_tx_gearbox_top.sv
+read -sv p6_phy_tx_unpack.sv
+hierarchy -top p6_phy_tx_gearbox_top
+proc
+flatten
+connect -nounset -set f_wready \u_dut.wr_ready
+connect -nounset -set f_rvalid \u_dut.rd_valid
+connect -nounset -set f_rready \u_dut.rd_ready
+connect -nounset -set f_wbin \u_dut.u_fifo.wr_bin_q
+connect -nounset -set f_rbin \u_dut.u_fifo.rd_bin_q
+connect -nounset -set f_fn \u_dut.u_fifo.f_n
+connect -nounset -set f_fword \u_dut.u_fifo.f_word
+connect -nounset -set f_cnt \u_dut.u_unpack.cnt_q
+connect -nounset -set f_buf \u_dut.u_unpack.buf_q
+connect -nounset -set f_take \u_dut.u_unpack.take
+connect -nounset -set f_run \u_dut.u_unpack.run_q
+connect -nounset -set f_waitq \u_dut.u_unpack.wait_q
+prep -top p6_phy_tx_gearbox_top
+
+[files]
+p6_phy_tx_gearbox_top.sv
+../../rtl/ctrl/common/p6_sync_2ff.sv
+../../rtl/ctrl/common/p6_fifo_async.sv
+../../phy/rtl/pcs/p6_phy_tx_unpack.sv
+../../phy/rtl/pcs/p6_phy_tx_gearbox.sv

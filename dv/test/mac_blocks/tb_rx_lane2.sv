@@ -7,9 +7,12 @@ module tb_rx_lane2
     input  logic        rst_n,
     input  logic [79:0] rx_data0,
     input  logic [79:0] rx_data1,
+    input  logic        stream_i,
     output logic [ 1:0] marker_o,
     output logic [ 1:0] valid_o,
-    output logic [13:0] stamp_o
+    output logic [13:0] stamp_o,
+    output logic [ 1:0] skp_o,
+    output sym_t [1:0][7:0] word_o
 );
   logic [79:0] d[2];
   assign d[0] = rx_data0;
@@ -25,6 +28,13 @@ module tb_rx_lane2
         .rx_idle     (1'b0),
         .pol_en_i    (1'b0),
         .pol_clr_i   (1'b0),
+        .hs_i        (1'b0),
+        .r64_i       (1'b0),
+        .flush_i     (1'b0),
+        .stream_i    (stream_i),
+        .raw_valid_o (),
+        .raw_word_o  (),
+        .raw_mark_o  (),
         .idle_o      (),
         .locked_o    (),
         .inverted_o  (),
@@ -32,9 +42,10 @@ module tb_rx_lane2
         .ts_valid_o  (),
         .ts_o        (),
         .word_valid_o(valid_o[l]),
-        .word_o      (),
+        .word_o      (word_o[l]),
         .stamp_o     (stamp_o[7*l+:7]),
-        .skp_o       (),
+        .moved_o     (),
+        .skp_o       (skp_o[l]),
         .marker_o    (marker_o[l])
     );
     /* verilator lint_on PINCONNECTEMPTY */

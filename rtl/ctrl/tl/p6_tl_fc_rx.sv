@@ -122,6 +122,43 @@ module p6_tl_fc_rx #(
       end
     end
   end
+
+`ifdef FORMAL
+  // ---- Receiver Overflow (§2.6.1.2): reported exactly when more credits come than the sender had. f_sh, f_sd: credits
+  // received, wide; the sender may have used all that was advertised and released
+  logic [2:0][15:0] f_sh, f_sd;
+  logic f_bad;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_sh <= '0;
+      f_sd <= '0;
+    end else if (rx_valid_i) begin
+      for (int c = 0; c < 3; c++) begin
+        f_sh[c] <= f_sh[c] + 16'(rx_h_i[c]);
+        f_sd[c] <= f_sd[c] + 16'(rx_d_i[c]);
+      end
+    end
+  end
+  always_comb begin
+    f_bad = 1'b0;
+    for (int c = 0; c < 3; c++) begin
+      // no wrap of the wide counters during the proof; and what is freed was received before (p6_tl_rx), without
+      // overflow
+      assume (f_sh[c] < 16'hF000 && f_sd[c] < 16'hF000 && f_rh[c] < 16'hF000 && f_rd[c] < 16'hF000);
+      assume (f_sh[c] <= 16'(ADV_H[c]) + f_rh[c] && f_sd[c] <= 16'(ADV_D[c]) + f_rd[c]);
+      assume (f_fh[c] <= f_sh[c] && f_fd[c] <= f_sd[c]);
+      if (17'(f_sh[c]) + 17'(rx_h_i[c]) > 17'(ADV_H[c]) + 17'(f_rh[c])) f_bad = rx_valid_i;
+      if (17'(f_sd[c]) + 17'(rx_d_i[c]) > 17'(ADV_D[c]) + 17'(f_rd[c])) f_bad = rx_valid_i;
+    end
+    if (rst_n) begin
+      for (int c = 0; c < 3; c++) begin
+        assert (rcv_h_q[c] == f_sh[c][7:0] && rcv_d_q[c] == f_sd[c][11:0]);
+        assert (alloc_h_o[c] == 8'(ADV_H[c] + f_rh[c][7:0]) && alloc_d_o[c] == 12'(ADV_D[c] + f_rd[c][11:0]));
+      end
+      assert (ovf_o == f_bad);
+    end
+  end
+`endif
 `endif
 
 endmodule

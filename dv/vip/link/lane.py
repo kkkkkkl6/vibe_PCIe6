@@ -15,6 +15,9 @@ from .codec import (COM, COMMA_RDN, COMMA_RDP, DEC, ENC, ERR, IDL, INV_TS1_IDS, 
 MAX_RX_SKP = 5  # a received SKP Ordered Set has 1 to 5 SKP symbols (§4.2.8.1)
 
 
+DEC_TX = {(code, rd): (sym & 0xFF, bool(sym >> 8)) for (sym, rd), (code, _) in ENC.items()}   # (code as sent, disparity before)
+
+
 class LaneTx:
     """8b/10b encoder with its running disparity."""
     __slots__ = ("rd",)

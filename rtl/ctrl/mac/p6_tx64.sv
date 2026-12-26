@@ -362,7 +362,7 @@ module p6_tx64
           else sym[l] = (lmode[l] == TX_TS0) ? {8{8'hF0}} : lfsr_payload(par_q[l], lfsr[l]);
         end
         U_FLIT: begin
-          for (int k = 0; k < 8; k++) sym[l][8*k+:8] = flit_beat[8*IW'((k << wl_q) + int'(logical_i[l]))+:8];
+          for (int k = 0; k < 8; k++) sym[l][8*k+:8] = flit_beat[8*IW'((k << wl_q) + 32'(logical_i[l]))+:8];
           scr[l] = '1;
           for (int k = 0; k < 8; k++) kind[l][k] = PK_SCR;
         end
@@ -523,6 +523,7 @@ module p6_tx64
     if (!side_i) assume (!side_run_q || !stream_q);    // held until the Lanes have joined
   end
 
+`ifndef P6_F_BYTES                         // task x16: only the place of the flit bytes
   always_comb begin
     if (rst_n) begin
       assert (unit_q <= U_EIOS);
@@ -569,6 +570,96 @@ module p6_tx64
       if ($past(unit_q) == U_SDS && unit_q == U_SKP) assert (stream_q);
     end
   end
+`else
+  always_comb begin
+    if (rst_n) begin
+      assert (6'(widx_q) < ulen_q && wl_q <= 3'd4 && (!stream_q || wl_q <= f_wl));
+      if (side_run_q || unit_q == U_FLIT) assert (stream_q);
+      if (unit_q == U_FLIT) assert (ulen_q == 6'd32 >> wl_q);
+    end
+  end
+`endif
+
+  // ---- one byte of a flit, chosen freely, goes out on its Lane: byte (8 x width) x word + width x symbol + logical
+  // Lane
+  // (§4.2.3), before scrambling; and a flit is asked for exactly when its unit starts
+`ifdef P6_F_BYTES                          // the Lanes are copies: Lane 0, with any logical number, stands for all
+  localparam int F_LANES = 1;
+`else
+  localparam int F_LANES = int'(NL);
+`endif
+  logic [7:0] f_k, f_kr, f_kw;               // the byte; its place in the word; the word
+  logic [7:0] f_byte;
+  logic [15:0] f_kpos;                       // its place in the register that shifts the flit down, after this word
+  logic f_know;
+  always_ff @(posedge clk) f_k <= f_k;
+  assign f_kr = f_k & 8'((9'd8 << wl_q) - 9'd1);
+  assign f_kw = f_k >> (3 + wl_q);
+  assign f_kpos = 16'(f_k) - (16'(widx_q) + 16'd1) * (16'd8 << wl_q);
+  always_ff @(posedge clk or negedge rst_n)
+    if (!rst_n) f_know <= 1'b0;
+    else if (flit_take_o) f_know <= 1'b1;
+  always_ff @(posedge clk) if (flit_take_o) f_byte <= flit_i[8*f_k+:8];
+  always_comb begin
+    if (rst_n && f_past) begin
+      assert (flit_take_o == (start && unit == U_FLIT));
+      if (unit_q == U_FLIT) assert (f_know);
+      if (unit_q == U_FLIT && 8'(widx_q) < f_kw && 32'(wl_q) <= $clog2(NL))
+          assert (flit_sr_q[8*f_kpos[7:0]+:8] == f_byte);
+      for (int l = 0; l < F_LANES; l++) begin
+        if (lu[l] == U_FLIT && 32'(wl_q) <= $clog2(NL) && 8'(widx) == f_kw
+            && 8'(logical_i[l]) == (f_kr & 8'((9'd1 << wl_q) - 9'd1)))
+          assert (sym[l][8*(f_kr>>wl_q)+:8] == (flit_take_o ? flit_i[8*f_k+:8] : f_byte));
+      end
+    end
+  end
+
+`ifndef P6_F_BYTES
+  // a Lane is in Electrical Idle only without a unit to send, or when it is not in use; the levels go out as they are
+  always_comb begin
+    for (int l = 0; l < int'(NL); l++) begin
+      assert (tx_elec_idle_o[4*l+:4] == ((on[l] && lu[l] != U_EI) ? 4'b0000 : 4'b0011));
+      for (int k = 0; k < 8; k++) assert (tx_data_o[80*l+10*k+:10] == {2'b00, lv[l][8*k+:8]});
+    end
+  end
+
+  // ---- contents of the SDS pair (Table 4-43) and of the SKP Ordered Set (Tables 4-54, 4-55), byte for byte; none of
+  // it is
+  // scrambled, and a SKP does not move the LFSR. f_par: Port Parity, Data Block bits after scrambling since the last
+  // one
+  logic f_par;
+  logic [63:0] f_pay;                        // PHY Payload with the LFSR: {parity, LFSR} twice
+  logic [23:0] f_l24;
+  logic [7:0] f_c;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) f_par <= 1'b0;
+    else if (lu[0] inside {U_SDS, U_EI} || (lu[0] == U_SKP && li[0] == 4'd4)) f_par <= 1'b0;
+    else if (lu[0] == U_FLIT) f_par <= f_par ^ (^scr_out[0]);
+  end
+  assign f_l24 = {^lfsr[0], lfsr[0]};
+  assign f_pay = {{3{f_par}}, 1'b1, f_l24[23:8], {3{f_par}}, 1'b1, f_l24[7:0], f_l24[23:16], {3{f_par}}, 1'b1,
+                  f_l24[15:0], {3{f_par}}, 1'b1};
+  always_comb begin
+    f_c = '0;
+    if (rst_n && f_past) begin
+      assert (par_q[0] == f_par);
+      for (int k = 0; k < 8; k++) begin
+        if (lu[0] == U_SDS) begin
+          f_c = k % 4 == 0 ? 8'hB1 : 8'hC6;
+          assert (sym[0][8*k+:8] == f_c && !scr[0][k] && kind[0][k] == PK_RAW && adv[0][k]);
+        end
+        if (lu[0] == U_SKP) begin
+          if (li[0] < 4'd3) f_c = k % 2 == 0 ? 8'hF0 : 8'h0F;                                 // symbols 0 .. 23
+          else if (li[0] == 4'd3) f_c = k % 4 == 0 ? 8'hFF : k % 4 == 2 ? 8'h00 : 8'hF0;      // 24 .. 31: SKP_END
+          else f_c = lmode[0] == TX_TS0 ? 8'hF0 : f_pay[8*k+:8];                              // 32 .. 39
+          assert (sym[0][8*k+:8] == f_c && !scr[0][k] && kind[0][k] == PK_RAW && !adv[0][k] && !init[0][k]);
+        end
+      end
+      if (lu[0] == U_SKP) assert (li[0] <= 4'd4);
+      assert (su_q inside {U_TS, U_EIEOS, U_SDS});              // units of the second sequencer
+    end
+  end
+`endif
 `endif
 
 endmodule

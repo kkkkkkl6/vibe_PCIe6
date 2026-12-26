@@ -73,6 +73,8 @@ Noise 1 mV rms at the VGA input, jitter of Table 8-14.
 | Check | Result |
 |---|---|
 | Lock from reset, 10 / 20 / 32 dB channels, −600 / 0 / +600 ppm | All lock; no errors in 128,000 symbols each |
+| The same at −600 and +600 ppm from 8 sampling points over the UI | All 48 lock; no errors in 19,200 symbols each |
+| Gain loop from code 0 and from code 63 | The same gain on each channel; no errors in 48,000 symbols |
 | 32 dB channel, +300 ppm | No error in 3.2 million symbols: below 1e-6 with 95 % confidence (FBER limit, §4.2.3.1.1) |
 | More noise, 32 dB channel | 5 mV: 2.10e-2 (Python 2.05e-2); 4 mV: 4.6e-3 (Python 4.5e-3) |
 | Sj mask, 400 kHz to 100 MHz, 32 dB channel | No errors at the 7 tones tested |
@@ -84,7 +86,10 @@ Noise 1 mV rms at the VGA input, jitter of Table 8-14.
 |---|---|
 | Data path and clock recovery against Python, every output of every clock, settings changing during traffic; gearbox bit by bit | [`test_phy_rx_blocks.py`](../../dv/test/phy/test_phy_rx_blocks.py) |
 | Whole bring-up in the loop, bit exact against Python; ADC codes against the Python channel; §5 | [`test_phy_rx_lane.py`](../../dv/test/phy/test_phy_rx_lane.py) |
-| Gearbox: every unit leaves once, unchanged, in order (k-induction) | `dv/formal/p6_phy_rx_gearbox.sby` |
+| Gearbox: every unit leaves once, unchanged, in order; bits of each level and `RxValid` right (k-induction) | `dv/formal/p6_phy_rx_gearbox.sby` |
+| Gain loop: one code at a time, never over the end, one window left out after a step; sums cannot overflow (k-induction) | `dv/formal/p6_phy_agc.sby` |
+| Tap adaptation: exact steps, limits instead of wrap-around, frozen taps do not move (k-induction) | `dv/formal/p6_phy_adapt.sby` |
+| Clock recovery: frequency limited, never wrapped; phase exact modulo 1 UI; results travel with their gains; with the detector off the frequency stays (k-induction, detector sums free) | `dv/formal/p6_phy_cdr.sby` |
 
 Bench: `dv/phy/tb_phy_rx_lane.sv`. The receiver runs on the clock of the interpolator model, so transmitter and receiver clocks really differ. PRBS checkers sit on the decisions and on `RxData` in the RxCLK domain.
 
@@ -92,6 +97,6 @@ Bench: `dv/phy/tb_phy_rx_lane.sv`. The receiver runs on the clock of the interpo
 
 | Item | Milestone |
 |---|---|
-| ADC gain and offset errors and their calibration (the front end has an offset input, not used yet) | PH5 |
+| Differences between the slices of a time-interleaved ADC (gain, offset, timing). One offset for the whole ADC is corrected ([phy_seq.md](phy_seq.md)) | Later |
 | Timing: each stage of §2 is one clock at 1 GHz. No timing analysis has been made. The loop has room for about two more stages with the same gains (phy_model.md §5) | Timing work of the plan (M12) |
 | 33 kHz tone of the Sj mask | Not simulated (phy_model.md §9) |

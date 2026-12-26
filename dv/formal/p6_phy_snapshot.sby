@@ -1,19 +1,33 @@
 # Clock crossing by snapshots (p6_phy_snapshot): with any ratio of the two clocks, the held word does not change while
-# the destination may take it, and the destination has exactly that word afterwards. Proof by k-induction.
+# the destination may take it, and the destination has exactly that word afterwards. Resets of both sides, ending in any
+# order, and of one side alone. After a reset of the destination its outputs stay at RESET until a word comes, and one always
+# comes if both clocks run. Task skip (SKIP_FIRST = 1): that word was taken after the end of the reset. Proof by
+# k-induction; the cover tasks show that copies go on after each kind of reset.
 [tasks]
 prove
+skip
+cover
+skipcover
 
 [options]
 prove: mode prove
 prove: depth 12
+skip: mode prove
+skip: depth 12
+cover: mode cover
+cover: depth 40
+skipcover: mode cover
+skipcover: depth 60
 multiclock on
 
 [engines]
 smtbmc bitwuzla
 
 [script]
-read -formal p6_sync_2ff.sv p6_phy_snapshot.sv
+read -formal -DP6_COVER p6_sync_2ff.sv p6_phy_snapshot.sv
 chparam -set WIDTH 3 p6_phy_snapshot
+skip: chparam -set SKIP_FIRST 1 p6_phy_snapshot
+skipcover: chparam -set SKIP_FIRST 1 p6_phy_snapshot
 prep -top p6_phy_snapshot
 
 [files]

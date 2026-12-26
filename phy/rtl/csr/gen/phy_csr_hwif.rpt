@@ -15,6 +15,7 @@ hwif_in.eye[0:2].down.next[9:0]
 hwif_in.eye_mse_lo.mse.next[31:0]
 hwif_in.eye_mse_hi.mse.next[1:0]
 hwif_in.eye_near.count.next[20:0]
+hwif_in.eye_sum.err.next[27:0]
 hwif_in.pipe_status.eval.next
 hwif_in.pipe_status.invalid.next
 hwif_in.pipe_status.restricted.next
@@ -24,11 +25,12 @@ hwif_in.pipe_status.p0.next
 hwif_in.pipe_status.standby.next
 hwif_in.pipe_status.rx_idle.next
 hwif_in.pipe_status.rate.next[3:0]
-hwif_in.pipe_status.eval_seq.next[3:0]
 hwif_in.pipe_status.busy.next
 hwif_in.pipe_status.eq.next
+hwif_in.pipe_status.train_seq.next[11:0]
 hwif_in.pipe_far.fs.next[5:0]
 hwif_in.pipe_far.lf.next[5:0]
+hwif_in.pipe_eval.seq.next[11:0]
 hwif_out.rx_ctrl.det.value[1:0]
 hwif_out.rx_ctrl.pam4.value
 hwif_out.rx_ctrl.run_ffe.value
@@ -48,6 +50,7 @@ hwif_out.rx_taps[0:2].t3.value[7:0]
 hwif_out.rx_start.d1.value[5:0]
 hwif_out.rx_start.vga.value[5:0]
 hwif_out.rx_start.ctle.value[3:0]
+hwif_out.rx_start.offset.value[7:0]
 hwif_out.agc_hi.total.value[17:0]
 hwif_out.agc_lo.total.value[17:0]
 hwif_out.eye_ctrl.len.value[3:0]
@@ -57,4 +60,5 @@ hwif_out.pipe_cmd.fom.value
 hwif_out.pipe_cmd.train_done.value
 hwif_out.pipe_cmd.cal_done.value
 hwif_out.pipe_fom.value.value[7:0]
-hwif_out.pipe_fom.seq.value[3:0]
+hwif_out.pipe_fom.seq.value[11:0]
+hwif_out.pipe_train.seq.value[11:0]

@@ -819,6 +819,45 @@ module p6_eq
     end
   end
 `endif
+`ifdef FORMAL
+  // ---- the setting asked for in the end is the one with the best figure of merit, counted again for one Lane
+  localparam int unsigned FW = NL > 1 ? $clog2(NL) : 1;
+  logic [FW-1:0] f_l;
+  logic [7:0] f_bf;
+  logic [3:0] f_bp;
+  logic f_wt;                                  // its figure of merit is still to come
+  q_t f_sq;
+  logic f_rst;
+  always_ff @(posedge clk) f_l <= f_l;
+  always_comb assume (32'(f_l) < NL);
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_bf  <= '0;
+      f_bp  <= '0;
+      f_wt  <= 1'b0;
+      f_sq  <= Q_IDLE;
+      f_rst <= 1'b0;
+    end else begin
+      f_rst <= 1'b1;
+      f_sq  <= sq_q;
+      if (sq_q == Q_IDLE) f_bf <= '0;
+      else if (sq_q == Q_EVAL && f_wt && fom_v[f_l] && fom[f_l] > f_bf) {f_bf, f_bp} <= {fom[f_l], req_q[f_l]};
+      if (sq_q == Q_ECHO) f_wt <= acc_q[f_l];
+      else if (fom_v[f_l]) f_wt <= 1'b0;
+    end
+  end
+  always_comb begin
+    if (rst_n && f_past) begin
+      if (sq_q != Q_IDLE) assert (best_f_q[f_l] == f_bf && (f_bf == '0 || best_p_q[f_l] == f_bp));
+      if (sq_q == Q_ECHO && kind_q == K_FINAL && f_bf != '0) assert (req_q[f_l] == f_bp);
+      if (sq_q == Q_EVAL) assert (wait_q[f_l] == f_wt);
+      if (sq_q == Q_EVAL && rx3_q[f_l][0]) assert (acc_q[f_l]);
+      // an evaluation is not left before its result has come, except after its time limit
+      if (f_rst && f_sq == Q_EVAL && sq_q == Q_CLR && f_wt) assert (abort_q);
+      if (f_rst && f_sq == Q_EVAL && sq_q == Q_EVAL) assert (rx3_q[f_l][0] == acc_q[f_l]);
+    end
+  end
+`endif
 `undef P6_EQ_ASSERTS
 
 endmodule

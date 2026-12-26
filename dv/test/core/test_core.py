@@ -16,6 +16,10 @@ Cases:
   err_fatal  (M9) at 64 GT/s: Receiver Error (Framing Error in L0) and Receiver Overflow; the AER registers keep
              their values through a Hot Reset (err_matrix.py)
   pm         (M10) L1 by ASPM and by D3Hot, PME, PME_Turn_Off and L2 (pm_case.py)
+  accept     the Root Complex gives no credits back for some time, so no TLP of the Endpoint can leave, while more
+             Configuration Reads arrive than the Endpoint has room for completions: Posted Requests and Completions must
+             be accepted all the same (§2.4.1: their acceptance must not depend on the transmission of any TLP; §2.3.1:
+             a Posted Request within 10 us), then everything completes
   hot_reset  (M8) the Root Port directs a Hot Reset after traffic: the Endpoint passes Hot Reset, its
              configuration registers return to their defaults (DL_Down of an Upstream Port, §2.9.1),
              the Link trains again, the Root Complex enumerates again and traffic is checked again
@@ -83,11 +87,13 @@ class CoreTest(uvm_test):
     def connect_phase(self):
         c = self.cfg
         frng = random.Random(c["seed"] + 6)            # Root Port: infinite Cpl; the others at least one TLP of each size
-        adv = c.get("rc_adv") or {"P": [frng.randint(16, 127), frng.randint(64, 2047)],
-                                  "NP": [frng.randint(16, 127), frng.randint(4, 2047)], "CPL": [0, 0]}
+        # at most 127 and 2047 may be outstanding (Table 3-3), and the VIP gives credits back in blocks of 4, up to 3 early
+        adv = c.get("rc_adv") or {"P": [frng.randint(16, 124), frng.randint(64, 2044)],
+                                  "NP": [frng.randint(16, 124), frng.randint(4, 2044)], "CPL": [0, 0]}
         adv = {k: tuple(v) for k, v in adv.items()}
         self.fl = FlitLink(FlitLinkConfig(shared_fc=adv, sel_nak=0.6, seed=self.cfg["seed"]), name="vip")
         self.env.vip.partner.flit_link = self.fl
+        self.env.vip.partner.eios_tail = c.get("eios_tail", 0)
         self.tl = TransactionLayer(self.fl, TlConfig(adv=adv, idle_prob=c.get("idle_prob", 0.2),
                                                      seed=c["seed"]), "rc")
         arng = random.Random(c["seed"] + 5)            # IDs, Segment and addresses that software gives out
@@ -117,11 +123,76 @@ class CoreTest(uvm_test):
             self.fl.tx_corrupt = lambda f, info: corrupt(f)
             self.fl.rx_corrupt = corrupt
 
+    rc_stopped = False                           # the Root Complex takes no TLP: no credits come back
+
     async def _ticker(self):
         dut = cocotb.top
         while True:
             await ClockCycles(dut.pclk, 4)
-            self.rc.tick()
+            if not self.rc_stopped:
+                self.rc.tick()
+
+    async def _accept(self):
+        dut, rc = cocotb.top, self.rc
+        bar = rc.enum["bars"][1]
+        us = 63                                  # PCLKs at 2.5 GT/s
+        for n_cfg in (2, 12, 30):
+            self.rc_stopped = True
+            rd = self.app.read(self.app.host_base, 4)                 # a read that can be completed meanwhile
+            for k in range(40):                                       # writes until no credit is left
+                self.app.write(self.app.host_base + 0x1000 + 64 * k, bytes([k]) * 64)
+            await ClockCycles(dut.pclk, 20 * us)
+            sent = int(dut.tx_tlp_count.value)
+            await ClockCycles(dut.pclk, 5 * us)
+            assert int(dut.tx_tlp_count.value) == sent and self.app.tx_q, "the Endpoint still has credits"
+            cfgs = [rc.issue(rc.cfg_rd(4 * (k % 4))) for k in range(n_cfg)]
+            await ClockCycles(dut.pclk, 10 * us)                      # the VIP would send Posted Requests first
+            assert not self.tl.q["NP"], "the Configuration Reads are not out"
+            data = self.rng.randbytes(16)
+            wr0 = self.app.stats["mwr"]
+            rc._shadow_write(bar, bar["base"] + 0x100, data, 0xF, 0xF)
+            rc.issue(Request("mwr", bar["base"] + 0x100, 4, data, 0xF, 0xF))
+            req = next(t for t in self.tl.rx_q if t[0] in (0x03, 0x20))
+            rc.handle(req)                                            # its completion, without any credit given back
+            self.tl.rx_q = type(self.tl.rx_q)(t for t in self.tl.rx_q if t is not req)
+            await ClockCycles(dut.pclk, 30 * us)
+            got = (self.app.stats["mwr"] - wr0, rd["status"])
+            self.logger.info("%d Configuration Reads waiting: write arrived %d, read completed %s", n_cfg, got[0],
+                             got[1] == 0)
+            self.accept[n_cfg] = got
+            self.rc_stopped = False
+            for _ in range(500):
+                await ClockCycles(dut.pclk, 100)
+                if all(x.done for x in cfgs) and not self.app.tx_q and not self.app.reads:
+                    break
+            assert all(x.status == 0 for x in cfgs) and self.app.stats["mwr"] == wr0 + 1, "not completed afterwards"
+
+    async def _mps(self):
+        """Rx_MPS_Fixed (§7.5.3.3, §2.2.2): the largest payload that is accepted is Max_Payload_Size Supported, whatever the
+        Max_Payload_Size field says; one block more is a Malformed TLP."""
+        dut, rc = cocotb.top, self.rc
+        bar, sup = rc.enum["bars"][1], 128 << (rc.enum["devcap"] & 7)
+        old = (await self._one(rc.cfg_rd(0x58))).dw
+        for enc in (0, 1, 2):
+            await self._one(rc.cfg_wr(0x58, old & 0x1F | enc << 5, be=0x1))
+            data = self.rng.randbytes(sup)
+            n, bad = self.app.stats["mwr"], self.ev["malformed"]
+            rc._shadow_write(bar, bar["base"], data, 0xF, 0xF)
+            rc.issue(Request("mwr", bar["base"], sup // 4, data, 0xF, 0xF))
+            await self._one(rc.cfg_rd(0x00))
+            await ClockCycles(dut.pclk, 1000)
+            at_limit = (self.app.stats["mwr"] - n, self.ev["malformed"] - bad)
+            rc.tl.send(tlpmod.mem_write(bar["base"], bytes(sup + 64)))
+            await self._one(rc.cfg_rd(0x00))
+            await ClockCycles(dut.pclk, 1000)
+            self.mps_seen[128 << enc] = at_limit + (self.app.stats["mwr"] - n, self.ev["malformed"] - bad)
+        await self._one(rc.cfg_wr(0x58, old & 0xFF, be=0x1))
+
+    async def _one(self, r: Request) -> Request:
+        def gen():
+            yield r
+        await self._run_seq(gen(), 400_000)
+        return r
 
     async def _watch(self):
         dut = cocotb.top
@@ -212,6 +283,13 @@ class CoreTest(uvm_test):
             await self.caps.after_enum()
         if c["case"] == "errors":
             await self._run_seq(self._errors(), 400_000)
+        if c["case"] == "accept":
+            self.accept = {}
+            await self._accept()
+        if c["case"] == "mps":
+            self.mps_seen = {}
+            await self._mps()
+            self.ev["malformed"] = 0
         if c["case"] == "err_fatal":
             await FatalCase(self).run()
             self.fatal_ev = dict(self.ev)
@@ -353,6 +431,11 @@ class CoreTest(uvm_test):
             assert {x for v in r.values() for x in v} == {None, "COR", "NONFATAL", "FATAL"}, r
             assert self.app.stats["poisoned"] == (5 if c["part"] == "tlp" else 0), self.app.stats
         elif c["case"] == "pm":
+            if c.get("eios_tail"):
+                p = self.pm.pm.stats
+                assert p["interrupted"] == 0 and p["l1"] >= 10 and p["l2"] >= 1, f"a way to L1 or L2 ended in Recovery: {p}"
+                assert vip.tail_syms >= 100, vip.tail_syms
+                self.logger.info("%d Symbols after the EIOS, %s", vip.tail_syms, p)
             s = self.pm.pm.stats
             assert s["l1"] == self.pm.l1 > 0 and (not c["bursts"] or s["l2"] == s["l23"] == 1 and s["pm"] >= 3), s
         elif c["case"] == "err_fatal":
@@ -373,6 +456,11 @@ class CoreTest(uvm_test):
             bars = lambda en: [(b["index"], b["base"], b["size"]) for b in en["bars"]]  # noqa: E731
             assert self.enum1.get("done") and bars(self.enum1) == bars(e), (bars(self.enum1), bars(e))
         assert self.tl.stats["rx_overflow"] == 0
+        if c["case"] == "mps":                    # (accepted, malformed) at the limit, then with one block more
+            assert self.mps_seen == {k: (1, 0, 1, 1) for k in (128, 256, 512)}, f"by Max_Payload_Size: {self.mps_seen}"
+        if c["case"] == "accept":
+            assert self.accept == {k: (1, 0) for k in self.accept} and len(self.accept) == 3, \
+                f"Configuration Reads waiting: (writes accepted, read status) {self.accept}"
         if c["case"] == "errors":
             assert self.err == dict(mrd_outside=1, cfg_fn1=1, mrd_mse_off=1, mrd_after=0), self.err
             assert ev["ur"] == 4 and ev["malformed"] == 1, ev
@@ -391,11 +479,16 @@ CASES = {
     "x1_enum_rw": dict(lanes=1, case="enum_rw", n=300),
     "x16_enum_rw": dict(lanes=16, case="enum_rw", n=1000),
     "x4_errors": dict(lanes=4, case="errors", n=200),
+    "x4_accept": dict(lanes=4, case="accept", n=200, rc_adv={"P": [16, 128], "NP": [32, 32], "CPL": [0, 0]}),
+    "x4_mps": dict(lanes=4, case="mps", n=200),
     "x4_err_tlp": dict(lanes=4, case="err_matrix", part="tlp", n=200),
     "x4_64g_err_fatal": dict(lanes=4, case="err_fatal", n=200, gt=64),
     "x4_pm": dict(lanes=4, case="pm", bursts=40, n=200),
     "x4_32g_pm": dict(lanes=4, case="pm", bursts=12, n=100, gt=32),
     "x4_64g_pm": dict(lanes=4, case="pm", bursts=12, n=100, gt=64),
+    # random Symbols between the EIOS and Electrical Idle: L1 and L2 are reached without a Recovery
+    "x4_pm_eios_tail": dict(lanes=4, case="pm", bursts=15, n=200, eios_tail=8),
+    "x4_pm_crc": dict(lanes=4, case="pm", bursts=25, n=200, crc=0.04),
     "x4_64g_l0p": dict(lanes=4, case="pm", bursts=0, n=200, gt=64),
     "x4_interrupts": dict(lanes=4, case="interrupts", n=200),
     "x4_err_cpl": dict(lanes=4, case="err_matrix", part="cpl", n=200),

@@ -46,7 +46,7 @@ module tb_phy_ctrl #(
     output logic            rxdet_go_o,
     input  logic            rxdet_done_i,
     input  logic [NL-1:0]   rxdet_i,
-    output logic            abort_o,
+    output logic [NL-1:0]   abort_o,
     output logic            err_o,
     output logic            bus_err_o
 );
@@ -139,6 +139,7 @@ module tb_phy_ctrl #(
       .eval_start_o (),
       .invalid_o    (),
       .in_progress_o(),
+      .abort_i      (abort_o[0]),
       .fom_valid_i  (1'b0),
       .fom_i        (8'd0),
       .train_start_o(),

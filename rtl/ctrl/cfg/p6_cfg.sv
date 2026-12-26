@@ -217,6 +217,7 @@ module p6_cfg
     hwif_in.pl32_sts.ph2.next = link_sts_i.eq[0].ph2;
     hwif_in.pl32_sts.ph3.next = link_sts_i.eq[0].ph3;
     hwif_in.pl32_sts.eq_request.hwset = eq_request_i[0];
+    {hwif_in.linkctl2.two_retimers.next, hwif_in.linkctl2.retimer.next} = link_sts_i.retimer;
     hwif_in.pl32_sts.enh_ctrl.next = link_sts_i.enh_ctrl;
     hwif_in.pl32_sts.precode_on.next = link_sts_i.eq[0].precode_on;
     hwif_in.pl32_sts.precode_req.next = link_sts_i.eq[0].precode_req;
