@@ -2,7 +2,8 @@
 
   Coefficients   every preset at 32 and 64 GT/s, the codes of 2.5 GT/s; all four change in the same clock, in time
   Presets        every index of Table 7-17, answered as one group with the values of refmodel.phy.tx, within 128 ns
-  Evaluation     request, answer, abort (answer 0 at once), late results ignored, training handshake
+  Evaluation     request, answer, abort by the MAC or by PowerDown / RxStandby (answer 0 at once), late results ignored,
+                 training handshake
   FS / LF        registers of each rate; PAM4RestrictedLevels cleared by a rate change
   Errors         unknown register, unknown preset, broken framing
   Random         all of it mixed; every answer comes once, in groups, framed as §6.1.4 asks
@@ -25,7 +26,7 @@ INDEX = {22 + k: tx.P[k] for k in range(11)} | {33: tx.Q[0]} | {34 + k: tx.Q[k] 
 
 
 async def start(dut) -> Mac:
-    for n in ("rate_i", "new_rate_i", "limits_go_i", "m2p_i", "fom_valid_i", "fom_i", "train_done_i"):
+    for n in ("rate_i", "new_rate_i", "limits_go_i", "m2p_i", "abort_i", "fom_valid_i", "fom_i", "train_done_i"):
         getattr(dut, n).value = 0
     dut.rst_n.value = 0
     Clock(dut.clk, 1000, unit="ps").start()
@@ -143,7 +144,38 @@ async def evaluation_and_training(dut):
         await pulse(dut, "new_rate_i")
         await mac.clocks(1)
         assert int(dut.restricted_o.value) == 0
-    assert mac.errors == 0 and starts == 40
+    # PowerDown or RxStandby changes (PIPE 7.1 Table 6-5): acknowledged with 0 at once, exactly once
+    for n in range(20):
+        await pulse(dut, "abort_i")                               # nothing to abort
+        await mac.write((0x006, 3))
+        assert int(dut.eval_o.value) == 1
+        await mac.clocks(rng.randint(0, 30))
+        assert not mac.got
+        dut.fom_i.value = fom = rng.randint(1, 255)
+        dut.fom_valid_i.value = both = n % 2                      # the result in the same clock
+        await pulse(dut, "abort_i")
+        dut.fom_valid_i.value = 0
+        assert int(dut.eval_o.value) == 0
+        _, g = await mac.answer()
+        assert g == [(0x00A, fom if both else 0)]
+        await pulse(dut, "fom_valid_i")                           # too late
+        await mac.write((0x006, 2))                               # the MAC clears RxEqEval: nothing more comes
+        await mac.clocks(40)
+        assert not mac.got
+    assert mac.errors == 0 and starts == 60
+    # both requests in one group start in the same clock, the one after its last byte: an abort from then on ends both
+    both = []
+
+    async def when():
+        while True:
+            await FallingEdge(dut.clk)
+            both.append((int(dut.eval_start_o.value), int(dut.train_start_o.value)))
+
+    task = cocotb.start_soon(when())
+    await mac.write((0x006, 3), (0x004, 1))
+    await mac.clocks(4)
+    task.cancel()
+    assert [x for x in both if any(x)] == [(1, 1)], both
 
 
 @cocotb.test()

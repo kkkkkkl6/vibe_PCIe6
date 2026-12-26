@@ -3,7 +3,8 @@
   p6_phy_adapt    random errors, decisions and sample signs; run, freeze, step size and load at any time; tap limits.
                   The reference is written here from phy_model.md §4, symbol by symbol
   p6_phy_agc      against refmodel.phy.rx.Agc with signals that need gain steps up and down; hold and load
-  p6_phy_eye_mon  against refmodel.phy.rx.eye_monitor: lengths, modes, restart during a measurement
+  p6_phy_eye_mon  against refmodel.phy.rx.eye_monitor: lengths, modes, restart during a measurement; the sums at their
+                  largest values (the longest measurement, every error beyond the limit of +/-127)
 """
 
 from __future__ import annotations
@@ -161,9 +162,42 @@ async def eye_random(dut):
             assert int(dut.done_o.value) == 1, run
             want = rx.eye_monitor(np.concatenate([z for z, _ in data]), np.concatenate([d for _, d in data]), pam4, off)
             got = (unpack(int(dut.up_o.value), 10, False, 3).tolist(), unpack(int(dut.down_o.value), 10, False, 3).tolist(),
-                   int(dut.mse_o.value), int(dut.near_o.value))
-            assert got == (want.up, want.down, want.mse, want.near), (run, pam4, ln, sigma, off)
+                   int(dut.mse_o.value), int(dut.near_o.value), dut.sum_o.value.to_signed())
+            assert got == (want.up, want.down, want.mse, want.near, want.err), (run, pam4, ln, sigma, off)
             await block(500, pam4)
+
+
+@cocotb.test()
+async def eye_largest(dut):
+    Clock(dut.clk, 1000, unit="ps").start()
+    for name in ("start_i", "len_i", "pam4_i", "off_i", "level_i", "z_i", "e_i"):
+        getattr(dut, name).value = 0
+    await reset(dut)
+    n = 32 << 15
+    for sign in (1, -1):
+        level, z = (3, 562) if sign > 0 else (0, -563)
+        e = z - 96 * sign
+        dut.len_i.value, dut.off_i.value, dut.pam4_i.value = 15, 0, 1
+        dut.level_i.value, dut.z_i.value, dut.e_i.value = pack([level] * 32, 2), pack([z] * 32, 11), pack([e] * 32, 11)
+        dut.start_i.value = 1
+        await FallingEdge(dut.clk)
+        dut.start_i.value = 0
+        for _ in range((1 << 15) + 1):
+            assert int(dut.done_o.value) == 0
+            await FallingEdge(dut.clk)
+        assert int(dut.done_o.value) == 1
+        assert dut.sum_o.value.to_signed() == sign * 127 * n and int(dut.mse_o.value) == 127 * 127 * n
+        assert int(dut.near_o.value) == 0
+        up, down = (unpack(int(v.value), 10, False, 3).tolist() for v in (dut.up_o, dut.down_o))
+        assert (up, down) == (([1023, 1023, z - 64], [1023] * 3) if sign > 0 else ([1023] * 3, [-64 - z, 1023, 1023]))
+    # every sample next to a threshold: the largest count
+    dut.off_i.value, dut.level_i.value, dut.z_i.value = 127, pack([2] * 32, 2), pack([0] * 32, 11)
+    dut.start_i.value = 1
+    await FallingEdge(dut.clk)
+    dut.start_i.value = 0
+    for _ in range((1 << 15) + 1):
+        await FallingEdge(dut.clk)
+    assert int(dut.done_o.value) == 1 and int(dut.near_o.value) == n
 
 
 def test_phy_adapt():
@@ -176,3 +210,7 @@ def test_phy_agc():
 
 def test_phy_eye_mon():
     run_cocotb("phy/rtl/phy_rx.f", "p6_phy_eye_mon", "dv.test.phy.test_phy_adapt", testcase="eye_random", expect_tests=1)
+
+
+def test_phy_eye_largest():
+    run_cocotb("phy/rtl/phy_rx.f", "p6_phy_eye_mon", "dv.test.phy.test_phy_adapt", testcase="eye_largest", expect_tests=1)

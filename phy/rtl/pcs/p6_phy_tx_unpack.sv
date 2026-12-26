@@ -142,6 +142,31 @@ module p6_phy_tx_unpack #(
     end
     if (rst_n && !valid_o) assert (idle_o == '1);
   end
+
+  // Not stuck: once started a block goes out in every clock in which enough units are stored, and only a missing one
+  // is an
+  // underflow; the start comes START_WAIT clocks after enough units are there; a word is taken whenever it fits.
+  logic f_run, f_en;
+  logic [1:0] f_w;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_run <= 1'b0;
+      f_en  <= 1'b0;
+      f_w   <= '0;
+    end else begin
+      f_run <= run_q;
+      f_en  <= 8'(f_wr - f_rd) >= 8'(n_out);
+      f_w   <= wait_q;
+    end
+  end
+  always_comb begin
+    if (rst_n) begin
+      assert (valid_o == (f_run && f_en) && underflow_o == (f_run && !f_en));
+      assert (run_q == (f_run ? f_en : f_en && 32'(f_w) + 1 == START_WAIT));
+      if (!f_run && f_en && !run_q) assert (wait_q == f_w + 2'd1);
+      if (8'(f_wr - f_rd) + 8'(n_in) <= 8'(UNITS)) assert (word_ready_o);
+    end
+  end
 `endif
 
 endmodule

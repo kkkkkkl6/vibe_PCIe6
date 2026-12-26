@@ -156,4 +156,139 @@ module p6_intr
   end
 `endif
 
+`ifdef FORMAL
+  // --- Formal properties (dv/formal/p6_intr.sby); sources, registers, table writes and the transmitter are free ---
+  logic f_past = 1'b0;
+  logic f_rst;
+  always_ff @(posedge clk) begin
+    f_past <= 1'b1;
+    f_rst  <= rst_n;
+  end
+  always_comb if (!f_past) assume (!rst_n);
+  always_comb assume (regs_i.msi_addr[1:0] == 2'd0);        // read-only 0 in the capability (Table 7-49, p6_cfg)
+
+  // One source and its vector, chosen freely (registers that hold a free start value)
+  logic [4:0] f_s;
+  always_ff @(posedge clk) f_s <= f_s;
+  always_comb assume (32'(f_s) < NV);
+  logic [4:0] f_vv;                      // its vector: modulo the number allocated (MSI), or its own (MSI-X)
+  logic [VW-1:0] f_v;
+  assign f_vv = regs_i.msix_en || regs_i.msi_mme >= 3'd5 ? f_s : f_s & 5'((6'd1 << regs_i.msi_mme) - 6'd1);
+  assign f_v = f_vv[VW-1:0];
+  logic f_on;
+  assign f_on = regs_i.msi_en || regs_i.msix_en;
+
+  // f_ev: the source became active (or was active when MSI or MSI-X was enabled); f_msg: a message for vector f_k goes out
+  logic f_was, f_ev;
+  assign f_ev = f_on && irq_i[f_s[VW-1:0]] && !f_was;
+  logic [VW-1:0] f_k;
+  always_ff @(posedge clk) f_k <= f_k;
+  always_comb assume (32'(f_k) < NV);
+  logic f_msg, f_wire_msg, f_level;
+  assign f_msg = tx_valid_o && tx_ready_i && tx_hdr_o.kind == K_MWR;
+  assign f_wire_msg = tx_valid_o && tx_ready_i && tx_hdr_o.kind == K_MSG;
+  always_comb begin                      // some source of vector f_k is active
+    f_level = f_k == '0 && core_irq_i;
+    for (int s = 0; s < int'(NV); s++)
+      if (irq_i[s] && VW'(5'(s) & (regs_i.msix_en ||
+          regs_i.msi_mme >= 3'd5 ? 5'h1F : 5'((6'd1 << regs_i.msi_mme) - 6'd1))) == f_k)
+        f_level = 1'b1;
+  end
+
+  logic f_evq, f_pend, f_mine, f_mask, f_lvl, f_onq, f_inta;
+  logic [VW-1:0] f_vq;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_was  <= 1'b0;
+      f_evq  <= 1'b0;
+      f_inta <= 1'b0;
+    end else begin
+      f_was <= f_on && irq_i[f_s[VW-1:0]];
+      f_evq <= f_ev;
+      if (f_wire_msg) f_inta <= tx_hdr_o.tag[7:0] == ASSERT_INTA;
+    end
+  end
+  always_ff @(posedge clk) begin
+    f_vq   <= f_v;
+    f_pend <= pend_q[f_k];
+    f_mine <= f_msg && pv == f_k;
+    f_mask <= masked[f_k];
+    f_lvl  <= f_level;
+    f_onq  <= f_on;
+  end
+
+  always_comb begin
+    if (rst_n && f_past) begin
+      for (int v = 0; v < int'(NV); v++) assert (tab_q[v][0][1:0] == 2'd0);
+      assert (irq_q[f_s[VW-1:0]] == f_was);
+      // an event is never lost: its vector is pending in the next clock
+      if (f_evq) assert (pend_q[f_vq]);
+      // a pending vector ends only with its message, with MSI and MSI-X off, or masked with no active source (§6.1.4.5)
+      if (f_rst && f_pend && !pend_q[f_k]) assert (f_mine || !f_onq || (f_mask && !f_lvl));
+      // a message: only for a pending vector that is not masked, with Bus Master Enable, to the address of the vector
+      if (f_msg) begin
+        assert (pend_q[pv] && !masked[pv] && f_on && regs_i.bme);
+        assert (!(regs_i.msix_en && (regs_i.msix_fmask || tab_q[pv][3][0])));
+        assert (tx_hdr_o.addr == (regs_i.msix_en ? {tab_q[pv][1], tab_q[pv][0]} : regs_i.msi_addr));
+        assert (32'(pv) < NV && pick == NV'(1) << pv);
+        if (regs_i.msix_en) assert (tx_data_o == tab_q[pv][2]);
+        else begin   // the low bits of the data are the vector, as many as were allocated (§7.7.1)
+          assert (tx_data_o[31:16] == '0);
+          for (int b = 0; b < 16; b++)
+            assert (tx_data_o[b]
+                    == ((b < 5 && 3'(b) < regs_i.msi_mme) ? (b < int'(VW)) && NV > 1 && pv[b%VW] : regs_i.msi_data[b]));
+        end
+      end
+      // INTA: assert and deassert messages take turns; nothing to send means that the wire is right
+      assert (wire_q == f_inta);
+      if (f_wire_msg) assert ((tx_hdr_o.tag[7:0] == ASSERT_INTA) == !f_inta);
+      if (!tx_valid_o) assert (f_inta == ((|irq_i || core_irq_i) && !regs_i.intx_dis && !f_on));
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (rst_n && f_past) begin
+      cover (f_msg && regs_i.msix_en && f_mine);
+      cover (f_wire_msg && f_inta);
+      cover (f_rst && f_pend && !pend_q[f_k] && f_onq && f_mask);
+    end
+  end
+
+  // A pending vector that may be sent is offered at once
+  always_comb begin
+    if (rst_n && f_past) begin
+      if (pend_q[f_k] && f_on && regs_i.bme
+          && !(regs_i.msix_en ? tab_q[f_k][3][0] || regs_i.msix_fmask : regs_i.msi_mask[f_k]))
+        assert (tx_valid_o && tx_hdr_o.kind == K_MWR && tx_hdr_o.len == 10'd1 && tx_hdr_o.first_be == 4'hF);
+      assert (msi_pend_o == (regs_i.msi_en ? 32'(pend_q) : 32'd0));
+    end
+  end
+
+  // One DW of the MSI-X Table, chosen freely: software reads what it wrote; reserved bits stay 0 (§7.7.2)
+  logic [9:0] f_dw;
+  logic [31:0] f_dwv, f_keep, f_sel0, f_sel1;
+  always_ff @(posedge clk) f_dw <= f_dw;
+  always_comb assume (32'(f_dw) < 4 * NV);
+  assign f_keep = f_dw[1:0] == 2'd3 ? 32'd1 : f_dw[1:0] == 2'd0 ? 32'hFFFF_FFFC : 32'hFFFF_FFFF;
+  always_comb begin
+    for (int b = 0; b < 32; b++) begin
+      f_sel0[b] = reg_valid_i && reg_wr_i && reg_dw_i[0] && reg_be_i[b/8] && reg_addr_i[11:2] == f_dw && f_keep[b];
+      f_sel1[b] = reg_valid_i && reg_wr_i && reg_dw_i[1] && reg_be_i[4+b/8] && 10'(reg_addr_i[11:2] + 10'd1) == f_dw &&
+                  f_keep[b];
+    end
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) f_dwv <= f_dw[1:0] == 2'd3 ? 32'd1 : 32'd0;
+    else f_dwv <= (f_dwv & ~(f_sel0 | f_sel1)) | (reg_wdata_i[31:0] & f_sel0) | (reg_wdata_i[63:32] & f_sel1);
+  end
+  always_comb begin
+    if (rst_n && f_past) begin
+      assert (tab_q[f_dw[2+:VW]][f_dw[1:0]] == f_dwv);
+      if (reg_addr_i[11:2] == f_dw) assert (reg_rdata_o[31:0] == f_dwv);
+      if (10'(reg_addr_i[11:2] + 10'd1) == f_dw) assert (reg_rdata_o[63:32] == f_dwv);
+      if (reg_addr_i[11:2] == 10'h200) assert (reg_rdata_o[31:0] == (regs_i.msix_en ? 32'(pend_q) : '0));
+    end
+  end
+`endif
+
 endmodule

@@ -99,14 +99,22 @@ module p6_fifo_async #(
 
 `ifdef FORMAL
   // --- Formal properties (dv/formal/p6_fifo_async.sby, multiclock) ---
-  // Both resets are applied together at the start.
+  // Both resets are applied together (every user makes them from one reset with p6_rst_sync), and each one ends with
+  // its own clock, in any order.
   initial assume (!wr_rst_n && !rd_rst_n);
-  always_comb assume (wr_rst_n == rd_rst_n);
+  (* gclk *) logic f_clk;
+  logic f_wr_rst, f_rd_rst;
+  initial {f_wr_rst, f_rd_rst} = 2'b00;
+  always_ff @(posedge f_clk) begin
+    f_wr_rst <= wr_rst_n;
+    f_rd_rst <= rd_rst_n;
+  end
+  always_comb if ((f_wr_rst && !wr_rst_n) || (f_rd_rst && !rd_rst_n)) assume (!wr_rst_n && !rd_rst_n);
 
   // The real pointers never drift apart by more than DEPTH, and the read pointer never passes the
   // write pointer: the FIFO never overflows or underflows, whatever the clock ratio.
   always_comb begin
-    if (wr_rst_n) begin
+    if (wr_rst_n || rd_rst_n) begin
       assert ((wr_bin_q - rd_bin_q) <= (AW + 1)'(DEPTH));
       assert (wr_gray_q == bin2gray(wr_bin_q));
       assert (rd_gray_q == bin2gray(rd_bin_q));
@@ -123,6 +131,36 @@ module p6_fifo_async #(
       assert ((gray2bin(wr_gray_rmeta) - wr_bin_r) <= (wr_bin_q - wr_bin_r));
     end
   end
+
+  // Data: the word written at place f_n (chosen freely, modulo 2 * DEPTH) stays unchanged until it is read, and the read
+  // side gets it at place f_n. The places are read one by one, so no word is lost, doubled or reordered.
+  (* anyconst *) logic [AW:0] f_n;
+  logic [WIDTH-1:0] f_word;
+  always_ff @(posedge wr_clk) if (push && wr_bin_q == f_n) f_word <= wr_data_i;
+  always_comb begin
+    if (wr_rst_n || rd_rst_n) begin
+      if ((AW + 1)'(f_n - rd_bin_q) < (AW + 1)'(wr_bin_q - rd_bin_q)) assert (mem[f_n[AW-1:0]] == f_word);
+      if (rd_valid_o && rd_bin_q == f_n) assert (rd_data_o == f_word);
+    end
+  end
+
+  // Not stuck: once a side has seen the other pointer, it says exactly what the FIFO holds.
+  always_comb begin
+    if (wr_rst_n && rd_bin_w == rd_bin_q) assert (wr_ready_o == ((AW + 1)'(wr_bin_q - rd_bin_q) != (AW + 1)'(DEPTH)));
+    if (rd_rst_n && wr_bin_r == wr_bin_q) assert (rd_valid_o == (wr_bin_q != rd_bin_q));
+  end
+
+`ifdef P6_COVER
+  // Full, empty, wrap-around, and a reset in the middle of traffic are possible.
+  logic f_was_full;
+  initial f_was_full = 1'b0;
+  always_ff @(posedge wr_clk) if (wr_rst_n && wr_valid_i && !wr_ready_o) f_was_full <= 1'b1;
+  always_comb begin
+    cover (f_was_full && rd_rst_n && !rd_valid_o && rd_bin_q == (AW + 1)'(DEPTH));
+    cover (f_was_full && !wr_rst_n);
+    cover (wr_rst_n && !rd_rst_n);
+  end
+`endif
 `endif
 
 endmodule

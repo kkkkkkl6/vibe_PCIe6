@@ -1,10 +1,6 @@
 // PHY registers of one Lane (defs/regs/phy_csr.rdl) and their way to the receiver clock, to PCLK, and back.
 //   Settings and commands go over in one snapshot, status comes back in another (p6_phy_snapshot): always whole sets.
-//   A command flips a bit; the receiver side makes a pulse from the change, together with the settings of the same
-//   snapshot, and sends the bit back. A command given while the one before is on its way waits for it (several of the
-//   same kind then become one). Every write is followed the same way: busy is 1 until the receiver has it.
-//   After a reset of the receiver clock domain the first snapshot gives one load pulse, so that the receiver starts with
-//   the start values of the registers.
+//   Commands, busy, and a reset of the receiver clock domain: p6_phy_rx_link.
 module p6_phy_lane_csr (
     input  logic        clk,                // register clock
     input  logic        rst_n,
@@ -33,6 +29,7 @@ module p6_phy_lane_csr (
     output logic        [ 5:0]      vga_o,
     output logic signed [26:0]      freq_o,
     output logic        [ 3:0]      ctle_o,
+    output logic signed [ 7:0]      offset_o,
     output logic        [17:0]      agc_hi_o,
     output logic        [17:0]      agc_lo_o,
     output logic                    eye_start_o,
@@ -50,6 +47,7 @@ module p6_phy_lane_csr (
     input logic        [ 2:0][9:0] eye_up_i,
     input logic        [ 2:0][9:0] eye_down_i,
     input logic        [33:0]      eye_mse_i,
+    input logic signed [27:0]      eye_sum_i,
     input logic [20:0]             eye_near_i,
 
     input  logic       pclk,                          // everything below: PCLK
@@ -104,7 +102,7 @@ module p6_phy_lane_csr (
   assign ack_o = rd_ack || wr_ack;
 
   // ---------------- commands: [0] load, [1] eye_start, [2] any write ----------------
-  logic [2:0] cmd, flip, open, echo;
+  logic [2:0] cmd, open;
   logic wr_q;
   assign cmd = {wr_q, hw_out.rx_cmd.eye_start.value, hw_out.rx_cmd.load.value};
   always_ff @(posedge clk or negedge rst_n) begin
@@ -112,20 +110,8 @@ module p6_phy_lane_csr (
     else wr_q <= req_i && wr_i;                    // the fields change in the clock after the write
   end
 
-  p6_phy_cmd #(
-      .N(3)
-  ) u_rx_cmd (
-      .clk   (clk),
-      .rst_n (rst_n),
-      .cmd_i (cmd),
-      .echo_i(echo),
-      .flip_o(flip),
-      .open_o(open)
-  );
-
   // ---------------- settings to the receiver ----------------
   typedef struct packed {
-    logic [2:0]       flip;
     logic [1:0]       det;
     logic             pam4;
     logic             run_ffe;
@@ -141,6 +127,7 @@ module p6_phy_lane_csr (
     logic [5:0]       vga;
     logic [26:0]      freq;
     logic [3:0]       ctle;
+    logic [7:0]       offset;
     logic [17:0]      agc_hi;
     logic [17:0]      agc_lo;
     logic [3:0]       eye_len;
@@ -150,7 +137,6 @@ module p6_phy_lane_csr (
 
   always_comb begin
     set_src = '0;
-    set_src.flip    = flip;
     set_src.det     = hw_out.rx_ctrl.det.value;
     set_src.pam4    = hw_out.rx_ctrl.pam4.value;
     set_src.run_ffe = hw_out.rx_ctrl.run_ffe.value;
@@ -171,39 +157,13 @@ module p6_phy_lane_csr (
     set_src.vga     = hw_out.rx_start.vga.value;
     set_src.freq    = hw_out.rx_freq.integ.value;
     set_src.ctle    = hw_out.rx_start.ctle.value;
+    set_src.offset  = hw_out.rx_start.offset.value;
     set_src.agc_hi  = hw_out.agc_hi.total.value;
     set_src.agc_lo  = hw_out.agc_lo.total.value;
     set_src.eye_len = hw_out.eye_ctrl.len.value;
     set_src.eye_off = hw_out.eye_ctrl.off.value;
   end
 
-  logic set_new;
-  p6_phy_snapshot #(
-      .WIDTH($bits(set_t))
-  ) u_to_rx (
-      .src_clk  (clk),
-      .src_rst_n(rst_n),
-      .d_i      (set_src),
-      .dst_clk  (rx_clk),
-      .dst_rst_n(rx_rst_n),
-      .q_o      (set_rx),
-      .new_o    (set_new)
-  );
-
-  logic [2:0] seen_q;
-  logic first_q;                                 // no snapshot since the reset
-  always_ff @(posedge rx_clk or negedge rx_rst_n) begin
-    if (!rx_rst_n) begin
-      seen_q  <= '0;
-      first_q <= 1'b1;
-    end else begin
-      if (!first_q || set_new) seen_q <= set_rx.flip;
-      if (set_new) first_q <= 1'b0;
-    end
-  end
-
-  assign load_o      = first_q ? set_new : set_rx.flip[0] != seen_q[0];
-  assign eye_start_o = !first_q && set_rx.flip[1] != seen_q[1];
   assign det_o       = set_rx.det;
   assign pam4_o      = set_rx.pam4;
   assign run_ffe_o   = set_rx.run_ffe;
@@ -219,6 +179,7 @@ module p6_phy_lane_csr (
   assign vga_o       = set_rx.vga;
   assign freq_o      = set_rx.freq;
   assign ctle_o      = set_rx.ctle;
+  assign offset_o    = set_rx.offset;
   assign agc_hi_o    = set_rx.agc_hi;
   assign agc_lo_o    = set_rx.agc_lo;
   assign eye_len_o   = set_rx.eye_len;
@@ -226,7 +187,6 @@ module p6_phy_lane_csr (
 
   // ---------------- status back ----------------
   typedef struct packed {
-    logic [2:0]       echo;
     logic             eye_done;
     logic             agc_settled;
     logic [11:0][7:0] taps;
@@ -238,12 +198,12 @@ module p6_phy_lane_csr (
     logic [2:0][9:0]  eye_up;
     logic [2:0][9:0]  eye_down;
     logic [33:0]      eye_mse;
+    logic [27:0]      eye_sum;
     logic [20:0]      eye_near;
   } sts_t;
   sts_t sts_rx, sts;
 
   assign sts_rx = '{
-          echo: seen_q,
           eye_done: eye_done_i,
           agc_settled: agc_settled_i,
           taps: taps_i,
@@ -255,23 +215,29 @@ module p6_phy_lane_csr (
           eye_up: eye_up_i,
           eye_down: eye_down_i,
           eye_mse: eye_mse_i,
+          eye_sum: eye_sum_i,
           eye_near: eye_near_i
       };
 
-  /* verilator lint_off PINCONNECTEMPTY */
-  p6_phy_snapshot #(
-      .WIDTH($bits(sts_t))
-  ) u_from_rx (
-      .src_clk  (rx_clk),
-      .src_rst_n(rx_rst_n),
-      .d_i      (sts_rx),
-      .dst_clk  (clk),
-      .dst_rst_n(rst_n),
-      .q_o      (sts),
-      .new_o    ()
+  p6_phy_rx_link #(
+      .SET_W($bits(set_t)),
+      .STS_W($bits(sts_t))
+  ) u_rx_link (
+      .clk        (clk),
+      .rst_n      (rst_n),
+      .cmd_i      (cmd),
+      .open_o     (open),
+      .set_i      (set_src),
+      .sts_o      (sts),
+      .rx_clk     (rx_clk),
+      .rx_rst_n   (rx_rst_n),
+      .set_o      (set_rx),
+      .load_o     (load_o),
+      .eye_start_o(eye_start_o),
+      .sts_i      (sts_rx)
   );
-  assign echo = sts.echo;
 
+  /* verilator lint_off PINCONNECTEMPTY */
   // ---------------- PIPE side: answers to PCLK, requests and state back ----------------
   logic [2:0] pflip, popen, pecho;               // {cal_done, train_done, fom}
   p6_phy_cmd #(
@@ -281,17 +247,30 @@ module p6_phy_lane_csr (
       .rst_n (rst_n),
       .cmd_i ({hw_out.pipe_cmd.cal_done.value, hw_out.pipe_cmd.train_done.value, hw_out.pipe_cmd.fom.value}),
       .echo_i(pecho),
+      .down_i(1'b0),                             // PCLK side and registers are only reset together
       .flip_o(pflip),
       .open_o(popen)
   );
 
-  logic [14:0] ans_pclk;
+  typedef struct packed {
+    logic [2:0]  flip;
+    logic [11:0] train_seq;
+    logic [11:0] fom_seq;
+    logic [7:0]  fom;
+  } ans_t;
+  ans_t ans_src, ans_pclk;
+  assign ans_src = '{
+          flip: pflip,
+          train_seq: hw_out.pipe_train.seq.value,
+          fom_seq: hw_out.pipe_fom.seq.value,
+          fom: hw_out.pipe_fom.value.value
+      };
   p6_phy_snapshot #(
-      .WIDTH(15)
+      .WIDTH($bits(ans_t))
   ) u_to_pclk (
       .src_clk  (clk),
       .src_rst_n(rst_n),
-      .d_i      ({pflip, hw_out.pipe_fom.seq.value, hw_out.pipe_fom.value.value}),
+      .d_i      (ans_src),
       .dst_clk  (pclk),
       .dst_rst_n(prst_n),
       .q_o      (ans_pclk),
@@ -310,7 +289,8 @@ module p6_phy_lane_csr (
     logic       standby;
     logic       rx_idle;
     logic [3:0] rate;
-    logic [3:0] seq;
+    logic [11:0] seq;
+    logic [11:0] train_seq;
     logic [5:0] fs;
     logic [5:0] lf;
   } ev_t;
@@ -323,13 +303,15 @@ module p6_phy_lane_csr (
       .train_start_i(train_start_i),
       .eval_start_i (eval_start_i),
       .abort_i      (abort_i),
-      .flip_i       (ans_pclk[14:12]),
-      .fom_i        (ans_pclk[7:0]),
-      .fom_seq_i    (ans_pclk[11:8]),
+      .flip_i       (ans_pclk.flip),
+      .fom_i        (ans_pclk.fom),
+      .fom_seq_i    (ans_pclk.fom_seq),
+      .train_seq_i  (ans_pclk.train_seq),
       .echo_o       (ev_pclk.echo),
       .cal_req_o    (ev_pclk.cal),
       .train_req_o  (ev_pclk.train),
       .eval_seq_o   (ev_pclk.seq),
+      .train_seq_o  (ev_pclk.train_seq),
       .cal_done_o   (cal_done_o),
       .train_done_o (train_done_o),
       .fom_valid_o  (fom_valid_o),
@@ -380,6 +362,7 @@ module p6_phy_lane_csr (
     hw_in.eye_mse_lo.mse.next    = sts.eye_mse[31:0];
     hw_in.eye_mse_hi.mse.next    = sts.eye_mse[33:32];
     hw_in.eye_near.count.next    = sts.eye_near;
+    hw_in.eye_sum.err.next       = sts.eye_sum;
     // a request is not shown while its answer is on the way: the firmware never sees it twice
     hw_in.pipe_status.eval.next       = ev.eval && !popen[0];
     hw_in.pipe_status.invalid.next    = ev.invalid;
@@ -390,7 +373,8 @@ module p6_phy_lane_csr (
     hw_in.pipe_status.standby.next    = ev.standby;
     hw_in.pipe_status.rx_idle.next    = ev.rx_idle;
     hw_in.pipe_status.rate.next       = ev.rate;
-    hw_in.pipe_status.eval_seq.next   = ev.seq;
+    hw_in.pipe_eval.seq.next          = ev.seq;
+    hw_in.pipe_status.train_seq.next  = ev.train_seq;
     hw_in.pipe_status.busy.next       = |popen;
     hw_in.pipe_status.eq.next         = ev.in_progress;
     hw_in.pipe_far.fs.next            = ev.fs;

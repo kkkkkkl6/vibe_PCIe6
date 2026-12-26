@@ -236,6 +236,29 @@ module p6_pipe_ctrl
       if (power_down_o == PD_P1) assert (f_txi);  // P0 is left only in Electrical Idle
     end
   end
+
+  // a detection that was asked for is made, and its result is what the PHY said (RxStatus 011b: receiver, PIPE Table
+  // 6-9)
+  logic f_dreq, f_det;
+  logic [NL-1:0] f_found;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_dreq  <= 1'b0;
+      f_det   <= 1'b0;
+      f_found <= '0;
+    end else begin
+      f_dreq <= det_req_i || (f_dreq && !(det_active_q && phy_status_i));
+      f_det  <= det_active_q && phy_status_i;
+      for (int l = 0; l < int'(NL); l++) f_found[l] <= rx_status_i[3*l+:3] == 3'd3;
+    end
+  end
+  always_comb begin
+    if (rst_n && f_past) begin
+      if (f_dreq) assert (det_pend_q || det_active_q);
+      assert (det_done_o == f_det);
+      if (det_done_o) assert (det_mask_o == f_found);
+    end
+  end
 `endif
 
 endmodule

@@ -53,8 +53,8 @@ GOLDEN = {
     # §7.5.3.1-2 PCI Express Capability: ID 10h, next 90h, Version 2, Endpoint (0000b), Flit Mode Supported [15]
     0x50: (0x10 | 0x90 << 8 | (0x2 | 1 << 15) << 16, 0, 0),
     # §7.5.3.3 Device Capabilities: MPS Supported 010b (512 B), Extended Tag [5], Role-Based Error
-    # Reporting [15] (must be 1)
-    0x54: (0x2 | 1 << 5 | 1 << 15, 0, 0),
+    # Reporting [15] (must be 1), Rx_MPS_Fixed [17] (MUST@FLIT be Set)
+    0x54: (0x2 | 1 << 5 | 1 << 15 | 1 << 17, 0, 0),
     # §7.5.3.4 Device Control: error reporting enables [3:0], Relaxed Ordering [4] (default 1), MPS
     # [7:5] (default 000b), Extended Tag [8], No Snoop [11] (default 1), MRRS [14:12] (default 010b)
     # RW; Phantom [9], Aux Power [10], Initiate FLR [15] 0 (not supported).
@@ -73,8 +73,9 @@ GOLDEN = {
     # §7.5.3.16 Device Control 2: Completion Timeout Disable [4], 10-Bit Tag Requester Enable [12] RW
     0x78: (0, 1 << 4 | 1 << 12, 0),
     # §7.5.3.18 Link Capabilities 2: Supported Link Speeds Vector [7:1]: bits 0, 4, 5 = 2.5, 32.0, 64.0 GT/s
-    # DRS Supported [31] (§6.22.1: required with Flit Mode)
-    0x7C: (1 << 1 | 1 << 5 | 1 << 6 | 1 << 31, 0, 0),
+    # DRS Supported [31] (§6.22.1: required with Flit Mode); Retimer [23] and Two Retimers [24] Presence Detect Supported
+    # (MUST@FLIT be Set, and required from 16.0 GT/s on)
+    0x7C: (1 << 1 | 1 << 5 | 1 << 6 | 1 << 23 | 1 << 24 | 1 << 31, 0, 0),
     # §7.5.3.19 Link Control 2: Target Link Speed [3:0] (default: highest supported = 0110b), Enter
     # Compliance [4], HW Autonomous Speed Disable [5], Transmit Margin [9:7], Enter Modified
     # Compliance [10], Compliance SOS [11], Compliance Preset [15:12] RW; Selectable De-emphasis [6]
@@ -295,11 +296,13 @@ async def cfg_golden(dut):
         for r in (1, 0):
             v = v << 64 | sum(p << 4 * i for i, p in enumerate(e[r]["pre"]))
             v = v << 6 | e[r]["b"]
-        dut.link_sts_i.value = v << 2 | enh
+        rt = rng.getrandbits(2)                      # {Two Retimers, Retimer} Presence Detected: Link Status 2 bits 7:6
+        dut.link_sts_i.value = rt << 142 | v << 2 | enh
         await RisingEdge(dut.clk)
         b = [x["b"] for x in e]
         assert await c.rd(0x19C) == (b[0] & 0xF) | enh << 6 | (b[0] >> 4 & 1) << 8 | (b[0] >> 5) << 9 | int(enh == 2) << 10
         assert await c.rd(0x1CC) == (b[1] & 0xF) | (b[1] >> 4) << 5 | int(enh == 2) << 7
+        assert await c.rd(0x80) >> 22 & 3 == rt
         for r, off in ((0, 0x1B0), (1, 0x1D0)):
             for l in range(16):
                 assert await c.rd(off + (l & ~3)) >> 8 * (l & 3) & 0xFF == e[r]["pre"][l] << 4, (r, l)

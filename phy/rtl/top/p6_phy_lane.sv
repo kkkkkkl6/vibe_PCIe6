@@ -39,6 +39,7 @@ module p6_phy_lane (
     output logic        [ 5:0]      rx_phase_o,
     output logic        [ 5:0]      rx_vga_o,
     output logic        [ 3:0]      rx_ctle_o,
+    output logic signed [ 7:0]      rx_offset_o,
 
     // registers
     input  logic        csr_clk,
@@ -134,6 +135,7 @@ module p6_phy_lane (
       .eval_start_o (eval_start),
       .invalid_o    (invalid),
       .in_progress_o(in_progress),
+      .abort_i      (abort_i),
       .fom_valid_i  (fom_valid),
       .fom_i        (fom),
       .train_start_o(train_start),
@@ -164,6 +166,7 @@ module p6_phy_lane (
   logic signed [26:0] integ, freq;
   logic [2:0][9:0] eye_up, eye_down;
   logic [33:0] eye_mse;
+  logic signed [27:0] eye_sum;
   logic [20:0] eye_near;
 
   /* verilator lint_off PINCONNECTEMPTY */
@@ -202,6 +205,7 @@ module p6_phy_lane (
       .eye_up_o     (eye_up),
       .eye_down_o   (eye_down),
       .eye_mse_o    (eye_mse),
+      .eye_sum_o    (eye_sum),
       .eye_near_o   (eye_near),
       .phase_code_o (rx_phase_o),
       .integ_o      (integ),
@@ -240,6 +244,7 @@ module p6_phy_lane (
       .vga_o        (vga),
       .freq_o       (freq),
       .ctle_o       (rx_ctle_o),
+      .offset_o     (rx_offset_o),
       .agc_hi_o     (agc_hi),
       .agc_lo_o     (agc_lo),
       .eye_start_o  (eye_start),
@@ -256,6 +261,7 @@ module p6_phy_lane (
       .eye_up_i     (eye_up),
       .eye_down_i   (eye_down),
       .eye_mse_i    (eye_mse),
+      .eye_sum_i    (eye_sum),
       .eye_near_i   (eye_near),
       .pclk         (pclk),
       .prst_n       (prst_n),

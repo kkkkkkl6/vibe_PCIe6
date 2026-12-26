@@ -115,7 +115,7 @@ The controller v1.0 is an **Endpoint** that runs in **Flit Mode** up to **64 GT/
 | Analog circuit design | Transistor-level circuits | **Not done in this project** (open PDKs are too slow for 64 GT/s) | **Custom Compiler** + **PrimeSim HSPICE** |
 | Link / eye analysis | BER, eye diagrams, choosing equalizer settings | **Python + numpy + matplotlib** (optionally **PyBERT**) | Usually MATLAB SerDes Toolbox or Keysight ADS (not Synopsys) |
 | PHY CPU + firmware build | Compile C for the PHY's small CPU and load it into its memory | **RISC-V GCC** (`riscv64-unknown-elf`) + the **Ibex** core (RV32IMC, from lowRISC/OpenTitan) | **ARC MetaWare** + **ARC** cores |
-| Firmware unit tests | Test firmware logic on the PC without a simulator | **gcc + Unity** (small C test framework) | In-house / VectorCAST |
+| Firmware unit tests | Test firmware logic on the PC without a simulator | **gcc**, driven from Python: the C firmware against the Python reference, access by access | In-house / VectorCAST |
 | Tool install | Getting all of the above | **OSS CAD Suite** (one download with Verilator, Yosys, SymbiYosys, EQY, GTKWave, Icarus) + Python venv | Synopsys installer + license server |
 
 **Runtime environment:** WSL2 Ubuntu 24.04. One script, `scripts/setup_oss_tools.sh`, installs everything, so a Linux server gets the same setup. Steps are written in `docs/ENV_SETUP.md` (created in M0).
@@ -253,7 +253,7 @@ The PHY turns the MAC's parallel bytes into PAM4 symbols on the wire and back ag
 ```
 p6phy_top                        N lanes + shared control                                       (PH6)
 ├─ phy_pipe_if                   PIPE PHY side                                                   (PH4)
-├─ phy_mcu                       PHY CPU subsystem, shared by all lanes (§6.4)                    (PH5)
+├─ phy_mcu                       PHY CPU subsystem, shared by all lanes (§6.4)                    (PH7)
 │  ├─ ibex_core         RTL      RISC-V RV32IMC CPU (open-source, from lowRISC)
 │  ├─ phy_imem/dmem     RTL      instruction RAM (firmware image) + data RAM
 │  ├─ phy_csr           RTL      PHY registers (generated from SystemRDL): lane controls, status, PIPE events
@@ -313,7 +313,7 @@ Because the noise comes from a physical model, errors arrive the way they would 
 | `drivers/` | One driver per PHY block (AFE, DSP, CDR, adaptation engine, eye monitor) |
 | `seq/` | Sequences: `calibrate`, `adapt`, `eq_eval`, `rate_change`, `margin` |
 | `main.c` | Event loop: waits for interrupts, runs the right sequence |
-| `test/` | Host unit tests (Unity) with fake registers |
+| `test/` | Host build for the tests in `dv/test/fw`, with fake registers |
 
 **Timing budget.** The spec gives hard time limits (under 2 ms per preset evaluation; 48 ms for EQ Phase 2/3 at 64 GT/s). The PHY testbench measures how long each firmware sequence takes in simulated time and fails the test if it goes over (§6.5).
 
@@ -329,7 +329,7 @@ The PHY gets its own testbench in `dv/phy/`, built with the same tools as the co
 | 2. Model checks | Each analog model alone: channel, CTLE, ADC, TX driver | Compared with the Python model (pulse response, frequency response, quantization), so we can trust the models before using them |
 | 3. Lane bench | One lane: TX → channel → RX, with a PRBS pattern generator and checker | Bit error count, eye height/width, CDR lock time, swept over channel knobs |
 | 4. PHY-top bench | Whole PHY with a **PIPE MAC agent** acting as the controller: receiver detect, rate change, power states, preset requests, evaluation requests | PIPE responses and their timing; two PHYs connected back to back through the channel |
-| 5. Firmware | Firmware logic alone, then the real firmware binary running on Ibex inside the simulation | Host unit tests (Unity); in simulation the same tests as level 4 must pass, within the time budgets |
+| 5. Firmware | Firmware logic alone, then the C firmware in the simulation: on the host (PH5), later its binary on Ibex (PH7) | Host tests; in simulation the same tests as level 4 must pass, within the time budgets |
 | 6. Full link | Our controller + our PHY on both ends | Reuses the controller VIP monitors and scoreboards (PH6) |
 
 **Testbench components (`dv/phy/`)**
@@ -402,7 +402,7 @@ Each milestone ends with a pass/fail "done when" test. Status: ⬜ not started, 
 
 ### 8.1 PHY track milestones
 
-These run alongside the controller milestones. Only PH6 needs the controller (M8, 64 GT/s).
+These run alongside the controller milestones. Only PH6, and the link test of PH7, need the controller (M8, 64 GT/s).
 
 | Milestone | Content | Done when | Status |
 |---|---|---|---|
@@ -411,9 +411,10 @@ These run alongside the controller milestones. Only PH6 needs the controller (M8
 | PH2 | TX PCS + TX FFE (RTL), TX driver + channel (models), ideal RX slicer; channel knobs from cocotb | TX output matches the Python model sample by sample; zero errors on a clean channel; with AWGN, BER follows the PH1 curve | ✅ |
 | PH3 | RX AFE (model), RX DSP + CDR + RX PCS (RTL), fixed taps | On a lossy channel with hand-set taps, the CDR locks (incl. ppm offset) and BER meets target; DSP matches the Python model bit for bit | ✅ |
 | PH4 | Adaptation engines (LMS, CTLE choice), figure of merit, eye monitor, PHY registers, `phy_ctrl`, `phy_pipe_if` (PIPE handshakes and message bus); PIPE MAC agent + register agent in the testbench | With the **testbench** running the sequences through the registers, adaptation converges from reset on a set of channels and the figure of merit ranks presets the same way as the Python model | ✅ |
-| PH5 | CPU subsystem (Ibex, memories, timer, interrupts) + firmware: calibration, adaptation, EQ evaluation, rate change | Firmware host unit tests pass; in simulation the **firmware** runs the same PH4 tests and gets the same results; every sequence fits its time budget (e.g. preset evaluation under 2 ms) | ⬜ |
-| PH6 | **Full link:** our MAC ↔ our PHY ↔ channel ↔ our PHY ↔ our MAC (x1, x4), firmware in control | Link trains 2.5 → 64 GT/s with real EQ phases; traffic stays correct; FEC corrections and replays track the channel noise setting | ⬜ |
-| PHY TB | Grows with each milestone: block benches + PRBS lane bench (PH2), RX/CDR checks (PH3), PIPE MAC agent + register agent (PH4), firmware-in-the-loop (PH5), full-link bench reusing the controller VIP (PH6) | Each checker has a test that injects the violation and sees it caught | ⬜ |
+| PH5 | Firmware in C: calibration, adaptation, EQ evaluation, rate change, main loop for several Lanes. Built for the host; the CPU is PH7 | Firmware host tests pass; in simulation the **C firmware**, running on the host, runs the same PH4 tests and gets the same results; every sequence fits its time budget (e.g. preset evaluation under 2 ms), without the computing time of the CPU | ✅ |
+| PH6 | **Full link:** our MAC ↔ our PHY ↔ channel ↔ our PHY ↔ our MAC (x1, x4), firmware in control (on the host until PH7) | Link trains 2.5 → 64 GT/s with real EQ phases; traffic stays correct; FEC corrections and replays track the channel noise setting | ✅ |
+| PH7 | CPU subsystem: Ibex, memories, timer, interrupts, register access; RISC-V build of the firmware | The firmware binary fits the memories; running on Ibex in simulation it passes the PH4 tests and the PH6 link training with the same results; every sequence fits its time budget with the computing time of the CPU, with all Lanes of the PHY served by one CPU | ⬜ |
+| PHY TB | Grows with each milestone: block benches + PRBS lane bench (PH2), RX/CDR checks (PH3), PIPE MAC agent + register agent (PH4), firmware-in-the-loop on the host (PH5), full-link bench reusing the controller VIP (PH6), firmware on the CPU (PH7) | Each checker has a test that injects the violation and sees it caught | ⬜ |
 
 ---
 

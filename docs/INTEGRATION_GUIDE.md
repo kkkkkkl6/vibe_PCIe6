@@ -110,7 +110,7 @@ The core checks received TLPs, but it trusts the application on the transmit sid
 | No dependence between streams | `app_rx_ready` for writes and completions must not wait for `app_tx_ready` | 2.4.1 |
 | Data of a read that timed out | Throw it away when `app_cpl_tmo` names its Tag | 2.8 |
 | Attributes | `attr[0]` No Snoop only with `cfg_ns_en` = 1, `attr[1]` Relaxed Ordering only with `cfg_ro_en` = 1. The core sends what `attr` says | 2.2.6.4, 2.2.6.5 |
-| Bus Master Enable = 0, D3Hot | Nothing to do: `app_tx_ready` stays 0 for a new request | 5.3.1.4.1 |
+| Bus Master Enable = 0, D3Hot | `app_tx_ready` stays 0 for a new request (`cfg_bme` = 0 or `pm_d3` = 1); a request whose first beat was taken can be finished. A waiting request also blocks what is behind it on `app_tx`, so do not offer one then: completions must still go out (§7.5.1.1.3 stops requests only). A request that is waiting may be taken back as long as its first beat was not taken | 5.3.1.4.1 |
 | Before L2 | Be ready for loss of power when the core sends PME_TO_Ack (`pm_d3` = 1 before it) | 5.3.2.3 |
 | Interrupts | Hold `app_irq[n]` high until software has served the source | 6.1.4 |
 | Software-readable data | No secrets of the last use after a reset | 6.6.1 |

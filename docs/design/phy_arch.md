@@ -263,7 +263,7 @@ Checks for the model itself (PH1–PH2): with no channel loss and only noise, th
 
 | Item | Choice |
 |---|---|
-| CPU | Ibex RV32IMC, one per PHY (shared by all lanes) |
+| CPU | Ibex RV32IMC, one per PHY (shared by all lanes). Built in PH7; until then the firmware runs on the host |
 | Memory | 32 KB instruction RAM, 16 KB data RAM (starting values) |
 | PHY registers | Generated from SystemRDL (`defs/regs/phy_csr.rdl`): per-lane DSP/adaptation/CDR/eye-monitor controls and status, PIPE register mirror, message bus engine |
 | Interrupts | PIPE register write (e.g. `RxEqEval`, `RxEqTraining`, `GetLocalPresetCoefficients`), rate change request, power state change, timer |

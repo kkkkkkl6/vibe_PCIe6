@@ -38,6 +38,7 @@ module p6_phy_rx (
     output logic        [ 2:0][9:0] eye_up_o,
     output logic        [ 2:0][9:0] eye_down_o,
     output logic        [33:0]      eye_mse_o,
+    output logic signed [27:0]      eye_sum_o,
     output logic        [20:0]      eye_near_o,
 
     output logic        [ 5:0]      phase_code_o,
@@ -112,6 +113,7 @@ module p6_phy_rx (
       .up_o   (eye_up_o),
       .down_o (eye_down_o),
       .mse_o  (eye_mse_o),
+      .sum_o  (eye_sum_o),
       .near_o (eye_near_o)
   );
 

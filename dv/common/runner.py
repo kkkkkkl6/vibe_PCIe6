@@ -9,6 +9,7 @@ Usage inside a test file:
 Environment variables:
     WAVES=1     dump an FST waveform (build/sim/<toplevel>/dump.fst)
     SEED=<n>    fix the random seed (otherwise cocotb picks one and logs it)
+    NETLIST=1   test the gate netlist of Yosys instead of the RTL; NETLIST=x: with random values for X (dv/common/netlist.py)
     COV=1       line, toggle, state machine and functional coverage: files in build/cov/, merged by scripts/coverage.py
 """
 
@@ -21,6 +22,7 @@ from typing import Mapping, Sequence
 
 from cocotb_tools.runner import get_results, get_runner
 
+from dv.common import netlist
 from dv.cov import func
 from dv.cov.fsm import write_checkers
 
@@ -71,15 +73,30 @@ def run_cocotb(
         build_args = [*build_args, "--coverage-line", "--coverage-toggle", "--coverage-user"]
         extra_sources = [*extra_sources, *write_checkers([*read_filelist(filelist), *extra_sources], build_dir / "cov_sv")]
 
+    sources = [*read_filelist(filelist), *extra_sources]
+    gates = os.environ.get("NETLIST", "0")
+    if gates := gates if gates in ("1", "x") else None:
+        sources, vlt = netlist.build(sources, toplevel, parameters or {}, defines or {}, gates == "x",
+                                     test_module)
+        sources, parameters, defines = [sources], {}, {}
+        build_dir = REPO_ROOT / "build" / "sim_netlist" / sources[0].stem
+        # one statement per gate and small files: otherwise the C++ compiler needs many GB for the CRC and FEC trees
+        build_args = ["-fno-gate", "-fno-dfg", "-Wno-lint", "-Wno-style", "--output-split", "10000", "--output-split-cfuncs", "1000", str(vlt)]
+
     runner = get_runner("verilator")
-    if pins_only:
+    if pins_only or gates:
         # cocotb makes every signal of the design writable from outside. Verilator then takes all logic for logic that
         # hangs on an input and evaluates it at every event. Here only the signals named in dv/common/pins.vlt are visible.
         command = runner._build_command
         runner._build_command = lambda: [[a for a in c if a != "--public-flat-rw"] for c in command()]
-        build_args = [*build_args, str(REPO_ROOT / "dv" / "common" / "pins.vlt")]
+        if gates:                    # large C++ files: two compilers at a time, less optimization
+            public = runner._build_command
+            runner._build_command = lambda: [["2" if c[i - 1:i] == ["-j"] else x for i, x in enumerate(c)] +
+                                             ["OPT_FAST=-O1"] * (c[0] == "make") for c in public()]
+        else:
+            build_args = [*build_args, str(REPO_ROOT / "dv" / "common" / "pins.vlt")]
     runner.build(
-        sources=[*read_filelist(filelist), *extra_sources],
+        sources=sources,
         hdl_toplevel=toplevel,
         parameters=dict(parameters or {}),
         defines=dict(defines or {}),

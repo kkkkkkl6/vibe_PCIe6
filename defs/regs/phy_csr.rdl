@@ -47,6 +47,7 @@ addrmap phy_csr {
         ctl_f d1[5:0];                                // signed, -17 .. 17
         ctl_f vga[13:8];
         ctl_f ctle[19:16];                            // takes effect at once, no load needed
+        ctl_f offset[31:24];                          // signed: added at the ADC input, 1/16 LSB; at once
     } rx_start @ 0x14;
 
     reg { name = "Gain loop, upper limit"; ctl_f total[17:0]; } agc_hi @ 0x18;
@@ -94,6 +95,8 @@ addrmap phy_csr {
 
     reg { name = "Clock recovery: frequency start value, taken by load"; ctl_f integ[26:0]; } rx_freq @ 0x58;
 
+    reg { name = "Eye monitor: sum of the slicer errors, signed"; sts_f err[27:0]; } eye_sum @ 0x5C;
+
     // ------------------------------------------------------------------ PIPE side (PCLK)
     reg {
         name = "PIPE requests and state";
@@ -106,9 +109,9 @@ addrmap phy_csr {
         sts_f standby[6:6];                           // RxStandby
         sts_f rx_idle[7:7];                           // Electrical Idle at the receiver
         sts_f rate[11:8];                             // PIPE Rate in effect: 0, 4, 5
-        sts_f eval_seq[15:12];                        // number of the evaluation
         sts_f busy[16:16];                            // a command on the way
         sts_f eq[17:17];                              // RxEqInProgress: equalization phase 2 or 3
+        sts_f train_seq[29:18];                       // number of the training
     } pipe_status @ 0x60;
 
     reg {
@@ -120,13 +123,22 @@ addrmap phy_csr {
     reg {
         name = "PIPE commands";
         cmd_f fom[0:0];                               // send pipe_fom as the answer to the evaluation
-        cmd_f train_done[1:1];
+        cmd_f train_done[1:1];                        // the training pipe_train.seq is complete
         cmd_f cal_done[2:2];
     } pipe_cmd @ 0x68;
 
     reg {
         name = "Figure of merit";
         ctl_f value[7:0];
-        ctl_f seq[11:8];                              // eval_seq of the evaluation it belongs to
+        ctl_f seq[19:8];                              // pipe_eval.seq of the evaluation it belongs to
     } pipe_fom @ 0x6C;
+
+    reg {
+        name = "Training that is complete";
+        ctl_f seq[11:0];                              // train_seq of the training that train_done answers
+    } pipe_train @ 0x70;
+
+    // A register of its own: pipe_status has no room for 12 bits. Read after pipe_status showed eval, it is the number of
+    // that evaluation or of a later one, never an older one.
+    reg { name = "Number of the evaluation"; sts_f seq[11:0]; } pipe_eval @ 0x74;
 };

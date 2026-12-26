@@ -208,6 +208,71 @@ module p6_msgbus #(
       assert (32'(cnt_q) <= DEPTH);
     end
   end
+
+  // ---- our writes: address and data in the two bytes after the command; one write_ack for each committed write
+  // received
+  logic [1:0] f_txn;
+  logic [19:0] f_tw;
+  logic f_tc, f_owe, f_ack_out;
+  logic [2:0] f_age;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_txn <= '0;
+      f_owe <= 1'b0;
+      f_ack_out <= 1'b0;
+      f_age <= '0;
+    end else begin
+      f_txn <= take_wr ? 2'd3 : f_txn == '0 ? 2'd0 : f_txn - 2'd1;
+      f_owe <= rx_commit || (f_owe && !take_ack);
+      f_ack_out <= take_ack;
+      f_age <= f_owe && !take_ack && !rx_commit ? f_age + 3'd1 : '0;
+    end
+  end
+  always_ff @(posedge clk) if (take_wr) {f_tc, f_tw} <= {wr_commit_i, wr_addr_i, wr_data_i};
+  always_comb begin
+    if (rst_n && f_past) begin
+      if (f_txn == 2'd3) assert (m2p_o == {f_tc ? 4'h2 : 4'h1, f_tw[19:16]} && left_q == 2'd2 && sh_q == f_tw[15:0]);
+      if (f_txn == 2'd2) assert (m2p_o == f_tw[15:8] && left_q == 2'd1 && sh_q[15:8] == f_tw[7:0]);
+      if (f_txn == 2'd1) assert (m2p_o == f_tw[7:0] && left_q == '0);
+      assert (ack_pend_q == f_owe && (m2p_o == 8'h50 || !f_ack_out));
+      if (f_owe) assert (4'(f_age) + 4'(left_q) <= 4'd3);
+      if (f_txn == '0 && wr_valid_i && !wr_ready_o) assert (hold_i || left_q != '0 || f_owe || cpl_pend_q
+          || f_open_q || wait_ack_q);
+    end
+  end
+
+  // ---- received writes: entry f_e of a group, chosen freely, is given with its address and data when the group is
+  // committed
+  logic [CW-1:0] f_e;
+  logic [19:0] f_ew;
+  logic [2:0] f_num;                             // writes of the group that is open, up to DEPTH
+  logic f_cq;
+  logic [2:0] f_nq;
+  always_ff @(posedge clk) f_e <= f_e;
+  always_comb assume (32'(f_e) <= DEPTH);
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_num <= '0;
+      f_cq  <= 1'b0;
+      f_nq  <= '0;
+    end else begin
+      f_cq <= rx_commit;
+      f_nq <= f_num;
+      if (rx_commit) f_num <= '0;
+      else if (last && rx_cmd_q == C_WR_UNC && 32'(f_num) < DEPTH) f_num <= f_num + 3'd1;
+    end
+  end
+  always_ff @(posedge clk)
+    if (last && ((rx_cmd_q == C_WR_UNC && 32'(f_num) < DEPTH) || rx_cmd_q == C_WR_COM) && 3'(f_e) == f_num)
+      f_ew <= {rx_addr_q, p2m_i};
+  always_comb begin
+    if (rst_n && f_past) begin
+      assert (f_num == 3'(cnt_q));
+      if (3'(f_e) < f_num) assert ({buf_addr_q[f_e%DEPTH], buf_data_q[f_e%DEPTH]} == f_ew);
+      assert (upd_valid_o[f_e] == (f_cq && 3'(f_e) <= f_nq));
+      if (upd_valid_o[f_e]) assert ({upd_addr_o[f_e], upd_data_o[f_e]} == f_ew);
+    end
+  end
 `endif
 
 endmodule

@@ -15,6 +15,7 @@ package p6_link_regs_pkg;
   } eq_sts_t;
 
   typedef struct packed {
+    logic [1:0]    retimer;           // {Two Retimers, Retimer} Presence Detected (§4.2.7.3.5)
     eq_sts_t [1:0] eq;                // [0] 32 GT/s, [1] 64 GT/s
     logic [1:0]    enh_ctrl;          // Received Enhanced Link Behavior Control (Table 4-25)
   } link_sts_t;

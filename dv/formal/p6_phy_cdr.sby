@@ -1,0 +1,30 @@
+# Clock recovery (p6_phy_cdr), all settings and inputs free: the frequency is the exact sum, limited and never wrapped;
+# the phase is the exact sum modulo 1 UI; a detector result travels with its own gains; with the detector off the learned
+# frequency stays and the phase goes on with it; a load gives exactly the value asked for. Proof by k-induction. The
+# phase detector sums are a black box (stubs/p6_phy_cdr_pd4.sv).
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 14
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL p6_phy_mul.sv p6_phy_sum4.sv stub_pd4.sv p6_phy_cdr.sv --top p6_phy_cdr
+hierarchy -top p6_phy_cdr
+proc
+setundef -undriven -anyseq
+prep -top p6_phy_cdr
+
+[files]
+stub_pd4.sv stubs/p6_phy_cdr_pd4.sv
+../../phy/rtl/dsp/p6_phy_mul.sv
+../../phy/rtl/dsp/p6_phy_sum4.sv
+../../phy/rtl/cdr/p6_phy_cdr.sv

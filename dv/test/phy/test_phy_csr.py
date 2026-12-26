@@ -4,9 +4,11 @@
   Settings   random writes: the receiver side only ever shows sets that existed in the registers, and ends with the last
   Commands   each load / eye_start gives one pulse of one clock with the settings of its moment; commands given while
              one is on its way are not lost; busy covers the whole way
-  Reset      the first snapshot after a reset of the receiver clock domain gives one load, also with a command before it
+  Reset      the first snapshot after a reset of the receiver clock domain gives one load, also with a command before it.
+             Settings and commands written at any time around such a reset: busy stays 1 until the receiver has them, and no
+             command is lost: one not confirmed before the reset comes (again) after it
   PIPE side  requests stay until they are answered, are not shown again while the answer is on its way; a figure of merit
-             counts only for the open evaluation; state bits
+             counts only for the open evaluation, train_done only for the open training; state bits
   Status     values that change together arrive together; eye_done of an old measurement is never shown for a new one
 """
 
@@ -16,16 +18,18 @@ import random
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, Timer
+from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge, Timer
+from cocotb.utils import get_sim_time
 
 from dv.common.runner import run_cocotb
 from dv.phy.csr import PhyCsr, registers
 
 RATIOS = ((1000, 1000), (1000, 12_800), (16_000, 1000), (1000, 1006), (3700, 2900))      # register, receiver clock, ps
 STATUS_IN = {"eye_done_i": 1, "agc_settled_i": 1, "taps_i": 96, "d1_i": 6, "vga_i": 6, "phase_i": 6, "agc_level_i": 18,
-             "integ_i": 27, "eye_up_i": 30, "eye_down_i": 30, "eye_mse_i": 34, "eye_near_i": 21}
+             "integ_i": 27, "eye_up_i": 30, "eye_down_i": 30, "eye_mse_i": 34, "eye_near_i": 21,
+             "eye_sum_i": 28}
 SETTINGS = {"rx_ctrl": ("det", "pam4", "run_ffe", "run_dfe", "run_agc", "stable", "mu", "kp", "ki", "beta"),
-            "rx_start": ("d1", "vga", "ctle"), "rx_freq": ("integ",), "agc_hi": ("total",), "agc_lo": ("total",), "eye_ctrl": ("len", "off")}
+            "rx_start": ("d1", "vga", "ctle", "offset"), "rx_freq": ("integ",), "agc_hi": ("total",), "agc_lo": ("total",), "eye_ctrl": ("len", "off")}
 OUT = {("rx_freq", "integ"): "freq_o", ("agc_hi", "total"): "agc_hi_o", ("agc_lo", "total"): "agc_lo_o", ("eye_ctrl", "len"): "eye_len_o",
        ("eye_ctrl", "off"): "eye_off_o"}
 
@@ -82,7 +86,7 @@ async def register_access(dut):
     csr, clocks = await start(dut, RATIOS[0], rng)
     regs = registers()
     writable = {r: sum(((1 << w) - 1) << low for low, w, wr, rd in f.values() if wr and rd) for r, (_, f) in regs.items()}
-    assert len({a for a, _ in regs.values()}) == len(regs) == 27
+    assert len({a for a, _ in regs.values()}) == len(regs) == 30
     for reg in regs:
         assert await csr.read_raw(reg) == 0, reg                    # all status inputs are 0
     want = {r: 0 for r in regs}
@@ -232,7 +236,7 @@ async def status_as_a_set(dut):
             await Timer(30 * max(ratio), unit="ps")
             got = {"taps_i": sum([await csr.read_raw(f"rx_taps_now{r}") << 32 * r for r in range(3)]),
                    "agc_level_i": await csr.read_raw("agc_level"), "integ_i": await csr.read_raw("cdr_freq"),
-                   "eye_near_i": await csr.read_raw("eye_near"),
+                   "eye_near_i": await csr.read_raw("eye_near"), "eye_sum_i": await csr.read_raw("eye_sum"),
                    "eye_mse_i": await csr.read_raw("eye_mse_lo") | await csr.read_raw("eye_mse_hi") << 32}
             now, st = await csr.read_raw("rx_now"), await csr.read("rx_status")
             got |= {"d1_i": now & 0x3F, "vga_i": now >> 8 & 0x3F, "phase_i": now >> 16 & 0x3F,
@@ -284,6 +288,73 @@ async def receiver_reset(dut):
 
 
 @cocotb.test()
+async def writes_around_reset(dut):
+    """phy_csr.md §3, "Receiver reset": eye_start, load or a setting, 40 clocks before to 40 clocks after the reset starts."""
+    rng = random.Random(cocotb.RANDOM_SEED)
+    seen = {"before": 0, "during": 0, "after": 0, "again": 0, "arrived": 0}
+    for ratio in ((4000, 1000), (1000, 1000), (1000, 12_800), (3700, 2900)):
+        csr, clocks = await start(dut, ratio, rng)
+        slow = max(ratio)
+        pulses: list[tuple[str, int]] = []
+        t_up = t_down = 0                                             # end and start of the last reset
+
+        async def watch():
+            while True:
+                await FallingEdge(dut.rx_clk)
+                pulses.extend((n, get_sim_time("ps")) for n in ("load", "eye_start") if int(getattr(dut, n + "_o").value))
+
+        async def reset(delay: int, length: int):
+            nonlocal t_up, t_down
+            await Timer(delay, unit="ps")
+            await FallingEdge(dut.rx_clk)
+            t_up, t_down = None, get_sim_time("ps")
+            dut.rx_rst_n.value = 0
+            await Timer(length, unit="ps")
+            await FallingEdge(dut.rx_clk)
+            dut.rx_rst_n.value = 1
+            t_up = get_sim_time("ps")
+
+        task = cocotb.start_soon(watch())
+        for k in range(120):
+            await csr.settle(2000)
+            await Timer(rng.randrange(20 * slow), unit="ps")
+            what = ("eye_start", "load", "setting")[k % 3]
+            down = cocotb.start_soon(reset(rng.randrange(1, 40 * slow), rng.randrange(6 * slow, 40 * slow)))
+            await Timer(rng.randrange(1, 60 * slow), unit="ps")
+            pulses.clear()
+            t0, was_down, old = get_sim_time("ps"), t_up is None, t_up
+            await random_write(csr, rng)
+            if what != "setting":
+                await csr.write("rx_cmd", **{what: 1})
+            for _ in range(4000):
+                now_down = t_up is None
+                if not (await csr.read("rx_status"))["busy"]:
+                    break
+            else:
+                raise AssertionError((ratio, k, what, "busy does not end"))
+            assert not (now_down and t_up is None), (ratio, k, what, "busy = 0 while the receiver is in reset")
+            hit = t_up is not None and (was_down or t_up != old)      # a reset ended while busy was 1
+            if t_up is not None:
+                assert seen_settings(dut) == expected(csr), (ratio, k, what, "busy = 0, but the settings are not there")
+                if what != "setting":
+                    n = [t for p, t in pulses if p == what]
+                    assert n, (ratio, k, what, "lost")
+                    if hit and n[-1] < t_up:                          # only one that arrived before it may be missing after it
+                        assert n[-1] < t_down - 1.5 * ratio[1], (ratio, k, what, "not given again after the reset")
+                        seen["arrived"] += 1
+                    elif hit:
+                        seen["again"] += len(n) > 1
+            seen["during" if was_down else "before" if hit else "after"] += 1
+            await down
+        task.cancel()
+        for c in clocks:
+            c.stop()
+        await Timer(100, unit="ns")
+    dut._log.info("%s", seen)
+    assert min(seen["before"], seen["during"], seen["after"]) >= 20
+
+
+@cocotb.test()
 async def pipe_side(dut):
     rng = random.Random(cocotb.RANDOM_SEED)
     for pclk in (1000, 2000, 16_000):
@@ -307,6 +378,16 @@ async def pipe_side(dut):
             await FallingEdge(dut.pclk)
             getattr(dut, name).value = 0
 
+        async def abort(*others: str) -> None:
+            """For one clock from edge to edge, as the flop in p6_phy_ctrl: the acknowledgment comes in the same clock."""
+            await RisingEdge(dut.pclk)
+            for name in ("abort_i", *others):
+                getattr(dut, name).value = 1
+            await RisingEdge(dut.pclk)
+            for name in ("abort_i", *others):
+                getattr(dut, name).value = 0
+            await FallingEdge(dut.pclk)
+
         async def until(field: str, value: int) -> dict[str, int]:
             for _ in range(100):
                 st = await csr.read("pipe_status")
@@ -320,35 +401,78 @@ async def pipe_side(dut):
                 await until("busy", 0)
                 assert not got
                 await pulse({"cal": "cal_go_i", "train": "train_start_i"}[req])
-                await until(req, 1)
+                st = await until(req, 1)
+                if req == "train":
+                    await csr.write("pipe_train", seq=st["train_seq"])
                 await csr.write("pipe_cmd", **{done: 1})
                 for _ in range(20):                                  # never shown a second time
                     assert (await csr.read("pipe_status"))[req] == 0
                 await until("busy", 0)
                 assert got == [(done, 0)]
                 got.clear()
-        await pulse("train_start_i")                                 # a training ends with an abort
+        for k in range(20):                                          # an abort is acknowledged, once (PIPE 7.1 Table 6-5)
+            await abort()                                   # nothing to abort
+            assert not got
+            await pulse("train_start_i")
+            st = await until("train", 1)
+            if k % 2:                                                # the answer arrives at about the same time
+                await csr.write("pipe_train", seq=st["train_seq"])
+                await csr.write("pipe_cmd", train_done=1)
+                for _ in range(rng.randint(0, 12)):
+                    await FallingEdge(dut.pclk)
+            await abort()
+            await until("busy", 0)
+            await until("train", 0)
+            assert got == [("train_done", 0)], k
+            got.clear()
+        await abort("train_start_i")                                 # start with an abort: a new training, still open
         await until("train", 1)
-        await pulse("abort_i")
+        assert not got
+        await abort()
         await until("train", 0)
+        assert got == [("train_done", 0)]
+        got.clear()
+        for k in range(20):                                          # the answer to a training that has ended comes late
+            await pulse("train_start_i")
+            old = await until("train", 1)
+            await abort()
+            assert got == [("train_done", 0)]
+            got.clear()
+            await pulse("train_start_i")
+            await csr.write("pipe_train", seq=old["train_seq"])
+            await csr.write("pipe_cmd", train_done=1)
+            await until("busy", 0)
+            st = await until("train", 1)                             # the new one stays open
+            assert not got and st["train_seq"] == (old["train_seq"] + 1) % 4096, k
+            await csr.write("pipe_train", seq=st["train_seq"])
+            await csr.write("pipe_cmd", train_done=1)
+            await until("busy", 0)
+            assert got == [("train_done", 0)], k
+            got.clear()
+        first = 1
         for k in range(20):
             await pulse("eval_start_i")
             dut.eval_i.value = 1                                     # rises with the number, as in p6_phy_pipe_regs
-            st = await until("eval", 1)
-            assert st["eval_seq"] == (k + 1) % 16
+            await until("eval", 1)
+            num = (await csr.read("pipe_eval"))["seq"]
+            assert num == first + k, k
             fom = rng.randint(0, 255)
-            if k % 3 == 2:                                           # the MAC has started another one meanwhile
+            newer = (1, 16, 256, 2048, 1, 16)[k // 3] if k % 3 == 2 else 0
+            for _ in range(newer):                                   # the MAC has started others meanwhile: all 12 bits count
                 await pulse("eval_start_i")
-            await csr.write("pipe_fom", value=fom, seq=st["eval_seq"])
+            await csr.write("pipe_fom", value=fom, seq=num)
             await csr.write("pipe_cmd", fom=1)
             await until("busy", 0)
             assert got == ([] if k % 3 == 2 else [("fom_valid", fom)]), k
             got.clear()
             if k % 3 == 2:
                 dut.eval_i.value = 0
-                await pulse("eval_start_i")                          # keep the count simple: two more, 16 in all later
-                for _ in range(14):
-                    await pulse("eval_start_i")
+                await until("eval", 0)
+                first += newer
+                if k == 17:                                          # wrap: up to number 4095, then 0
+                    for _ in range(4096 - first - k - 1):
+                        await pulse("eval_start_i")
+                    first = -k - 1
         for _ in range(20):                                          # state bits, as a set
             v = {n: rng.getrandbits(w) for n, w in (("invalid", 1), ("restricted", 1), ("p0", 1), ("standby", 1),
                                                     ("rx_idle", 1), ("rate", 4), ("eq", 1))}
@@ -367,4 +491,4 @@ async def pipe_side(dut):
 
 
 def test_phy_csr():
-    run_cocotb("phy/rtl/phy_csr.f", "p6_phy_lane_csr", "dv.test.phy.test_phy_csr", expect_tests=6)
+    run_cocotb("phy/rtl/phy_csr.f", "p6_phy_lane_csr", "dv.test.phy.test_phy_csr", expect_tests=7)

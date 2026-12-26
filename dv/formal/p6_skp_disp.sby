@@ -1,0 +1,30 @@
+# FV-10: a data Symbol behind a SKP Ordered Set that one wrong bit turned into SKP always has a disparity error, and a real SKP
+# never has one, for every data Symbol, every wrong bit and any errors before the Ordered Set (real 8b/10b encoder and
+# decoder). p6_rx_lane marks the first kind as an error; p6_rx_flit_pos.sby takes it from there. Proof by k-induction.
+# memory_map: the code tables are ROMs after the frontend, and a ROM has free contents in the induction step.
+# LIMIT: one wrong bit in the Symbol. Two or more can give a SKP without a disparity error.
+[tasks]
+prove
+cov
+
+[options]
+prove: mode prove
+prove: depth 3
+cov: mode cover
+cov: depth 6
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang p6_8b10b_pkg.sv p6_mac_pkg.sv p6_enc_8b10b.sv p6_dec_8b10b.sv p6_skp_disp.sv --top p6_skp_disp
+prep -top p6_skp_disp
+memory_map
+
+[files]
+p6_skp_disp.sv
+../../rtl/ctrl/mac/p6_8b10b_pkg.sv
+../../rtl/ctrl/mac/p6_mac_pkg.sv
+../../rtl/ctrl/mac/p6_enc_8b10b.sv
+../../rtl/ctrl/mac/p6_dec_8b10b.sv

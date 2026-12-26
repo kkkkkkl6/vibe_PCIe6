@@ -78,6 +78,7 @@ module p6_ltssm
     input  logic                  ext_synch_i,      // Extended Synch: at least 1024 TS1 in Recovery.RcvrLock
     input  logic                  byp_dis_i,
     input  logic                  noeq_dis_i,
+    output logic [1:0]            retimer_o,        // {Two Retimers, Retimer} Presence Detected (§4.2.7.3.5)
     output logic [1:0]            enh_o,            // Enhanced Link Behavior Control last received (Table 4-25)
     // equalization (p6_eq)
     input  logic                  eq_done_i,        // Recovery.Equalization is over
@@ -229,6 +230,17 @@ module p6_ltssm
                           a.eq.precode == b.eq.precode));
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
+
+  // Configuration.Complete at 2.5 GT/s: the eight TS2 must also have identical Retimer Present bits (symbol 5 bits 5:4)
+  logic [NL-1:0] same_rt;
+  logic [1:0] rt_seen;
+  always_comb begin
+    rt_seen = '0;
+    for (int l = 0; l < int'(NL); l++) begin
+      same_rt[l] = st_q != ST_CFG_COMPLETE || rate_q != RATE_2G5 || ts_i[l].ctrl[5:4] == last_q[l].ctrl[5:4];
+      if (cfg_q[l]) rt_seen |= last_q[l].ctrl[5:4];
+    end
+  end
 
   logic [NL-1:0] match, own_v;
   /* verilator lint_off UNUSEDSIGNAL */  // only some rate ID / control bits enter the conditions
@@ -824,8 +836,8 @@ module p6_ltssm
         if (ts_valid_i[l]) begin
           last_q[l] <= ts_i[l];
           if (match[l]) begin
-            cnt_q[l] <= (cnt_q[l] != 0 && same_ts(ts_i[l], last_q[l])) ? (cnt_q[l] == 4'hF ? cnt_q[l] : cnt_q[l] + 4'd1)
-                                                                       : 4'd1;
+            if (cnt_q[l] == 0 || !same_ts(ts_i[l], last_q[l]) || !same_rt[l]) cnt_q[l] <= 4'd1;
+            else if (cnt_q[l] != 4'hF) cnt_q[l] <= cnt_q[l] + 4'd1;
           end else cnt_q[l] <= '0;
           // Polling.Configuration: Flit Mode Supported bit of the last TS2 (PAD / PAD) on this lane; a
           // TS1 sent by a partner that moved on does not clear it
@@ -1113,6 +1125,10 @@ module p6_ltssm
   assign link_num_o = link_q;
   assign noeq_o = noeq_q;
   assign byp_o = byp_q;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) retimer_o <= '0;
+    else if (st_q == ST_CFG_COMPLETE && change && st_d == ST_CFG_IDLE && rate_q == RATE_2G5) retimer_o <= rt_seen;
+  end
   assign enh_o = enh_q;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) enh_q <= '0;
@@ -1289,6 +1305,88 @@ module p6_ltssm
     end
   end
   always_comb if (rst_n && rate_q != chk_rate_q) assert (chk_may_q);
+`endif
+`ifdef FORMAL
+  // ---- what each state needs before it is left, counted again; what it sends; the pulses to the other blocks
+  logic [10:0] f_tx, f_tx2;                    // TS sent in this state; and after a TS2 was received in it (up to 2047)
+  logic f_rx2, f_rx2_now, f_rst;
+  ltssm_t f_st;
+  logic f_hs, f_rec;
+  logic f_c8now;
+  always_comb begin
+    f_rx2_now = 1'b0;
+    for (int l = 0; l < int'(NL); l++) if (ts_valid_i[l] && ts_i[l].ts2 && active_q[l]) f_rx2_now = 1'b1;
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_tx  <= '0;
+      f_tx2 <= '0;
+      f_rx2 <= 1'b0;
+      f_rst <= 1'b0;
+      f_hs  <= 1'b0;
+      f_rec <= 1'b0;
+      f_st  <= ST_DETECT_QUIET;
+    end else begin
+      f_rst <= 1'b1;
+      f_st  <= st_q;
+      f_hs  <= idle_hs_o;
+      f_rec <= recover_o;
+      if (change) begin
+        f_tx  <= '0;
+        f_tx2 <= '0;
+        f_rx2 <= 1'b0;
+      end else begin
+        if (ts_sent_i && f_tx != '1) f_tx <= f_tx + 11'd1;
+        if (ts_sent_i && f_rx2 && f_tx2 != '1) f_tx2 <= f_tx2 + 11'd1;
+        if (f_rx2_now) f_rx2 <= 1'b1;
+      end
+    end
+  end
+  always_comb begin
+    if (rst_n && f_past) begin
+      assert (ts_tx_q == f_tx && ts_tx_rx2_q == f_tx2 && rx_ts2_q == f_rx2 && ts_tx_rx_q <= f_tx);
+      if (f_tx2 != '0) assert (f_rx2);
+      // §4.2.7.2.1: at least 1024 TS1 in Polling.Active. §4.2.7.2.3, §4.2.7.3.5, §4.2.7.4.4: 16 TS2 after one was
+      // received
+      if (change && st_q == ST_POLLING_ACTIVE && st_d == ST_POLLING_CONFIG) assert (f_tx >= 11'd1024);
+      if (change && ((st_q == ST_POLLING_CONFIG && st_d == ST_CFG_LW_START) || (st_q == ST_CFG_COMPLETE
+          && st_d == ST_CFG_IDLE)))
+        assert (f_rx2 && f_tx2 >= 11'd16);
+      if (change && st_q == ST_RCV_CFG && st_d == ST_RCV_IDLE && !tmo) assert (f_rx2 && f_tx2 >= 11'd16);
+      // the pulses come with the change of state, for the right states
+      if (f_rst) assert (f_hs == (st_q != f_st && st_q inside {ST_CFG_IDLE, ST_RCV_IDLE}));
+      if (f_rst) assert (f_rec == (st_q != f_st && st_q == ST_RCV_LOCK));
+      if (deskew_clear_o) assert (change && st_d inside {ST_CFG_COMPLETE, ST_RCV_LOCK});
+      if (change && st_d inside {ST_CFG_COMPLETE, ST_RCV_LOCK}) assert (deskew_clear_o);
+      // what is sent (Figures 4-49 to 4-52), once the transmitters are on
+      if (pwr_ok_i) begin
+        case (st_q)
+          ST_POLLING_ACTIVE, ST_CFG_LW_START, ST_CFG_LW_ACCEPT, ST_CFG_LN_WAIT, ST_CFG_LN_ACCEPT, ST_RCV_LOCK,
+              ST_RCV_EQ,
+          ST_HOT_RESET: assert (tx_mode_o == TX_TS1);
+          ST_POLLING_CONFIG, ST_CFG_COMPLETE, ST_RCV_CFG: assert (tx_mode_o == TX_TS2);
+          ST_CFG_IDLE: assert (tx_mode_o == (flit_en_q ? TX_FLIT : TX_IDLE));
+          default: ;
+        endcase
+      end
+      // Link and Lane numbers of a configured Lane from Lanenum.Wait on; PAD on the Lanes that are not in the Link
+      for (int l = 0; l < int'(NL); l++) begin
+        if (st_q inside {ST_CFG_LN_WAIT, ST_CFG_LN_ACCEPT}) begin
+          assert (tx_link_pad_o[l] == !cfg_q[l] && tx_lane_pad_o[l] == !cfg_q[l]);
+          if (cfg_q[l]) assert (tx_link_o == link_q && tx_lane_o[l] == 8'(txl_q[l]));
+        end
+        if (st_q inside {ST_CFG_COMPLETE, ST_L0, ST_RCV_LOCK, ST_RCV_CFG, ST_RCV_EQ, ST_HOT_RESET}) begin
+          assert (!tx_link_pad_o[l] && !tx_lane_pad_o[l] && tx_on_o == cfg_q);
+          assert (tx_link_o == link_q && tx_lane_o[l] == 8'(logical_o[l]));
+        end
+        if (st_q inside {ST_POLLING_ACTIVE, ST_POLLING_CONFIG}) assert (tx_link_pad_o[l] && tx_lane_pad_o[l]);
+      end
+      assert (cfg_mask_o == cfg_q && link_up_o == link_up_q && state_o == st_q);
+      // a loss of data in L0 (Framing Error, Symbol lock, alignment: DE-3) clears the deskew and goes to Recovery at
+      // once
+      if (st_q == ST_L0 && frame_err_i) assert (change && st_d == ST_RCV_LOCK && deskew_clear_o);
+    end
+  end
 `endif
 `undef P6_LTSSM_ASSERTS
 

@@ -125,7 +125,7 @@ An advisory error uses the correctable path: it sets Advisory Non-Fatal Error St
 | Device Readiness Status | One DRS Message after every DL_Up, before anything else. Configuration Requests wait until it is in the transmit queue | 6.22.1, 2.2.8.6.2 |
 | Segment | Captured with its DSV bit from every Configuration Write; sent as Completer Segment in each OHC-A5, and as Requester Segment (OHC-C) in every Message once it is captured. A Requester Segment received with a read comes back as Destination Segment of its completions; the application copies it like the Tag (`seg_v`, `seg` of `tl_hdr_t`) | 2.2.1.2, 2.2.6.2, 2.2.9.2 |
 | Flit Error Log | 4 entries. An entry also collects the errors of the next 5 flits. New errors are not logged while it is full | 7.7.8.2 |
-| Flit Error Counter | Counts the chosen events and leaks at the rate of Table 7-95. Above the trigger value: an interrupt on INTA or vector 0 | 7.7.8.3, 7.7.8.4 |
+| Flit Error Counter | Counts the chosen events and leaks at the rate of Table 7-95; a change of the link rate starts a new period. Above the trigger value: an interrupt on INTA or vector 0 | 7.7.8.3, 7.7.8.4 |
 | FBER counters | Flits, invalid flits, corrected bits on each physical Lane | 7.7.8.5 and later |
 | Reset | The log and the counters are sticky (`rst_n` only) | 7.4 |
 
@@ -142,7 +142,10 @@ An advisory error uses the correctable path: it sets Advisory Non-Fatal Error St
 | `test_core`, every case | The application reads and writes host memory while the Root Complex reads and writes the BARs |
 | `test_core`, cases `x4_err_tlp`, `x4_err_link`, `x4_err_cpl` | 19 errors made on the link by the VIP. Five settings each (all off, all reported, masked, severity changed, SERR# only); two for correctable errors, three for Completion Timeout. AER bits and header read over the link, and the message the Root Complex receives |
 | `test_core`, case `x4_64g_err_fatal` | Receiver Error (noise at 64 GT/s) and Receiver Overflow (writes sent without credits); the sticky registers keep their values through a Hot Reset |
-| `test_flit_log` | `p6_flit_log` against a model: log entries and offsets, a full log, the leak period at each rate and width, corrected bits per Lane with Lane reversal |
+| `test_flit_log` | `p6_flit_log` against a model: log entries and offsets, a full log, the leak period at each rate and width and after a change of the rate, corrected bits per Lane with Lane reversal |
+| `dv/formal/p6_err.sby` (k-induction) | No error lost, several in one clock too; each sets its own status bit; no message lost, none without an error or for a masked one; the First Error Pointer stays while its error is set |
+| `dv/formal/p6_intr.sby` (k-induction, 4 vectors) | Every event becomes pending; pending ends only with its message, with MSI and MSI-X off, or masked without an active source; no message for a masked vector; INTA messages take turns |
+| `dv/formal/p6_flit_log.sby` (k-induction, 2 Lanes) | A log entry stays unchanged, in order, with the errors of the next 5 flits; counters never wrap; the counter leaks exactly when a period of Table 7-95 is over, for any rate and width; a rate change starts a new full period |
 | `test_core`, cases `enum_rw` and `backpressure` (`caps_case.py`) | The capabilities read over the link: equalization results and presets are those the VIP asked for; flit counters agree with the errors made; the counter's interrupt |
 | `test_core`, every case | One DRS Message after each DL_Up, before any completion; the Segment in every OHC-A5 and in every Message; reads with a Requester Segment (ours, or of another hierarchy) get it back |
 | `test_mac_train` | Equalization status given to the registers; with Equalization Bypass Disable the Link stays at 2.5 GT/s |

@@ -6,14 +6,14 @@ Normative sentences (must / shall / required / not permitted) extracted from PCI
 
 | Priority | Requirements | Tested | True by construction | Not for this design | Gap | Open |
 |---|---|---|---|---|---|---|
-| P0 | 1206 | 480 | 23 | 646 | 57 | 0 |
+| P0 | 1206 | 494 | 23 | 632 | 57 | 0 |
 | P1 | 626 | 217 | 12 | 355 | 42 | 0 |
 | P2 | 358 | 108 | 4 | 246 | 0 | 0 |
 | P3 | 183 | 0 | 0 | 0 | 0 | 183 |
 | later | 1489 | 8 | 0 | 0 | 0 | 1481 |
 | PHY | 185 | 0 | 0 | 0 | 0 | 185 |
 | out | 328 | 2 | 0 | 0 | 0 | 326 |
-| **Total** | **4375** | **815** | **39** | **1247** | **99** | **2175** |
+| **Total** | **4375** | **829** | **39** | **1233** | **99** | **2175** |
 
 ## Gaps (P0 to P2)
 
@@ -52,7 +52,6 @@ Normative sentences (must / shall / required / not permitted) extracted from PCI
 | Loopback Lead is optional and not built | 21 |
 | A permission, not a duty | 19 |
 | Bridge only | 19 |
-| Retimer only | 19 |
 | Function Level Reset is not supported (optional, capability bit 0) | 18 |
 | L0s is not supported; Flit Mode uses L0p | 18 |
 | One Virtual Channel (VC0); more are optional | 17 |
@@ -68,6 +67,7 @@ Normative sentences (must / shall / required / not permitted) extracted from PCI
 | IDE is not supported (optional) | 8 |
 | No TLP prefixes are sent; End-End prefixes do not exist in Flit Mode | 8 |
 | Power Management Data Register, Power Budgeting: optional, not built | 8 |
+| Retimer only | 7 |
 | TPH and OHC-E are not supported (optional) | 7 |
 | Clock Power Management, OBFF and LTR are not supported (optional) | 6 |
 | No I/O Space | 6 |
@@ -75,7 +75,6 @@ Normative sentences (must / shall / required / not permitted) extracted from PCI
 | Merged credits are not used (optional) | 5 |
 | SRIS is not supported (optional, capability bits 0) | 5 |
 | Mixed_MPS_Supported = 0 | 4 |
-| Optional check, not built | 4 |
 | Phantom and Shadow Functions are not supported | 4 |
 | RRS is never returned: DRS is supported and the Function is ready after DL_Up | 4 |
 | DMWr is not supported (optional) | 3 |
@@ -83,6 +82,7 @@ Normative sentences (must / shall / required / not permitted) extracted from PCI
 | PTM is not supported (optional) | 3 |
 | ACS, SFI and access control: optional, not built | 2 |
 | Multiple Header Recording is optional and not built | 2 |
+| Optional check, not built | 2 |
 | Reduced swing and de-emphasis selection belong to the PHY and to 5 GT/s | 2 |
 | Upconfigure is a Non-Flit Mode feature; Flit Mode uses L0p | 2 |
 | BIST is not supported (optional) | 1 |

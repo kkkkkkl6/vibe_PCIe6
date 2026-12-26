@@ -199,4 +199,94 @@ module p6_phy_cdr (
   a_move : assert property (@(posedge clk) disable iff (!rst_n) move < 32'sd31 * 65536 && move > -32'sd31 * 65536);
 `endif
 
+`ifdef FORMAL
+  // --- Formal properties (dv/formal/p6_phy_cdr.sby); the phase detector sums (p6_phy_cdr_pd4) are free inputs ---
+  logic f_past = 1'b0;
+  always_ff @(posedge clk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!rst_n);
+
+  // Two clocks of history of the settings; f_age: clocks since the reset, up to 3
+  logic [1:0] f_age;
+  logic [1:0] f_det1, f_det2;
+  logic [3:0] f_kp1, f_kp2, f_ki1, f_ki2;
+  logic f_load;
+  logic signed [26:0] f_load_integ, f_integ;
+  logic [21:0] f_phase;
+  logic signed [15:0] f_pd;
+  logic [3:0] f_kp, f_ki;
+  logic signed [14:0] f_mm;
+  logic signed [19:0] f_bias;
+  logic signed [6:0] f_bb;
+  logic signed [7:0] f_ss;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) f_age <= '0;
+    else if (f_age != '1) f_age <= f_age + 2'd1;
+  end
+  always_ff @(posedge clk) begin
+    {f_det2, f_det1} <= {f_det1, det_i};
+    {f_kp2, f_kp1}   <= {f_kp1, kp_i};
+    {f_ki2, f_ki1}   <= {f_ki1, ki_i};
+    f_load       <= load_i;
+    f_load_integ <= load_integ_i;
+    {f_integ, f_phase} <= {integ_q, phase_q};
+    {f_pd, f_kp, f_ki} <= {pd_q, kp_q, ki_q};
+    {f_mm, f_bias, f_bb, f_ss} <= {mm, bias, bb_s, ss};
+  end
+
+  // Exact arithmetic, wide enough for everything
+  logic signed [47:0] f_want, f_move;
+  always_comb begin
+    f_want = 48'(f_integ) + (48'(f_pd) <<< f_ki);
+    if (f_want > 48'sd67108863) f_want = 48'sd67108863;            // 2^26 - 1
+    if (f_want < -48'sd67108864) f_want = -48'sd67108864;
+    f_move = 48'(f_phase) + (48'(f_pd) <<< f_kp) + (f_want >>> 8);
+  end
+
+  always_comb begin
+    if (rst_n && f_age != '0) begin
+      // the frequency is limited, never wraps; a load wins over the update
+      assert (integ_o == (f_load ? f_load_integ : f_want[26:0]));
+      // the phase is the exact sum modulo 1 UI (64 steps of 2^16)
+      assert (phase_q == f_move[21:0] && phase_code_o == f_move[21:16]);
+    end
+    if (rst_n && f_age >= 2'd2) begin
+      // a result travels with the gains and the detector of its clock
+      assert (kp_q == f_kp2 && ki_q == f_ki2);
+      if (f_det2 == 2'd0) assert (pd_q == '0);
+      if (f_det2 == 2'd1) assert (pd_q == 16'(f_bb));
+      if (f_det2 == 2'd3) assert (pd_q == 16'(f_ss));
+      if (f_det2 == 2'd2) assert (32'(pd_q) == 32'(f_mm) - (32'(f_bias) >>> 4));    // no overflow for any beta
+    end
+    if (rst_n && f_age == 2'd1) assert (kp_q == '0 && ki_q == '0);
+  end
+  // Detector off: the frequency learned before stays, and the phase goes on with it
+  logic f_off;
+  always_ff @(posedge clk) f_off <= f_age >= 2'd2 && f_det2 == 2'd0 && !load_i;
+  always_comb begin
+    if (rst_n && f_age == 2'd3 && f_off) assert (integ_o == f_integ && phase_q == f_phase + 22'(f_integ >>> 8));
+    if (rst_n && f_age >= 2'd1) assert (det_s == f_det1 && kp_s == f_kp1 && ki_s == f_ki1);
+  end
+
+  always_ff @(posedge clk) begin
+    if (rst_n && f_age == 2'd3) begin
+      cover (integ_o == 27'sh3FF_FFFF && !f_load && f_integ != integ_o);
+      cover (f_off && integ_o != '0);
+      cover (f_phase[21:16] == 6'd63 && phase_code_o == 6'd0);
+    end
+  end
+
+  // The sums over the block, from the results of the 8 groups
+  logic signed [31:0] f_smm, f_sxs, f_sss;
+  always_comb begin
+    {f_smm, f_sxs, f_sss} = '0;
+    for (int g = 0; g < 8; g++) begin
+      f_smm = f_smm + 32'($signed(mm4_q[g]));
+      f_sxs = f_sxs + 32'($signed(xs4_q[g]));
+      f_sss = f_sss + 32'($signed(ss4_q[g]));
+    end
+    if (rst_n) assert (32'(mm) == f_smm && 32'(xs) == f_sxs && 32'(ss) == f_sss);
+    if (rst_n) assert (32'(bias) == 32'(xs) * 32'(beta_s));
+  end
+`endif
+
 endmodule

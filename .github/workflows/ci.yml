@@ -56,12 +56,16 @@ jobs:
             select: dv/test/core -k '64g and not pm and not l0p'
           - part: core_rest
             select: dv/test/core -k 'not 64g and not pm and not l0p'
-          - part: phy_pair
-            select: dv/test/phy/test_phy_pair.py
+          - part: phy_pair_python
+            select: dv/test/phy/test_phy_pair.py -k python
+          - part: phy_pair_c
+            select: dv/test/phy/test_phy_pair.py -k 'not python'
           - part: phy
             select: dv/test/phy --ignore=dv/test/phy/test_phy_pair.py
+          - part: full
+            select: dv/test/full -k '1-medium'
           - part: rest
-            select: --ignore=dv/test/mac --ignore=dv/test/vip --ignore=dv/test/link --ignore=dv/test/core --ignore=dv/test/phy
+            select: --ignore=dv/test/full --ignore=dv/test/mac --ignore=dv/test/vip --ignore=dv/test/link --ignore=dv/test/core --ignore=dv/test/phy
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

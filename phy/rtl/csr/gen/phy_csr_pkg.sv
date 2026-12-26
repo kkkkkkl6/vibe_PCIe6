@@ -5,7 +5,7 @@ package phy_csr_pkg;
 
     localparam PHY_CSR_DATA_WIDTH = 32;
     localparam PHY_CSR_MIN_ADDR_WIDTH = 7;
-    localparam PHY_CSR_SIZE = 'h70;
+    localparam PHY_CSR_SIZE = 'h78;
 
     typedef struct {
         logic next;
@@ -88,8 +88,20 @@ package phy_csr_pkg;
     } phy_csr__eye_near__in_t;
 
     typedef struct {
+        logic [27:0] next;
+    } sts_f_w28__in_t;
+
+    typedef struct {
+        sts_f_w28__in_t err;
+    } phy_csr__eye_sum__in_t;
+
+    typedef struct {
         logic [3:0] next;
     } sts_f_w4__in_t;
+
+    typedef struct {
+        logic [11:0] next;
+    } sts_f_w12__in_t;
 
     typedef struct {
         sts_f__in_t eval;
@@ -101,15 +113,19 @@ package phy_csr_pkg;
         sts_f__in_t standby;
         sts_f__in_t rx_idle;
         sts_f_w4__in_t rate;
-        sts_f_w4__in_t eval_seq;
         sts_f__in_t busy;
         sts_f__in_t eq;
+        sts_f_w12__in_t train_seq;
     } phy_csr__pipe_status__in_t;
 
     typedef struct {
         sts_f_w6__in_t fs;
         sts_f_w6__in_t lf;
     } phy_csr__pipe_far__in_t;
+
+    typedef struct {
+        sts_f_w12__in_t seq;
+    } phy_csr__pipe_eval__in_t;
 
     typedef struct {
         phy_csr__rx_status__in_t rx_status;
@@ -121,8 +137,10 @@ package phy_csr_pkg;
         phy_csr__eye_mse_lo__in_t eye_mse_lo;
         phy_csr__eye_mse_hi__in_t eye_mse_hi;
         phy_csr__eye_near__in_t eye_near;
+        phy_csr__eye_sum__in_t eye_sum;
         phy_csr__pipe_status__in_t pipe_status;
         phy_csr__pipe_far__in_t pipe_far;
+        phy_csr__pipe_eval__in_t pipe_eval;
     } phy_csr__in_t;
 
     typedef struct {
@@ -182,6 +200,7 @@ package phy_csr_pkg;
         ctl_f_w6__out_t d1;
         ctl_f_w6__out_t vga;
         ctl_f_w4__out_t ctle;
+        ctl_f_w8__out_t offset;
     } phy_csr__rx_start__out_t;
 
     typedef struct {
@@ -220,9 +239,17 @@ package phy_csr_pkg;
     } phy_csr__pipe_cmd__out_t;
 
     typedef struct {
+        logic [11:0] value;
+    } ctl_f_w12__out_t;
+
+    typedef struct {
         ctl_f_w8__out_t value;
-        ctl_f_w4__out_t seq;
+        ctl_f_w12__out_t seq;
     } phy_csr__pipe_fom__out_t;
+
+    typedef struct {
+        ctl_f_w12__out_t seq;
+    } phy_csr__pipe_train__out_t;
 
     typedef struct {
         phy_csr__rx_ctrl__out_t rx_ctrl;
@@ -235,5 +262,6 @@ package phy_csr_pkg;
         phy_csr__rx_freq__out_t rx_freq;
         phy_csr__pipe_cmd__out_t pipe_cmd;
         phy_csr__pipe_fom__out_t pipe_fom;
+        phy_csr__pipe_train__out_t pipe_train;
     } phy_csr__out_t;
 endpackage

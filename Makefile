@@ -6,6 +6,7 @@
 #   make reqs      extract spec requirements into dv/reqs/ (needs the local spec text)
 #   make lint      Verilator lint + Verible lint
 #   make test      all cocotb/pytest tests      (TEST=dv/test/smoke to pick a folder, WAVES=1, SEED=n)
+#   make test-netlist  block tests on the gate netlist of Yosys, one after the other (TEST=..., NETLIST=x: random X)
 #   make formal    all SymbiYosys jobs (formal-ref: CRC/FEC vs. the spec's reference RTL, local only)
 #   make syn       Yosys synthesis of each unit (area report)
 #   make format    format all SystemVerilog with Verible
@@ -38,6 +39,7 @@ UNITS := \
   p6_fec_dec:rtl/ctrl/flit/flit.f \
   p6_tx64:rtl/ctrl/mac/p6_mac.f \
   p6_rx64_lane:rtl/ctrl/mac/p6_mac.f \
+  p6_rx_skp_drop:rtl/ctrl/mac/p6_mac.f \
   p6_tx32:dv/test/mac_blocks/tx32.f \
   p6_rx32_lane:dv/test/mac_blocks/rx32.f \
   p6_rx_hs:dv/test/mac_blocks/rx_hs.f \
@@ -81,10 +83,13 @@ TB_UNITS := \
   tb_flit_ecc:dv/test/flit/tb.f \
   tb_vip_pipe:dv/test/vip/tb.f \
   tb_err:dv/test/err/tb.f \
+  tb_rx_eios:dv/test/mac_blocks/rx_eios.f \
+  tb_rx_l0p:dv/test/mac_blocks/rx_l0p.f \
   tb_phy_lane:dv/phy/tb_phy_lane.f \
   tb_phy_rx_lane:dv/phy/tb_phy_rx_lane.f \
   tb_phy_ctrl:dv/phy/tb_phy_ctrl.f \
-  tb_phy_pair:dv/phy/tb_phy_pair.f
+  tb_phy_pair:dv/phy/tb_phy_pair.f \
+  tb_full_link:dv/phy/tb_full_link.f
 
 # SymbiYosys jobs (.sby files).
 FORMAL_JOBS := \
@@ -92,6 +97,11 @@ FORMAL_JOBS := \
   dv/formal/p6_fifo_sync.sby \
   dv/formal/p6_fifo_async.sby \
   dv/formal/p6_rx_symalign.sby \
+  dv/formal/p6_rx_flit_pos.sby \
+  dv/formal/p6_skp_disp.sby \
+  dv/formal/p6_mac_loss.sby \
+  dv/formal/p6_rx_skp_drop.sby \
+  dv/formal/p6_rx_hs_lanes.sby \
   dv/formal/p6_rx_deskew.sby \
   dv/formal/p6_mac_ctrl.sby \
   dv/formal/p6_ltssm.sby \
@@ -103,30 +113,50 @@ FORMAL_JOBS := \
   dv/formal/p6_tx32.sby \
   dv/formal/p6_dll.sby \
   dv/formal/p6_flit_link.sby \
+  dv/formal/p6_link_fc_timeout.sby \
   dv/formal/p6_flit_rx_buf.sby \
   dv/formal/p6_tl_arb.sby \
   dv/formal/p6_tl_fc_tx.sby \
   dv/formal/p6_tl_fc_rx.sby \
   dv/formal/p6_tl_ring.sby \
+  dv/formal/p6_tl_rx_accept.sby \
+  dv/formal/p6_tl_order.sby \
+  dv/formal/p6_tl_cpl_track.sby \
+  dv/formal/p6_intr.sby \
+  dv/formal/p6_err.sby \
+  dv/formal/p6_flit_log.sby \
   dv/formal/p6_phy_tx_unpack.sby \
+  dv/formal/p6_phy_tx_gearbox.sby \
   dv/formal/p6_phy_rx_gearbox.sby \
   dv/formal/p6_phy_snapshot.sby \
-  dv/formal/p6_phy_ctrl.sby
+  dv/formal/p6_phy_ctrl.sby \
+  dv/formal/p6_phy_cmd_path.sby \
+  dv/formal/p6_phy_fom_path.sby \
+  dv/formal/p6_phy_train_stale.sby \
+  dv/formal/p6_phy_rx_cmd.sby \
+  dv/formal/p6_phy_rx_busy.sby \
+  dv/formal/p6_phy_pipe_regs.sby \
+  dv/formal/p6_phy_ack.sby \
+  dv/formal/p6_phy_agc.sby \
+  dv/formal/p6_phy_adapt.sby \
+  dv/formal/p6_phy_eye_mon.sby \
+  dv/formal/p6_phy_cdr.sby
 
 # All SystemVerilog files checked by Verible (generated register blocks excepted).
 SV_FILES = $(shell find rtl phy dv \( -name '*.sv' -o -name '*.svh' \) -not -path '*/cfg/gen/*' -not -path '*/csr/gen/*' 2>/dev/null)
 
 # Configuration space and PHY Lane registers: SystemRDL -> PeakRDL-regblock
 RDL_GEN = peakrdl regblock $(ROOT)/defs/regs/p6_cfg.rdl --cpuif passthrough --default-reset arst_n --addr-width 12 --hwif-report
+PHY_HDR_GEN = peakrdl c-header $(ROOT)/defs/regs/phy_csr.rdl
 PHY_RDL_GEN = peakrdl regblock $(ROOT)/defs/regs/phy_csr.rdl --cpuif passthrough --default-reset arst_n --hwif-report
 
 unit_top  = $(word 1,$(subst :, ,$(1)))
 unit_list = $(word 2,$(subst :, ,$(1)))
 
-.PHONY: phy-report help setup gen gen-check reqs reqs-summary formal-ref lint lint-verilator lint-verible test coverage formal syn format clean
+.PHONY: phy-report help setup gen gen-check reqs reqs-summary formal-ref lint lint-verilator lint-verible test test-netlist coverage formal syn format clean
 
 help:
-	@sed -n '2,12p' $(ROOT)/Makefile | sed 's/^# //'
+	@sed -n '2,13p' $(ROOT)/Makefile | sed 's/^# //'
 
 setup:
 	bash $(ROOT)/scripts/setup_oss_tools.sh
@@ -135,6 +165,7 @@ gen:
 	$(PY) $(ROOT)/scripts/gen_fields.py
 	$(RDL_GEN) -o $(ROOT)/rtl/ctrl/cfg/gen
 	$(PHY_RDL_GEN) -o $(ROOT)/phy/rtl/csr/gen
+	$(PHY_HDR_GEN) -o $(ROOT)/fw/hal/gen/phy_csr.h
 
 gen-check:
 	$(PY) $(ROOT)/scripts/gen_fields.py --check
@@ -145,6 +176,9 @@ gen-check:
 	@$(PHY_RDL_GEN) -o $(BUILD)/gen_check_phy
 	@diff -r $(BUILD)/gen_check_phy $(ROOT)/phy/rtl/csr/gen > /dev/null || \
 	  { echo "phy/rtl/csr/gen is out of date: run make gen"; exit 1; }
+	@mkdir -p $(BUILD)/gen_check_fw && $(PHY_HDR_GEN) -o $(BUILD)/gen_check_fw/phy_csr.h
+	@cmp -s $(BUILD)/gen_check_fw/phy_csr.h $(ROOT)/fw/hal/gen/phy_csr.h || \
+	  { echo "fw/hal/gen/phy_csr.h is out of date: run make gen"; exit 1; }
 	@echo "[gen-check] register blocks up to date"
 	$(PY) $(ROOT)/scripts/extract_reqs.py --check
 
@@ -176,6 +210,28 @@ lint-verible:
 
 test:
 	$(PY) -m pytest $(if $(TEST),$(TEST),)
+
+# Block tests on gates (docs/FLOW.md): data paths and index logic, at the full width of the build. Any test that uses only
+# the ports of its block (and its own flops) can be given with TEST.
+NETLIST_TESTS := \
+  "dv/test/mac_blocks/test_tx64.py::test_tx64[x4]" \
+  "dv/test/mac_blocks/test_tx32.py::test_tx32[x4]" \
+  "dv/test/mac_blocks/test_rx64.py::test_rx64[x4_precode]" \
+  "dv/test/mac_blocks/test_rx32.py::test_rx32[x16-37]" \
+  dv/test/mac_blocks/test_rx_back.py \
+  dv/test/mac_blocks/test_rx_front.py::test_rx_align \
+  dv/test/mac_blocks/test_eq_bus.py \
+  dv/test/symalign \
+  dv/test/flit \
+  "dv/test/tl/test_tl_rx.py::test_tl_rx[0]" \
+  "dv/test/tl/test_tl_tx.py::test_tl_tx[1]" \
+  dv/test/tl/test_tl_overtake.py \
+  "dv/test/intr/test_intr.py::test_intr[32]" \
+  dv/test/phy/test_phy_csr.py \
+  dv/test/phy/test_phy_tx.py
+
+test-netlist:
+	NETLIST=$(if $(NETLIST),$(NETLIST),1) $(PY) -m pytest $(if $(TEST),$(TEST),$(NETLIST_TESTS))
 
 # Goals: line 95 %, toggle 90 %, state machines 100 %, protocol cases 95 % (docs/FLOW.md §5)
 coverage:

@@ -14,8 +14,9 @@ The expected events are written down while the stream is built. Checked, in orde
     slot, an Ordered Set outside a slot, an undefined Sync Header, an unknown Ordered Set in a slot
   * TS ignored after recover_i until the next EIEOS
   * aligned_o low in Electrical Idle; stream_o low right after an EIEOS, an EIOS or a Framing Error
-  * deskew outputs: nothing for a SKP, the marker only on the first Block after an EIEOS or a pair, its stamp equal to
-    the bit position of that Block divided by 8 (modulo 2^11)
+  * an EIOS whose end is cut off is reported all the same (§4.2.5.3: symbols 0-3)
+  * deskew outputs: nothing for a SKP, the marker only on the first Block after an EIEOS or a pair, its stamp the
+    arrival time of that Block in symbol times: a constant plus at most 3 words (gaps while it is in the bit buffer)
 """
 
 from __future__ import annotations
@@ -64,7 +65,7 @@ class Stim:
     def mark(self):
         """A Block other than EIEOS and SKP starts here."""
         if self.mk and self.found:
-            self.exp.append(("marker", (self.pos // 8) % 2048))
+            self.exp.append(("marker", self.pos))
         self.mk = False
 
     def eieosq(self):
@@ -235,6 +236,8 @@ async def rx32(dut):
     await FallingEdge(dut.clk)
     dut.rst_n.value = 1
     got: list[tuple] = []
+    arrival: list[int] = []        # clock of each word
+    clock = 0
     w = idle = 0
     recover = drain = False
     was_idle = ended = False       # state of the clock before: Electrical Idle / an event that ends a stream
@@ -289,13 +292,77 @@ async def rx32(dut):
             if not syms[0] >> 8:
                 got.append(("data", bytes(s & 0xFF for s in syms)))
         await FallingEdge(dut.clk)
+        if send:
+            arrival.append(clock)
+        clock += 1
         w += send
+    late = []
+    for i, (g, e) in enumerate(zip(got, st.exp)):
+        if g[0] == e[0] == "marker":
+            late.append((g[1] - 8 * arrival[e[1] // 64] - e[1] % 64 // 8) % 2048)
+            got[i] = e
+    base = min(late, key=lambda x: max((y - x) % 2048 for y in late))
+    assert max((x - base) % 2048 for x in late) <= (24 if cfg["gap"] else 0), late
     mism = next((i for i in range(min(len(got), len(st.exp))) if got[i] != st.exp[i]), None)
     k = min(len(got), len(st.exp)) if mism is None else mism
     assert got == st.exp, (f"{len(got)} events, {len(st.exp)} expected; first difference at {k}: "
                            f"got {got[max(0, k - 2):k + 3]} expected {st.exp[max(0, k - 2):k + 3]}")
     assert {e[0] for e in got} == {"ts", "eieos", "eios", "sds", "skp", "data", "framing", "marker"}
     dut._log.info("%d events checked", len(got))
+
+
+@cocotb.test()
+async def eios_cut(dut):
+    """An EIOS without its last 4 symbols (p6_rx_skp_drop), then nothing: one eios_o, at every bit position."""
+    rng = random.Random(int(os.environ.get("SEED", "9")))
+    Clock(dut.clk, 2, unit="ns").start()
+    for n in ("valid_i", "word_i", "idle_i", "precode_i", "recover_i", "rst_n"):
+        getattr(dut, n).value = 0
+    dut.seed_i.value = Lfsr128b(0).seed
+    dut.slot_blks_i.value = 23 * 16
+    await FallingEdge(dut.clk)
+    dut.rst_n.value = 1
+    for offset in range(64):
+        tx = nrz32.LaneTx(0, False)
+        tx.bits = [rng.randrange(2) for _ in range(offset)]
+        tx.send_eieos()
+        tx.send_eieos()
+        tx.send_ts(nrz32.ts(False, bytes(9)))
+        tx.send_eios()
+        del tx.bits[-32:]
+        bits = tx.bits + [rng.randrange(2) for _ in range(-len(tx.bits) % 64)]
+        seen = 0
+        for w in range(len(bits) // 64 + 4):
+            dut.idle_i.value = 0
+            dut.valid_i.value = int(64 * w < len(bits))
+            dut.word_i.value = sum(b << k for k, b in enumerate(bits[64 * w:64 * w + 64]))
+            await Timer(100, unit="ps")
+            seen += int(dut.eios_o.value)
+            await FallingEdge(dut.clk)
+        assert seen == 1, f"offset {offset}: {seen} EIOS"
+        dut.valid_i.value, dut.idle_i.value = 0, 1
+        await FallingEdge(dut.clk)
+    # an EIOS right behind the EIEOS, Electrical Idle right behind it; the last Block before that Idle was an EIOS too
+    for offset in range(64):
+        for whole in (True, False):
+            tx = nrz32.LaneTx(0, False)
+            tx.bits = [rng.randrange(2) for _ in range(offset)]
+            tx.send_eieos()
+            tx.send_eios()
+            if whole:
+                tx.bits += [0] * 64                                      # both halves are taken before Electrical Idle
+            else:
+                del tx.bits[-32:]
+            bits = tx.bits + [0] * (-len(tx.bits) % 64)
+            seen = 0
+            for w in range(len(bits) // 64 + 4):
+                dut.valid_i.value = int(64 * w < len(bits))
+                dut.idle_i.value = int(64 * w >= len(bits))
+                dut.word_i.value = sum(b << k for k, b in enumerate(bits[64 * w:64 * w + 64]))
+                await Timer(100, unit="ps")
+                seen += int(dut.eios_o.value)
+                await FallingEdge(dut.clk)
+            assert seen == 1, f"offset {offset}, whole {whole}: {seen} EIOS"
 
 
 CASES = {
@@ -310,4 +377,9 @@ CASES = {
 def test_rx32(name, offset):
     c = dict(CASES[name], offset=offset, seed=int(os.environ.get("SEED", "9")) * 1000 + offset * 10 + len(name))
     run_cocotb(filelist="dv/test/mac_blocks/rx32.f", toplevel="p6_rx32_lane", test_module="dv.test.mac_blocks.test_rx32",
-               testcase="rx32", expect_tests=1, build_name=f"p6_rx32_lane_{name}", extra_env={"RX32_CFG": json.dumps(c)})
+               testcase=r"\.rx32$", expect_tests=1, build_name=f"p6_rx32_lane_{name}", extra_env={"RX32_CFG": json.dumps(c)})
+
+
+def test_rx32_eios_cut():
+    run_cocotb(filelist="dv/test/mac_blocks/rx32.f", toplevel="p6_rx32_lane", test_module="dv.test.mac_blocks.test_rx32",
+               testcase="eios_cut", expect_tests=1, build_name="p6_rx32_lane_eios")

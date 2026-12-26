@@ -2,11 +2,14 @@
 # counter (p6_rx_data, width constant while collecting), comma lock window (p6_rx_align).
 # Full proof by k-induction, one task per block. pipe_ctrl_bmc searches the same properties from reset with
 # a short Reset# count, deep enough for whole PowerDown and Rate changes (a failure gives a real trace).
+# rx_data4: four Lanes, any width, with the scrambler cut away (any descrambling value). x8: p6_rx_data8.sby, run by hand.
+# LIMIT: rx_data takes the place in the flit from the counter of the RTL; that no flit is missed: p6_rx_flit_pos.sby.
 [tasks]
 pipe_ctrl
 pipe_ctrl_bmc
 tx
 rx_data
+rx_data4
 rx_align
 
 [options]
@@ -28,6 +31,12 @@ tx: read_slang -D FORMAL -G NL=2 p6_mac_pkg.sv p6_8b10b_pkg.sv p6_enc_8b10b.sv p
 tx: prep -top p6_tx
 rx_data: read_slang -D FORMAL -G NL=2 p6_mac_pkg.sv p6_scrambler.sv p6_rx_data.sv --top p6_rx_data
 rx_data: prep -top p6_rx_data
+rx_data4: read_slang -D FORMAL --blackboxed-module p6_scrambler -G NL=4 p6_mac_pkg.sv p6_scrambler.sv p6_rx_data.sv --top p6_rx_data
+rx_data4: delete t:p6_scrambler
+rx_data4: setundef -undriven -anyseq
+rx_data4: delete -output w:*
+rx_data4: opt_clean -purge
+rx_data4: prep -top p6_rx_data
 rx_align: read_slang -D FORMAL p6_rx_align.sv --top p6_rx_align
 rx_align: prep -top p6_rx_align
 

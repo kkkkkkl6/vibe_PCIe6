@@ -357,7 +357,7 @@ module p6_tx32
                       SKP_END, {4{SKP_32G}}};
         end
         U_FLIT: begin
-          for (int k = 0; k < 8; k++) sym[8*k+:8] = flit_beat[8*IW'((k << wl_q) + int'(logical_i[l]))+:8];
+          for (int k = 0; k < 8; k++) sym[8*k+:8] = flit_beat[8*IW'((k << wl_q) + 32'(logical_i[l]))+:8];
           scr = '1;
         end
         default: sym = {8{EIOS_128B}};      // EIOS (not used in EI)
@@ -552,6 +552,7 @@ module p6_tx32
     if (!side_i) assume (!side_run_q || !stream_q);    // held until the Lanes have joined
   end
 
+`ifndef P6_F_BYTES                         // task x16: only the place of the flit bytes
   // Blocks taken by the gearbox minus words sent: the occupancy never passes one word
   always_comb begin
     if (rst_n) begin
@@ -594,6 +595,134 @@ module p6_tx32
     if (f_past && rst_n && $past(rst_n) && unit_q == U_EI) assert ($past(unit_q) inside {U_EI, U_EIOS});
     if (f_past && rst_n && $past(rst_n) && $past(unit_q) == U_EIOS) assert (unit_q inside {U_EIOS, U_EI});
   end
+`else
+  always_comb begin
+    if (rst_n) begin
+      assert (6'(widx_q) < ulen_q && wl_q <= 3'd4 && (!stream_q || wl_q <= f_wl));
+      if (side_run_q || unit_q == U_FLIT) assert (stream_q);
+      if (unit_q == U_FLIT) assert (ulen_q == 6'd32 >> wl_q);
+    end
+  end
+`endif
+
+  // ---- one byte of a flit, chosen freely, goes out on its Lane: byte (8 x width) x word + width x symbol + logical
+  // Lane
+  // (§4.2.3), before scrambling; and a flit is asked for exactly when its unit starts
+`ifdef P6_F_BYTES                          // the Lanes are copies: Lane 0, with any logical number, stands for all
+  localparam int F_LANES = 1;
+`else
+  localparam int F_LANES = int'(NL);
+`endif
+  logic [7:0] f_k, f_kr, f_kw;               // the byte; its place in the word; the word
+  logic [7:0] f_byte;
+  logic [15:0] f_kpos;                       // its place in the register that shifts the flit down, after this word
+  logic f_know;
+  logic [NL-1:0][63:0] f_sym;
+  for (genvar g = 0; g < int'(NL); g++) begin : g_f_sym
+    assign f_sym[g] = g_lane[g].sym;
+  end
+  always_ff @(posedge clk) f_k <= f_k;
+  assign f_kr = f_k & 8'((9'd8 << wl_q) - 9'd1);
+  assign f_kw = f_k >> (3 + wl_q);
+  assign f_kpos = 16'(f_k) - (16'(widx_q) + 16'd1) * (16'd8 << wl_q);
+  always_ff @(posedge clk or negedge rst_n)
+    if (!rst_n) f_know <= 1'b0;
+    else if (flit_take_o) f_know <= 1'b1;
+  always_ff @(posedge clk) if (flit_take_o) f_byte <= flit_i[8*f_k+:8];
+  always_comb begin
+    if (rst_n && f_past) begin
+      assert (flit_take_o == (take && start && unit == U_FLIT));
+      if (unit_q == U_FLIT) assert (f_know);
+      if (unit_q == U_FLIT && 8'(widx_q) < f_kw && 32'(wl_q) <= $clog2(NL))
+          assert (flit_sr_q[8*f_kpos[7:0]+:8] == f_byte);
+      for (int l = 0; l < F_LANES; l++) begin
+        if (take && lu[l] == U_FLIT && 32'(wl_q) <= $clog2(NL) && 8'(widx) == f_kw
+            && 8'(logical_i[l]) == (f_kr & 8'((9'd1 << wl_q) - 9'd1)))
+          assert (f_sym[l][8*(f_kr>>wl_q)+:8] == (flit_take_o ? flit_i[8*f_k+:8] : f_byte));
+      end
+    end
+  end
+
+`ifndef P6_F_BYTES
+  // ---- the gearbox: one bit of a half Block, chosen freely, goes out in its word: this one, or the next one
+  // 0 .. 65 of the first half with its Sync Header, 0 .. 63 of the second one
+  logic [6:0] f_g;
+  logic [7:0] f_gp;
+  logic f_gin, f_gnext, f_gbit;
+  logic [5:0] f_gq;
+  always_ff @(posedge clk) f_g <= f_g;
+  always_comb assume (f_g < 7'd66);
+  assign f_gp = 8'(fill_q) + 8'(f_g);
+  assign f_gin = take && lu[0] != U_EI && (!li[0][0] || f_g < 7'd64);
+  always_ff @(posedge clk or negedge rst_n)
+    if (!rst_n) f_gnext <= 1'b0;
+    else f_gnext <= f_gin && f_gp >= 8'd64 && f_gp < 8'd128;
+  always_ff @(posedge clk) begin
+    f_gbit <= li[0][0] ? half[0][f_g+7'd2] : half[0][f_g];
+    f_gq   <= f_gp[5:0];
+  end
+  logic [63:0] f_word;
+  always_comb for (int k = 0; k < 8; k++) f_word[8*k+:8] = tx_data_o[10*k+:8];
+  always_comb begin
+    if (rst_n && f_past && on[0]) begin
+      if (f_gin && f_gp < 8'd64 && 7'(f_gp) >= fill_q) assert (f_word[f_gp[5:0]] == (li[0][0] ? half[0][f_g+7'd2]
+          : half[0][f_g]));
+      if (f_gnext) assert (f_word[f_gq] == f_gbit && 7'(f_gq) < fill_q);
+    end
+    if (rst_n && f_past) assert ((g_lane[0].res_q >> fill_q) == '0);
+    // helper invariants: a Lane follows the second sequencer only while that runs, in step with the half Blocks of
+    // the flits
+    if (rst_n && stream_q) for (int l = 0; l < int'(NL); l++) if (lm_q[l] == L_SIDE) assert (side_run_q);
+    if (rst_n && side_run_q && unit_q == U_FLIT) assert (sidx_q[0] == widx_q[0] && !slen_q[0] && sidx_q < slen_q);
+  end
+
+  // ---- contents of an SDS (Table 4-42) and of a SKP Ordered Set, Standard and Control (Tables 4-52, 4-53), 16
+  // symbols, not
+  // scrambled. f_par: Data Parity, Data Block bits after scrambling and before precoding, since the last SDS or
+  // Control SKP
+  logic f_par;
+  logic [7:0] f_c;
+  logic [14:0] f_d;                          // Margin payload of No Command: d[14:7] = symbol 15, d[6:0] = symbol 14
+  logic [4:0] f_crc;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) f_par <= 1'b0;
+    else if (take) begin
+      if (lu[0] inside {U_SDS, U_EI} || (lu[0] == U_SKP && ctl_d && li[0][0])) f_par <= 1'b0;
+      else if (lu[0] == U_FLIT) f_par <= f_par ^ (^g_lane[0].coded);
+    end
+  end
+  assign f_d = {8'h9C, 7'h38};               // §4.2.18.1: Receiver Number 000b, Margin Type 111b, payload 9Ch
+  always_comb begin
+    f_crc[0] = f_d[0] ^ f_d[3] ^ f_d[5] ^ f_d[6] ^ f_d[9] ^ f_d[10] ^ f_d[11] ^ f_d[12] ^ f_d[13];
+    f_crc[1] = f_d[1] ^ f_d[4] ^ f_d[6] ^ f_d[7] ^ f_d[10] ^ f_d[11] ^ f_d[12] ^ f_d[13] ^ f_d[14];
+    f_crc[2] = f_d[0] ^ f_d[2] ^ f_d[3] ^ f_d[6] ^ f_d[7] ^ f_d[8] ^ f_d[9] ^ f_d[10] ^ f_d[14];
+    f_crc[3] = f_d[1] ^ f_d[3] ^ f_d[4] ^ f_d[7] ^ f_d[8] ^ f_d[9] ^ f_d[10] ^ f_d[11];
+    f_crc[4] = f_d[2] ^ f_d[4] ^ f_d[5] ^ f_d[8] ^ f_d[9] ^ f_d[10] ^ f_d[11] ^ f_d[12];
+  end
+  always_comb begin
+    f_c = '0;
+    if (rst_n && f_past) begin
+      assert (g_lane[0].par_q == f_par);
+      for (int k = 0; k < 8; k++) begin
+        if (take && lu[0] == U_SDS) begin
+          f_c = k == 0 && !li[0][0] ? 8'hE1 : 8'h87;
+          assert (g_lane[0].coded[8*k+:8] == f_c && half[0][2+8*k+:8] == f_c);
+        end
+        if (take && lu[0] == U_SKP) begin
+          if (!li[0][0] || k < 4) f_c = 8'h99;                                                 // symbols 0 .. 11
+          else if (k == 4) f_c = ctl_d ? 8'h78 : 8'hE1;
+          else if (k == 5) f_c = ctl_d ? {{3{f_par}}, f_crc} :
+                                 {after_data_d && lm[0] == L_MAIN ? f_par : ~g_lane[0].lfsr[22], g_lane[0].lfsr[22:16]};
+          else if (k == 6) f_c = ctl_d ? {^{f_crc, f_d}, f_d[6:0]} : g_lane[0].lfsr[15:8];
+          else f_c = ctl_d ? f_d[14:7] : g_lane[0].lfsr[7:0];
+          assert (g_lane[0].coded[8*k+:8] == f_c && half[0][2+8*k+:8] == f_c);
+        end
+      end
+      if (take && lu[0] inside {U_SKP, U_SDS}) assert (half[0][1:0] == 2'b01);                 // Ordered Set Block
+      if (take && lu[0] == U_FLIT) assert (half[0][1:0] == 2'b10);                             // Data Block
+    end
+  end
+`endif
 `endif
 
 endmodule

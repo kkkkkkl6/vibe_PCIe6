@@ -1,0 +1,26 @@
+# Outstanding reads (p6_tl_cpl_track), one entry chosen freely of the real 256, real timer, completions free: a request
+# stays until its last byte, an error status or a timeout, and ends once; the bytes add up; completions count only for a
+# request that is out; the timeout comes after 44 turns of the 1 ms counter (43 to 44 ms) and always comes, before the
+# time wraps. Proof by k-induction.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 2
+cover: mode cover
+cover: depth 10
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -D FORMAL -D P6_CHECKS p6_fields_pkg.sv p6_tl_pkg.sv p6_tl_cpl_track.sv --top p6_tl_cpl_track
+prep -top p6_tl_cpl_track
+
+[files]
+../../rtl/ctrl/common/p6_fields_pkg.sv
+../../rtl/ctrl/tl/p6_tl_pkg.sv
+../../rtl/ctrl/tl/p6_tl_cpl_track.sv

@@ -26,10 +26,12 @@ BLOCK_NS = {0: 13, 4: 1, 5: 1}                  # 32 symbols
 CTLE_STARTS = (9, 5, 1)                               # one per attempt of the training
 LOCK_POINTS = (4, -2, -2)                             # beta of the Mueller-Müller detector, one per attempt
 SHORT_CTLE, SHORT_POINT = 5, 0                        # beta when the first attempt ends at this CTLE setting or lower
+RELEARN = 4                                           # ADC offset found, 1/16 LSB: learn the taps again
 TRAIN_LIMIT = 20 * 64                                 # rms error, 1/64: a good receiver has 4 to 9, a lost clock 31 or more
 MAIN_ONLY = (0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0)
 T_LOCK, T_LMS, T_CTLE, T_PAM4 = 600, 2500, 700, 2500                    # blocks
 T_EVAL_GAIN, T_EVAL_LMS, T_EVAL_FINE = 1800, 3500, 2000
+FOLLOW_LIMIT = 9 * 64                                  # PAM4, rms error in 1/64: above it the preset has changed
 EVAL_TRIES = 2                                        # the sign-sign LMS ends in a worse place now and then
 KI_EQ = 1                                             # frequency nearly fixed while the partner changes presets
 FREQ_READS = 16                                       # the frequency register moves by some ppm: average
@@ -64,22 +66,30 @@ class PhyFirmware:
         self.pam4 = False
         self.attempt = 0              # number of the training attempt at this rate
         self.ctle = CTLE_STARTS[0]
+        self.offset = 0               # of this ADC: kept over rate changes
+        self.following = False
         self.seq = None               # number of the evaluation in progress
         self.good = None              # taps, d1, gain at the end of the training
         self.eq_since = None          # equalization mode: time of the last evaluation or training
         self.eq_seen = False          # RxEqInProgress was 1
         self.times: dict[str, list[float]] = {}
         self.stopped = 0
+        self.stop = False             # ends run() after the step in progress
 
     async def status(self) -> dict[str, int]:
         return await self.csr.read("pipe_status")
+
+    async def eval_seq(self) -> int:
+        return (await self.csr.read("pipe_eval"))["seq"]
 
     async def check(self) -> None:
         """Raises Stop if the sequence that runs makes no sense any more."""
         st = await self.status()
         if st["cal"] or st["standby"] or st["rx_idle"] or not st["p0"]:
             raise Stop
-        if self.seq is not None and not (st["eval"] and st["eval_seq"] == self.seq):
+        if self.following and st["eval"]:
+            raise Stop
+        if self.seq is not None and not (st["eval"] and await self.eval_seq() == self.seq):
             raise Stop
 
     async def wait(self, blocks: int) -> None:
@@ -128,6 +138,16 @@ class PhyFirmware:
         mse = (await self.csr.read("eye_mse_lo"))["mse"] | (await self.csr.read("eye_mse_hi"))["mse"] << 32
         return math.isqrt((mse << 12) // (32 << length))
 
+    async def trim(self) -> int:
+        """ADC offset, from the mean error of the last measurement (EYE_LEN). Both error and offset are seen through the
+        sum of the taps. Half an LSB of offset costs up to half of the figure of merit."""
+        gain = max(sum(await self.csr.read_taps()), 16) << EYE_LEN
+        err = (await self.csr.read("eye_sum"))["err"]
+        old = self.offset
+        self.offset = max(-127, min(127, self.offset - (8 * err + gain) // (2 * gain)))          # 1/16 LSB
+        await self.csr.write("rx_start", offset=self.offset)
+        return self.offset - old
+
     async def train(self) -> None:
         """Two levels: NRZ rates, and TS0 at 64 GT/s. One attempt; `trained` tells if it worked.
 
@@ -167,7 +187,7 @@ class PhyFirmware:
         return await self.csr.read_taps(), await self.csr.read("rx_now"), (await self.csr.read("cdr_freq"))["integ"]
 
     async def sweep(self) -> bool:
-        """CTLE setting with the smallest error; False if the receiver does not work at the first one. From the first setting outwards; the LMS follows each step.
+        """CTLE setting with the smallest error; False if the receiver does not work. From the first setting outwards; the LMS follows each step.
 
         A direction ends when the error is 1.5 times the best one: far from the right setting the eye closes, the LMS
         goes wrong and does not come back. The other direction then starts again from the taps of the first setting.
@@ -175,6 +195,11 @@ class PhyFirmware:
         err = await self.measure()
         if err > TRAIN_LIMIT:
             return False
+        if abs(await self.trim()) >= RELEARN:              # what the LMS has learned with an offset is not good
+            _, now, freq = await self.values()
+            await self.load((MAIN_ONLY, {"d1": 0, "vga": now["vga"]}, freq))
+            await self.wait(T_LMS)
+        err = await self.measure()                         # without the offset: the errors are compared
         start, first = self.ctle, await self.values()
         seen = {start: err}
         best = (err, start, first)
@@ -197,8 +222,10 @@ class PhyFirmware:
             await self.ctrl(beta=SHORT_POINT)
             await self.wait(T_LMS)
         await self.wait(T_CTLE)
+        await self.measure()
+        await self.trim()
         self.log("CTLE sweep %s -> %d", dict(sorted(seen.items())), self.ctle)
-        return True
+        return best[0] <= TRAIN_LIMIT                      # the lock can also be lost while the taps are learned again
 
     async def to_pam4(self) -> None:
         await self.ctrl(pam4=1, kp=link.MM_GAIN[0], ki=KI_EQ, mu=9, run_ffe=1, run_dfe=1)
@@ -224,9 +251,37 @@ class PhyFirmware:
         await self.load(self.good)
         self.eq_since, self.eq_seen = self.time.now(), False
 
+    async def adapt(self) -> None:
+        """From the values of the training to the preset the partner sends now."""
+        await self.load(self.good)
+        await self.ctrl(ki=KI_EQ, mu=9, run_agc=1)
+        await self.wait(T_EVAL_GAIN)
+        await self.ctrl(mu=7, run_agc=0)
+        await self.wait(T_EVAL_LMS)
+
+    async def follow(self) -> None:
+        """Equalization mode, no evaluation: the partner may change its preset at any time, and the MAC must read its answer.
+
+        The last request of the MAC (the best preset again) comes without an evaluation.
+        """
+        self.following = True
+        try:
+            await self.ctrl(mu=8, run_agc=1)
+            if await self.measure() > (FOLLOW_LIMIT if self.pam4 else TRAIN_LIMIT):
+                await self.adapt()
+        finally:
+            self.following = False
+
     async def eq_end(self) -> None:
-        await self.ctrl(ki=(link.MM_GAIN if self.pam4 else link.MM_GAIN_NRZ)[1])
+        """The preset stays from now on: finer steps, then the normal gains."""
         self.eq_since = None
+        await self.ctrl(ki=(link.MM_GAIN if self.pam4 else link.MM_GAIN_NRZ)[1], mu=10, run_agc=0)
+        self.following = True
+        try:
+            await self.wait(T_EVAL_FINE)
+        finally:
+            self.following = False
+        await self.ctrl(mu=11)
 
     async def evaluate(self, seq: int) -> None:
         self.seq = seq
@@ -236,11 +291,7 @@ class PhyFirmware:
         try:
             best = None
             for _ in range(EVAL_TRIES):
-                await self.load(self.good)
-                await self.ctrl(ki=KI_EQ, mu=9, run_agc=1)
-                await self.wait(T_EVAL_GAIN)
-                await self.ctrl(mu=7, run_agc=0)
-                await self.wait(T_EVAL_LMS)
+                await self.adapt()
                 await self.ctrl(mu=10)                     # small steps: the taps move less during the measurement
                 await self.wait(T_EVAL_FINE)
                 rms64 = await self.measure(EYE_LEN_EVAL)
@@ -280,18 +331,22 @@ class PhyFirmware:
                 await self.to_pam4()
             elif st["eval"] and self.rate != 0:              # RxEqEval does not exist at 2.5 GT/s (PIPE Table 7-8)
                 name = "evaluate"
-                await self.evaluate(st["eval_seq"])
+                await self.evaluate(await self.eval_seq())
             elif st["train"]:
                 name = "retrain"
                 await self.ctrl(mu=8)
                 await self.wait(T_EVAL_LMS)
                 await self.ctrl(mu=11)
+                await self.csr.write("pipe_train", seq=st["train_seq"])
                 await self.csr.write("pipe_cmd", train_done=1)
             elif self.eq_since is not None:
                 self.eq_seen |= bool(st["eq"])
                 if (self.eq_seen and not st["eq"]) or t0 - self.eq_since > EQ_END_NS:
                     name = "eq_end"
                     await self.eq_end()
+                elif self.rate == 4 or self.pam4:
+                    name = "follow"
+                    await self.follow()
         except Stop:
             self.stopped += 1
             if self.trained:                                 # an evaluation or RxEqTraining: back to slow tracking
@@ -303,6 +358,6 @@ class PhyFirmware:
         return name is not None
 
     async def run(self) -> None:
-        while True:
+        while not self.stop:
             if not await self.step():
                 await self.time.sleep(IDLE_NS)

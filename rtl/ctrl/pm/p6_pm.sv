@@ -217,7 +217,7 @@ module p6_pm
   logic f_rst;
   st_t f_st;
   kind_t f_kind;
-  logic f_pend, f_must, f_nak;
+  logic f_pend, f_must, f_nak, f_l0;
   always_ff @(posedge clk) begin
     f_rst  <= rst_n;
     f_st   <= st_q;
@@ -225,6 +225,7 @@ module p6_pm
     f_pend <= retry_empty_i && credits_ok_i && in_l0_i && normal_i;
     f_must <= must_q;
     f_nak  <= refused;
+    f_l0   <= in_l0_i;
   end
   always_comb begin
     if (rst_n) begin
@@ -242,6 +243,82 @@ module p6_pm
       if (st_q == S_ENT && f_st != S_ENT) assert (f_st == S_REQ);
       if (f_st == S_BLK && f_must && !f_nak) assert (st_q != S_ACT);   // §5.2: goes on with the request
       if (f_st != S_ACT) assert (kind_q == f_kind);
+    end
+  end
+
+  // ---- the machine does what it is there for, not only nothing wrong
+  logic f_ackd, f_nakd, f_msg, f_low1, f_pmack;
+  logic [3:0] f_wait;                      // µs in L0 since PM_Active_State_Nak, up to 15
+  logic [7:0] f_idle;                      // µs since there is nothing to send, up to 255
+  logic f_go_pm, f_go_l23, f_go_as, f_req_go;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_ackd  <= 1'b0;
+      f_nakd  <= 1'b0;
+      f_msg   <= 1'b0;
+      f_low1  <= 1'b0;
+      f_pmack <= 1'b0;
+      f_wait  <= 4'd15;
+      f_idle  <= '0;
+      {f_go_pm, f_go_l23, f_go_as, f_req_go} <= '0;
+    end else begin
+      f_ackd <= rx_dllp_valid_i && rx_dllp_i == 8'h24;                       // PM_Request_Ack (Table 3-1)
+      f_nakd <= nak_i;
+      f_low1 <= in_low_i;
+      f_pmack <= f_pmack || (msg_valid_o && msg_ready_i && msg_ack_o);       // PME_TO_Ack handed over
+      if (nak_i && kind_q == K_ASPM && (st_q == S_REQ || (st_q == S_BLK && must_q))) f_wait <= '0;
+      else if (us && in_l0_i && f_wait != '1) f_wait <= f_wait + 4'd1;
+      if (!quiet || st_q != S_ACT) f_idle <= '0;
+      else if (us && f_idle != '1) f_idle <= f_idle + 8'd1;
+      // what may be asked for in this clock, by the rules of pm_arch.md
+      f_go_l23 <= st_q == S_ACT && quiet && settle_q == '1 && f_pmack && off_q;
+      f_go_pm  <= st_q == S_ACT && quiet && settle_q == '1 && !off_q && d3_i && !(pme_en_i && pme_sts_i);
+      f_go_as  <= st_q == S_ACT && quiet && settle_q == '1 && !off_q && !d3_i && aspm_l1_i && !(pme_en_i
+          && pme_sts_i) &&
+                  32'(f_idle) >= T_ASPM && f_wait >= 4'd11;
+      f_req_go <= st_q == S_BLK && in_l0_i && normal_i && retry_empty_i && credits_ok_i && !tl_pend_i && !busy_i &&
+                  !(nak_i && must_q && kind_q == K_ASPM);
+    end
+  end
+  logic [1:0] f_ov;                        // flits in a row without an UpdateFC during a request
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) f_ov <= '0;
+    else if (st_q != S_REQ) f_ov <= '0;
+    else if (dllp_take_i) f_ov <= dllp_ov_o ? f_ov + 2'd1 : 2'd0;
+  end
+  always_comb begin
+    if (rst_n && f_past && f_rst) begin
+      // a negotiation starts when, and only when, one is due, and for the right level
+      if (f_st == S_ACT) begin
+        assert ((st_q == S_BLK) == (f_go_l23 || f_go_pm || f_go_as));
+        if (st_q == S_BLK) assert (kind_q == (f_go_l23 ? K_L23 : f_go_pm ? K_PM : K_ASPM));
+      end
+      if (f_st == S_BLK && f_req_go) assert (st_q == S_REQ);
+      // L1 / L2 only after PM_Request_Ack, and then at once; a Nak ends an ASPM request (§5.4.1.3.1)
+      if (f_st == S_REQ && st_q == S_ENT) assert (f_ackd && f_l0);
+      if (f_st == S_REQ && f_ackd && f_l0 && !(f_nakd && f_kind == K_ASPM)) assert (st_q == S_ENT);
+      if (f_st == S_REQ && f_nakd && f_kind == K_ASPM) assert (st_q == S_ACT);
+      if (f_st == S_LOW) assert (st_q == (f_low1 ? S_LOW : S_ACT));
+    end
+    if (rst_n && f_past) begin
+      assert (ack_q == f_pmack);
+      // §5.4.1.3.1: ASPM L1 is not asked for again before 10 µs in L0 after a Nak (11 turns of the µs counter)
+      if (kind_q == K_ASPM && st_q inside {S_BLK, S_REQ, S_ENT}) assert (f_wait >= 4'd11);
+      assert (f_idle == idle_q && (f_wait >= 4'd11 || 4'(nak_q + f_wait) == 4'd11));
+      if (f_wait >= 4'd11) assert (nak_q == '0);
+      // the DLLP is the one for the level; an UpdateFC goes out between them
+      if (st_q == S_REQ && dllp_ov_o)
+        assert (dllp_o == {kind_q == K_L23 ? 8'h21 : kind_q == K_PM ? 8'h20 : 8'h23, 24'd0});             // Table 3-1
+      if (st_q == S_ENT) assert (dllp_ov_o && dllp_o == '0);
+      assert (f_ov == mix_q || st_q != S_REQ);
+      if (st_q == S_REQ && f_ov == 2'd3) assert (!dllp_ov_o);
+      if (!(st_q inside {S_REQ, S_ENT})) assert (!dllp_ov_o);
+      if (st_q == S_ENT) assert (low_o == (kind_q == K_L23 ? 2'b10 : 2'b01));
+      // it wakes the Link in L1 for a TLP or a message, never in L2
+      assert (wake_o == (st_q == S_LOW && kind_q != K_L23 && (tl_pend_i || msg_valid_o)));
+      // PME_TO_Ack once after PME_Turn_Off; PM_PME while a PME waits, not twice within the service time
+      if (off_q) assert (msg_ack_o && msg_valid_o == !f_pmack);
+      else assert (!msg_ack_o && msg_valid_o == (pme_en_i && pme_sts_i && !sent_q));
     end
   end
 `endif

@@ -83,10 +83,13 @@ module phy_csr (
         logic eye_mse_hi;
         logic eye_near;
         logic rx_freq;
+        logic eye_sum;
         logic pipe_status;
         logic pipe_far;
         logic pipe_cmd;
         logic pipe_fom;
+        logic pipe_train;
+        logic pipe_eval;
     } decoded_reg_strb_t;
     decoded_reg_strb_t decoded_reg_strb;
     logic decoded_err;
@@ -124,10 +127,13 @@ module phy_csr (
         decoded_reg_strb.eye_mse_hi = cpuif_req_masked & (cpuif_addr == 7'h50) & !cpuif_req_is_wr;
         decoded_reg_strb.eye_near = cpuif_req_masked & (cpuif_addr == 7'h54) & !cpuif_req_is_wr;
         decoded_reg_strb.rx_freq = cpuif_req_masked & (cpuif_addr == 7'h58);
+        decoded_reg_strb.eye_sum = cpuif_req_masked & (cpuif_addr == 7'h5c) & !cpuif_req_is_wr;
         decoded_reg_strb.pipe_status = cpuif_req_masked & (cpuif_addr == 7'h60) & !cpuif_req_is_wr;
         decoded_reg_strb.pipe_far = cpuif_req_masked & (cpuif_addr == 7'h64) & !cpuif_req_is_wr;
         decoded_reg_strb.pipe_cmd = cpuif_req_masked & (cpuif_addr == 7'h68) & cpuif_req_is_wr;
         decoded_reg_strb.pipe_fom = cpuif_req_masked & (cpuif_addr == 7'h6c);
+        decoded_reg_strb.pipe_train = cpuif_req_masked & (cpuif_addr == 7'h70);
+        decoded_reg_strb.pipe_eval = cpuif_req_masked & (cpuif_addr == 7'h74) & !cpuif_req_is_wr;
         decoded_err = '0;
     end
 
@@ -225,6 +231,10 @@ module phy_csr (
                 logic [3:0] next;
                 logic load_next;
             } ctle;
+            struct {
+                logic [7:0] next;
+                logic load_next;
+            } offset;
         } rx_start;
         struct {
             struct {
@@ -274,10 +284,16 @@ module phy_csr (
                 logic load_next;
             } value;
             struct {
-                logic [3:0] next;
+                logic [11:0] next;
                 logic load_next;
             } seq;
         } pipe_fom;
+        struct {
+            struct {
+                logic [11:0] next;
+                logic load_next;
+            } seq;
+        } pipe_train;
     } field_combo_t;
     field_combo_t field_combo;
 
@@ -346,6 +362,9 @@ module phy_csr (
             struct {
                 logic [3:0] value;
             } ctle;
+            struct {
+                logic [7:0] value;
+            } offset;
         } rx_start;
         struct {
             struct {
@@ -386,9 +405,14 @@ module phy_csr (
                 logic [7:0] value;
             } value;
             struct {
-                logic [3:0] value;
+                logic [11:0] value;
             } seq;
         } pipe_fom;
+        struct {
+            struct {
+                logic [11:0] value;
+            } seq;
+        } pipe_train;
     } field_storage_t;
     field_storage_t field_storage;
 
@@ -837,6 +861,29 @@ module phy_csr (
         end
     end
     assign hwif_out.rx_start.ctle.value = field_storage.rx_start.ctle.value;
+    // Field: phy_csr.rx_start.offset
+    always_comb begin
+        automatic logic [7:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.rx_start.offset.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.rx_start && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.rx_start.offset.value & ~decoded_wr_biten[31:24]) | (decoded_wr_data[31:24] & decoded_wr_biten[31:24]);
+            load_next_c = '1;
+        end
+        field_combo.rx_start.offset.next = next_c;
+        field_combo.rx_start.offset.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.rx_start.offset.value <= 8'h0;
+        end else begin
+            if(field_combo.rx_start.offset.load_next) begin
+                field_storage.rx_start.offset.value <= field_combo.rx_start.offset.next;
+            end
+        end
+    end
+    assign hwif_out.rx_start.offset.value = field_storage.rx_start.offset.value;
     // Field: phy_csr.agc_hi.total
     always_comb begin
         automatic logic [17:0] next_c;
@@ -1055,12 +1102,12 @@ module phy_csr (
     assign hwif_out.pipe_fom.value.value = field_storage.pipe_fom.value.value;
     // Field: phy_csr.pipe_fom.seq
     always_comb begin
-        automatic logic [3:0] next_c;
+        automatic logic [11:0] next_c;
         automatic logic load_next_c;
         next_c = field_storage.pipe_fom.seq.value;
         load_next_c = '0;
         if(decoded_reg_strb.pipe_fom && decoded_req_is_wr) begin // SW write
-            next_c = (field_storage.pipe_fom.seq.value & ~decoded_wr_biten[11:8]) | (decoded_wr_data[11:8] & decoded_wr_biten[11:8]);
+            next_c = (field_storage.pipe_fom.seq.value & ~decoded_wr_biten[19:8]) | (decoded_wr_data[19:8] & decoded_wr_biten[19:8]);
             load_next_c = '1;
         end
         field_combo.pipe_fom.seq.next = next_c;
@@ -1068,7 +1115,7 @@ module phy_csr (
     end
     always_ff @(posedge clk or negedge arst_n) begin
         if(~arst_n) begin
-            field_storage.pipe_fom.seq.value <= 4'h0;
+            field_storage.pipe_fom.seq.value <= 12'h0;
         end else begin
             if(field_combo.pipe_fom.seq.load_next) begin
                 field_storage.pipe_fom.seq.value <= field_combo.pipe_fom.seq.next;
@@ -1076,6 +1123,29 @@ module phy_csr (
         end
     end
     assign hwif_out.pipe_fom.seq.value = field_storage.pipe_fom.seq.value;
+    // Field: phy_csr.pipe_train.seq
+    always_comb begin
+        automatic logic [11:0] next_c;
+        automatic logic load_next_c;
+        next_c = field_storage.pipe_train.seq.value;
+        load_next_c = '0;
+        if(decoded_reg_strb.pipe_train && decoded_req_is_wr) begin // SW write
+            next_c = (field_storage.pipe_train.seq.value & ~decoded_wr_biten[11:0]) | (decoded_wr_data[11:0] & decoded_wr_biten[11:0]);
+            load_next_c = '1;
+        end
+        field_combo.pipe_train.seq.next = next_c;
+        field_combo.pipe_train.seq.load_next = load_next_c;
+    end
+    always_ff @(posedge clk or negedge arst_n) begin
+        if(~arst_n) begin
+            field_storage.pipe_train.seq.value <= 12'h0;
+        end else begin
+            if(field_combo.pipe_train.seq.load_next) begin
+                field_storage.pipe_train.seq.value <= field_combo.pipe_train.seq.next;
+            end
+        end
+    end
+    assign hwif_out.pipe_train.seq.value = field_storage.pipe_train.seq.value;
 
     //--------------------------------------------------------------------------
     // Write response
@@ -1121,6 +1191,7 @@ module phy_csr (
             readback_data_var[5:0] = field_storage.rx_start.d1.value;
             readback_data_var[13:8] = field_storage.rx_start.vga.value;
             readback_data_var[19:16] = field_storage.rx_start.ctle.value;
+            readback_data_var[31:24] = field_storage.rx_start.offset.value;
         end
         if(rd_mux_addr == 7'h18) begin
             readback_data_var[17:0] = field_storage.agc_hi.total.value;
@@ -1174,6 +1245,9 @@ module phy_csr (
         if(rd_mux_addr == 7'h58) begin
             readback_data_var[26:0] = field_storage.rx_freq.integ.value;
         end
+        if(rd_mux_addr == 7'h5c) begin
+            readback_data_var[27:0] = hwif_in.eye_sum.err.next;
+        end
         if(rd_mux_addr == 7'h60) begin
             readback_data_var[0] = hwif_in.pipe_status.eval.next;
             readback_data_var[1] = hwif_in.pipe_status.invalid.next;
@@ -1184,9 +1258,9 @@ module phy_csr (
             readback_data_var[6] = hwif_in.pipe_status.standby.next;
             readback_data_var[7] = hwif_in.pipe_status.rx_idle.next;
             readback_data_var[11:8] = hwif_in.pipe_status.rate.next;
-            readback_data_var[15:12] = hwif_in.pipe_status.eval_seq.next;
             readback_data_var[16] = hwif_in.pipe_status.busy.next;
             readback_data_var[17] = hwif_in.pipe_status.eq.next;
+            readback_data_var[29:18] = hwif_in.pipe_status.train_seq.next;
         end
         if(rd_mux_addr == 7'h64) begin
             readback_data_var[5:0] = hwif_in.pipe_far.fs.next;
@@ -1194,7 +1268,13 @@ module phy_csr (
         end
         if(rd_mux_addr == 7'h6c) begin
             readback_data_var[7:0] = field_storage.pipe_fom.value.value;
-            readback_data_var[11:8] = field_storage.pipe_fom.seq.value;
+            readback_data_var[19:8] = field_storage.pipe_fom.seq.value;
+        end
+        if(rd_mux_addr == 7'h70) begin
+            readback_data_var[11:0] = field_storage.pipe_train.seq.value;
+        end
+        if(rd_mux_addr == 7'h74) begin
+            readback_data_var[11:0] = hwif_in.pipe_eval.seq.next;
         end
         readback_data = readback_data_var;
         readback_done = decoded_req & ~decoded_req_is_wr;

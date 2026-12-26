@@ -224,11 +224,38 @@ module p6_link
       .rst_n_o(srst_n)
   );
 
-  // Recovery is directed by the flit layer (REPLAY_NUM rollover, Sequence Number Handshake timeout)
-  // and by the higher layer. Registered: the flit layer reacts to idle_hs in the same clock.
+  dllp_fc_t [5:0] rfc;                                    // what the partner advertised in InitFC
+  logic fc_tmo;
+
+  // Recovery is directed by the flit layer (REPLAY_NUM rollover, Sequence Number Handshake timeout), the Flow Control
+  // Update timeout, and by the higher layer. Registered: the flit layer reacts to idle_hs in the same clock.
   always_ff @(posedge pclk or negedge srst_n) begin
     if (!srst_n) retrain <= 1'b0;
-    else retrain <= retrain_req || ev_rollover || ev_seq_tmo;
+    else retrain <= retrain_req || ev_rollover || ev_seq_tmo || fc_tmo;
+  end
+
+  // Flow Control Update timeout (§2.6.1.2): 200 us (-0 % / +50 %) in L0 without a DLLP or an Optimized_Update_FC. Off if
+  // the partner advertised infinite shared credits (scale 00b, value 0) for all three classes.
+  localparam logic [13:0] FC_TIMEOUT = 14'd13_000;       // of 16 ns: 208 us
+  logic [13:0] fc_t_q;
+  logic [3:0] fc_pre_q;
+  logic fc_tick, fc_inf;
+  assign fc_tick = rate == RATE_2G5 || (rate == RATE_32G ? &fc_pre_q[2:0] : &fc_pre_q);
+  assign fc_tmo = fc_t_q == FC_TIMEOUT;
+  always_comb begin
+    fc_inf = dl_up;
+    for (int c = 3; c < 6; c++)
+      if ({rfc[c].hdr_scale, rfc[c].hdr_fc, rfc[c].data_scale, rfc[c].data_fc} != '0) fc_inf = 1'b0;
+  end
+  always_ff @(posedge pclk or negedge srst_n) begin
+    if (!srst_n) begin
+      fc_t_q   <= '0;
+      fc_pre_q <= '0;
+    end else begin
+      fc_pre_q <= fc_pre_q + 4'd1;
+      if (ltssm_state != ST_L0 || rx_dllp_valid || rx_ofc_valid || fc_inf || fc_tmo) fc_t_q <= '0;
+      else if (fc_tick) fc_t_q <= fc_t_q + 14'd1;
+    end
   end
 
   logic [8*14-1:0] idle_tail;
@@ -289,7 +316,6 @@ module p6_link
     else if (IS_DSP ? !eq_block : (!eq_used || (rx_dllp_valid && rx_dllp != '0))) dll_go_q <= 1'b1;
   end
 
-  dllp_fc_t [5:0] rfc;
   p6_dll #(
       .FEATURE_SUPPORT(23'h000041),   // Scaled Flow Control; L0p Exit Latency 2 to 4 µs (Table 3-1)
       .SHARED_P_HDR   (SHARED_P_HDR),
@@ -320,5 +346,65 @@ module p6_link
   );
   assign remote_fc = rfc;
   assign rx_ofc = rx_dllp;
+
+`ifdef P6_F_LINK_FC   // not FORMAL: the blocks below keep their own checks out
+  // --- Formal properties (dv/formal/p6_link_fc_timeout.sby): the Flow Control Update timeout (§2.6.1.2). The MAC,
+  // the flit
+  // layer and the Data Link Layer are cut away, their outputs are free ---
+  logic f_past = 1'b0;
+  always_ff @(posedge pclk) f_past <= 1'b1;
+  always_comb if (!f_past) assume (!srst_n);
+  logic [3:0] f_rate;
+  logic f_l0;
+  always_ff @(posedge pclk) begin
+    f_rate <= rate;
+    f_l0   <= ltssm_state == ST_L0;
+  end
+  always_comb begin
+    assume (rate inside {RATE_2G5, RATE_32G, RATE_64G});
+    if (f_past && f_l0) assume (rate == f_rate);        // the rate changes only in Recovery.Speed (p6_ltssm)
+  end
+  // a clock of its own: ns since L0 was entered, a DLLP or an Optimized_Update_FC came, or the timeout came. PCLK has
+  // 16 ns at 2.5 GT/s, 2 ns at 32 GT/s and 1 ns at 64 GT/s
+  logic [18:0] f_ns;
+  logic f_run, f_inf, f_tmo;
+  always_comb begin
+    f_inf = dl_up;                                      // Infinite credits for all three classes (Table 3-2)
+    for (int c = 3; c < 6; c++) begin
+      if (rfc[c].hdr_scale != 2'd0 || rfc[c].hdr_fc != '0 || rfc[c].data_scale != 2'd0
+          || rfc[c].data_fc != '0) f_inf = 1'b0;
+    end
+  end
+  assign f_run = ltssm_state == ST_L0 && !rx_dllp_valid && !rx_ofc_valid && !f_inf;
+  always_ff @(posedge pclk or negedge srst_n) begin
+    if (!srst_n) begin
+      f_ns  <= '0;
+      f_tmo <= 1'b0;
+    end else begin
+      f_tmo <= fc_tmo;
+      if (!f_run || fc_tmo) f_ns <= '0;
+      else f_ns <= f_ns + (rate == RATE_2G5 ? 19'd16 : rate == RATE_32G ? 19'd2 : 19'd1);
+    end
+  end
+  logic [19:0] f_cnt;
+  logic [4:0] f_sub;                                    // ns since the last tick of 16 ns
+  assign f_cnt = {2'd0, fc_t_q, 4'd0};
+  assign f_sub = rate == RATE_2G5 ? 5'd0 : rate == RATE_32G ? {1'b0, fc_pre_q[2:0], 1'b0} : {1'b0, fc_pre_q};
+  always_comb begin
+    if (srst_n && f_past) begin
+      assert (32'(fc_t_q) <= 13_000);
+      if (fc_t_q != '0 || f_ns != '0) assert (f_l0);
+      // the counter with its part of a tick is ahead of the time by less than one tick, never behind it
+      if (f_l0) assert (20'(f_ns) <= f_cnt + 20'(f_sub) && 20'(f_ns) + 20'd16 > f_cnt + 20'(f_sub));
+      if (fc_tmo) assert (f_ns > 19'd200_000 && f_ns < 19'd300_000);         // 200 us, -0 % / +50 %
+      assert (f_ns < 19'd300_000);                                           // and it always comes
+      if (f_tmo) assert (retrain && fc_t_q == '0);
+    end
+  end
+  always_ff @(posedge pclk) begin
+    cover (srst_n && f_l0 && f_ns == 19'd48 && rate == RATE_2G5);
+    cover (srst_n && f_l0 && f_ns == 19'd48 && rate == RATE_64G);
+  end
+`endif
 
 endmodule

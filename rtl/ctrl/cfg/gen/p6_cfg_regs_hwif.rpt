@@ -28,6 +28,8 @@ hwif_in.linkcap.max_link_width.next[5:0]
 hwif_in.linkctl.current_link_speed.next[3:0]
 hwif_in.linkctl.negotiated_link_width.next[5:0]
 hwif_in.linkcap2.supported_speeds.next[6:0]
+hwif_in.linkctl2.retimer.next
+hwif_in.linkctl2.two_retimers.next
 hwif_in.linkctl2.flit_mode_status.next
 hwif_in.msi_cap.mm_capable.next[2:0]
 hwif_in.msi_pend.pend.next[31:0]

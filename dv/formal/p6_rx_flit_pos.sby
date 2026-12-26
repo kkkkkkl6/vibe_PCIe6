@@ -1,0 +1,59 @@
+# 2.5 GT/s, Data Stream in Flit Mode: no Symbol of a flit is ever removed and each flit position gives one flit, with one damaged
+# Symbol anywhere in a flit (4.2.1.1.3). The Symbols carry labels with their true place. al_*: p6_rx_symalign, one Lane, for x1,
+# x4 and x16; w_*: p6_rx_data. Assumed: one damaged Symbol in 17 Symbol Times,
+# Ordered Sets not damaged, and the first Symbol behind a SKP Ordered Set not damaged into a SKP without an error mark
+# (p6_skp_disp.sby proves that for one wrong bit). Proof by k-induction.
+[tasks]
+al_x1
+al_x4
+al_x16
+al_cov
+w_x1
+w_x4
+w_x16
+w_cov
+
+[options]
+al_x1: mode prove
+al_x1: depth 2
+al_x4: mode prove
+al_x4: depth 2
+al_x16: mode prove
+al_x16: depth 2
+al_cov: mode cover
+al_cov: depth 40
+w_x1: mode prove
+w_x1: depth 2
+w_x4: mode prove
+w_x4: depth 2
+w_x16: mode prove
+w_x16: depth 2
+w_cov: mode cover
+w_cov: depth 40
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+al_x1: read_slang -G N=256 p6_mac_pkg.sv p6_scrambler.sv p6_rx_symalign.sv p6_rx_data.sv p6_rx_flit_pos.sv --top p6_rx_flit_pos
+al_x4: read_slang -G N=64 p6_mac_pkg.sv p6_scrambler.sv p6_rx_symalign.sv p6_rx_data.sv p6_rx_flit_pos.sv --top p6_rx_flit_pos
+al_x16: read_slang -G N=16 p6_mac_pkg.sv p6_scrambler.sv p6_rx_symalign.sv p6_rx_data.sv p6_rx_flit_pos.sv --top p6_rx_flit_pos
+al_cov: read_slang -G N=16 p6_mac_pkg.sv p6_scrambler.sv p6_rx_symalign.sv p6_rx_data.sv p6_rx_flit_pos.sv --top p6_rx_flit_pos
+w_x1: read_slang -G NL=1 p6_mac_pkg.sv p6_scrambler.sv p6_rx_symalign.sv p6_rx_data.sv p6_rx_flit_pos.sv --top p6_rx_flit_words
+w_x4: read_slang -G NL=4 p6_mac_pkg.sv p6_scrambler.sv p6_rx_symalign.sv p6_rx_data.sv p6_rx_flit_pos.sv --top p6_rx_flit_words
+w_x16: read_slang -G NL=16 p6_mac_pkg.sv p6_scrambler.sv p6_rx_symalign.sv p6_rx_data.sv p6_rx_flit_pos.sv --top p6_rx_flit_words
+w_cov: read_slang -G NL=4 p6_mac_pkg.sv p6_scrambler.sv p6_rx_symalign.sv p6_rx_data.sv p6_rx_flit_pos.sv --top p6_rx_flit_words
+hierarchy -auto-top
+proc
+flatten
+opt -full
+opt_clean -purge
+prep -auto-top
+
+[files]
+../../rtl/ctrl/mac/p6_mac_pkg.sv
+../../rtl/ctrl/mac/p6_scrambler.sv
+../../rtl/ctrl/mac/p6_rx_symalign.sv
+../../rtl/ctrl/mac/p6_rx_data.sv
+p6_rx_flit_pos.sv

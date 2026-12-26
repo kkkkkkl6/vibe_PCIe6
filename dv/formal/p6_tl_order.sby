@@ -1,0 +1,78 @@
+# Ordering of Non-Posted requests and Completions behind Posted TLPs (2.4.1) in p6_tl_tx and p6_tl_rx: one entry, chosen freely, is
+# followed and the Posted entries in front of it are counted. It leaves only when none is left, and is not held back when
+# none is left, for any number of Posted TLPs that pass. Queues of 4 entries, contents and credits free. In p6_tl_rx the
+# rings are cut away; that their head is the oldest TLP is assumed there. The parser
+# is proven alone (rxsplit) and cut away in rx. k-induction.
+[tasks]
+tx
+txcov
+rx
+rxsplit
+rxcov
+
+[options]
+tx: mode prove
+tx: depth 3
+txcov: mode cover
+txcov: depth 24
+rx: mode prove
+rx: depth 2
+rxsplit: mode prove
+rxsplit: depth 2
+rxcov: mode cover
+rxcov: depth 12
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+tx: read_slang --max-constexpr-steps 200000000 --blackboxed-module p6_tl_fc_tx -D P6_F_ORDER -G P_HQ=4 -G NP_HQ=4 -G CPL_HQ=4 -G IC_Q=4 p6_fields_pkg.sv p6_fifo_sync.sv p6_err_pkg.sv p6_tl_pkg.sv p6_tl_arb.sv p6_tl_fc_tx.sv p6_tl_fc_rx.sv p6_tl_cpl_track.sv p6_tl_tx.sv p6_tl_ring.sv p6_tl_rx.sv --top p6_tl_tx
+tx: delete t:p6_tl_fc_tx
+tx: cutpoint w:hq_head w:dq_head
+tx: setundef -undriven -anyseq
+tx: delete -output w:*
+tx: opt_clean -purge
+tx: prep -top p6_tl_tx
+txcov: read_slang --max-constexpr-steps 200000000 --blackboxed-module p6_tl_fc_tx -D P6_F_ORDER -G P_HQ=4 -G NP_HQ=4 -G CPL_HQ=4 -G IC_Q=4 p6_fields_pkg.sv p6_fifo_sync.sv p6_err_pkg.sv p6_tl_pkg.sv p6_tl_arb.sv p6_tl_fc_tx.sv p6_tl_fc_rx.sv p6_tl_cpl_track.sv p6_tl_tx.sv p6_tl_ring.sv p6_tl_rx.sv --top p6_tl_tx
+txcov: delete t:p6_tl_fc_tx
+txcov: cutpoint w:hq_head w:dq_head
+txcov: setundef -undriven -anyseq
+txcov: delete -output w:*
+txcov: opt_clean -purge
+txcov: prep -top p6_tl_tx
+rx: read_slang --max-constexpr-steps 200000000 --blackboxed-module p6_tl_fc_rx --blackboxed-module p6_tl_ring -D P6_F_ORDER -G P_HDR=4 -G NP_HDR=4 -G CPL_HDR=4 p6_fields_pkg.sv p6_fifo_sync.sv p6_err_pkg.sv p6_tl_pkg.sv p6_tl_arb.sv p6_tl_fc_tx.sv p6_tl_fc_rx.sv p6_tl_cpl_track.sv p6_tl_tx.sv p6_tl_ring.sv p6_tl_rx.sv --top p6_tl_rx
+rx: delete t:p6_tl_ring
+rx: delete t:p6_tl_fc_rx
+rx: cutpoint w:v w:cl w:n_before w:in_d w:f_start
+rx: setundef -undriven -anyseq
+rx: delete -output w:*
+rx: opt_clean -purge
+rx: prep -top p6_tl_rx
+rxsplit: read_slang --max-constexpr-steps 200000000 --blackboxed-module p6_tl_fc_rx --blackboxed-module p6_tl_ring -D P6_F_ORDER -D P6_F_SPLIT -G P_HDR=4 -G NP_HDR=4 -G CPL_HDR=4 p6_fields_pkg.sv p6_fifo_sync.sv p6_err_pkg.sv p6_tl_pkg.sv p6_tl_arb.sv p6_tl_fc_tx.sv p6_tl_fc_rx.sv p6_tl_cpl_track.sv p6_tl_tx.sv p6_tl_ring.sv p6_tl_rx.sv --top p6_tl_rx
+rxsplit: delete t:p6_tl_ring
+rxsplit: delete t:p6_tl_fc_rx
+rxsplit: setundef -undriven -anyseq
+rxsplit: delete -output w:*
+rxsplit: opt_clean -purge
+rxsplit: prep -top p6_tl_rx
+rxcov: read_slang --max-constexpr-steps 200000000 --blackboxed-module p6_tl_fc_rx --blackboxed-module p6_tl_ring -D P6_F_ORDER -G P_HDR=4 -G NP_HDR=4 -G CPL_HDR=4 p6_fields_pkg.sv p6_fifo_sync.sv p6_err_pkg.sv p6_tl_pkg.sv p6_tl_arb.sv p6_tl_fc_tx.sv p6_tl_fc_rx.sv p6_tl_cpl_track.sv p6_tl_tx.sv p6_tl_ring.sv p6_tl_rx.sv --top p6_tl_rx
+rxcov: delete t:p6_tl_ring
+rxcov: delete t:p6_tl_fc_rx
+rxcov: setundef -undriven -anyseq
+rxcov: delete -output w:*
+rxcov: opt_clean -purge
+rxcov: prep -top p6_tl_rx
+
+[files]
+../../rtl/ctrl/common/p6_fields_pkg.sv
+../../rtl/ctrl/common/p6_fifo_sync.sv
+../../rtl/ctrl/err/p6_err_pkg.sv
+../../rtl/ctrl/tl/p6_tl_pkg.sv
+../../rtl/ctrl/tl/p6_tl_arb.sv
+../../rtl/ctrl/tl/p6_tl_fc_tx.sv
+../../rtl/ctrl/tl/p6_tl_fc_rx.sv
+../../rtl/ctrl/tl/p6_tl_cpl_track.sv
+../../rtl/ctrl/tl/p6_tl_tx.sv
+../../rtl/ctrl/tl/p6_tl_ring.sv
+../../rtl/ctrl/tl/p6_tl_rx.sv

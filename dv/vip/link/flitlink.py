@@ -133,6 +133,8 @@ class FlitLink:
         self._reset()
 
     # =============================================================== state
+    no_dllp = False          # set by the link partner: the other Port may not send a DLLP yet
+
     def _reset(self) -> None:
         """DL_Inactive: everything back to its default value (§3.2.1, §4.2.3.4.2.1 Flags and Counters)."""
         self.dl = DL_INACTIVE
@@ -262,6 +264,8 @@ class FlitLink:
         return 0  # NOP2
 
     def _rx_dllp(self, v: int) -> None:
+        if v and self.no_dllp:
+            self.errors.append(f"DLLP {v:08x} before equalization is complete (§4.2.4)")
         b = v.to_bytes(4, "big")
         if b[0] == DllpType.DL_FEATURE:
             f = fields.unpack("dllp_feature", b)
@@ -337,8 +341,9 @@ class FlitLink:
                                         if e.seq == self.TX_REPLAY_FLIT_SEQ_NUM), 0)
             else:
                 only = None
+                # Rule 2 (§4.2.3.4.2.1.7) leaves REPLAY_SCHEDULED at 1b, other than Rules 0 and 1: the replay goes on after
+                # the Recovery without another Nak
                 self.FLIT_REPLAY_NUM = (self.FLIT_REPLAY_NUM + (1 if self.rate64 else 2)) % 8
-                self.REPLAY_SCHEDULED = False
                 self.stats["rollovers"] += 1          # REPLAY_NUM Rollover: the Port must enter Recovery
                 self.recovery_req = True
                 self.log.info("REPLAY_NUM rollover: Recovery requested")
@@ -476,7 +481,10 @@ class FlitLink:
     # =============================================================== receive
     def rx_flit(self, raw: bytes) -> None:
         """A flit from the Physical Layer (after lane deskew and descrambling)."""
-        if self.rx_corrupt:
+        # Not in the IDLE Flit Handshake: the LTSSM of the link partner enters L0 on two valid IDLE Flits (§4.2.7.4.5), and it
+        # sees the flits undamaged. Damaged here only, this receiver would stay in the handshake while the Link is in L0
+        # and discard everything, which cannot happen. (IDLE Flits that we send are not damaged either)
+        if self.rx_corrupt and self.rx_phase != PH_IDLE:
             g = self.rx_corrupt(raw)
             if g is not None:
                 raw = g
@@ -650,6 +658,11 @@ class FlitLink:
             self._discard()                                      # Flit Discard 2 (IDLE Flit in L0)
             if not idle:
                 self.stats["protocol_errors"] += 1
+            return
+        if self.NAK_WITHDRAWAL_ALLOWED and idle:
+            # an IDLE Flit after the handshake: neither a NOP nor a Payload Flit (§4.2.3.4), so no number to check; the next
+            # flit with a number tells what the invalid one was
+            self.stats["discarded"] += 1
             return
         if self.NAK_WITHDRAWAL_ALLOWED:
             self.NAK_WITHDRAWAL_ALLOWED = False

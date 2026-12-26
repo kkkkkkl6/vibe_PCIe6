@@ -51,13 +51,20 @@ def _gen(rng: random.Random, i: int, kind: str | None = None) -> tuple[bytes, di
     rid = rng.choice([0x0000, 0x0008, rng.getrandbits(16)])
     k = kind or rng.choices(["mwr", "mrd", "cfgrd", "cfgwr", "cfg_fn1", "cpld", "cpl", "mwr_out", "mrd_out",
                      "mwr_big", "msg", "mrd_bad_be", "cfg_no_ohc", "mwr_ep", "cpld_ep", "cfgwr_ep", "cpl_err",
-                             "reg_wr", "reg_rd", "reg_long", "reg_wr_ep", "rsvd", "unsup", "mrdlk", "cpl_lk"],
-                    [20, 20, 5, 5, 2, 8, 3, 3, 3, 2, 9, 2, 2, 3, 3, 3, 2, 4, 4, 2, 3, 6, 5, 3, 2])[0]
+                             "reg_wr", "reg_rd", "reg_long", "reg_wr_ep", "rsvd", "unsup", "mrdlk", "cpl_lk", "cross4k", "nodata_ep"],
+                    [20, 20, 5, 5, 2, 8, 3, 3, 3, 2, 9, 2, 2, 3, 3, 3, 2, 4, 4, 2, 3, 6, 5, 3, 2, 3, 3])[0]
     if k in ("mwr_ep", "cpld_ep", "cfgwr_ep", "reg_wr_ep"):
         while True:                    # the same TLP with EP = 1
             b, e = _gen(rng, i, k[:-3])
             if not e["prefix"]:
                 return _poison(b, e)
+    if k == "nodata_ep":               # EP is Reserved in a TLP without data (§2.7.2): not poisoned, nothing is reported
+        while True:
+            b, e = _gen(rng, i, rng.choice(["mrd", "cfgrd", "cpl", "reg_rd"]))
+            if not e["prefix"]:
+                b = bytearray(b)
+                b[6] |= 0x80
+                return bytes(b), dict(e, kind="nodata_ep")
     pre = rng.random() < 0.05          # a local Flit Mode prefix in front (dropped by the DUT)
     e = dict(kind=k, prefix=pre)
     if k in ("mwr", "mrd", "mrd_bad_be"):
@@ -90,6 +97,14 @@ def _gen(rng: random.Random, i: int, kind: str | None = None) -> tuple[bytes, di
             e.update(route="app", cls="NP", h=dict(kind=K_MRD, addr=addr, len=n & 0x3FF, first_be=fbe, last_be=lbe,
                                                      req_id=rid, tag=tag, bar=bar, seg_v=int(rs is not None),
                                                      seg=rs or 0), data=b"")
+        return _with_pre(t, pre), e
+    if k == "cross4k":                 # a request over a 4 KB boundary (inside BAR0) is Malformed (§2.2.7)
+        n = rng.randint(2, MPS // 4)
+        off = rng.randrange(1, 1 << BAR0_BITS - 12) * 0x1000 - 4 * rng.randint(1, n - 1)
+        t = tlpmod.mem_write(BAR0, rng.randbytes(4 * n), requester_id=rid) if rng.random() < 0.5 else \
+            tlpmod.mem_read(BAR0, n, requester_id=rid, tag=tag)
+        t.hdr = t.hdr[:-4] + (BAR0 + off & 0xFFFFFFFF).to_bytes(4, "big")
+        e.update(route="drop", mal=1, err=(18, 0))
         return _with_pre(t, pre), e
     if k in ("cfgrd", "cfgwr", "cfg_fn1"):
         reg, be = rng.randrange(0, 1024), rng.choice([0xF, 0x1, 0x3, 0xC])
@@ -291,9 +306,11 @@ class _Ports:
             raise AttributeError(name)
         for n in (name + "_i", name + "_o", name):
             try:
-                return getattr(self._dut, n)
+                h = getattr(self._dut, n)
             except AttributeError:
                 continue
+            setattr(self, name, h)           # looking up a name that does not exist costs memory every time
+            return h
         raise AttributeError(name)
 
 

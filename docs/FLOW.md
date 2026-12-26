@@ -60,6 +60,8 @@ All tests are in `dv/test/`, one folder per block or area. Every file named `tes
 | `intr/` | Interrupts against a model: INTx, MSI, MSI-X with random levels, masks and enables; the MSI-X Table | `p6_intr` | Block test |
 | `pm/` | Power management against the negotiation rules: L1 and L2 entry, Nak, interruptions, PME | `p6_pm` | Block test |
 | `phy/` | The PHY transmit and receive paths against `refmodel/phy/`, every symbol; the lane benches of `dv/phy/` (PRBS, driver, channel and front end models): models against Python, error rate against theory, every channel knob, clock recovery and error rate on lossy channels; adaptation, registers, PIPE handshakes; two whole PHYs on a link with a PIPE MAC agent | `p6_phy_tx`, `p6_phy_rx` and its blocks, `p6_phy`, benches of `dv/phy/` | Block test, lane bench |
+| `fw/` | The C firmware, built for the host, against its Python reference: register accesses and their times, several Lanes, a slow CPU | `fw/` with `gcc` | Host test |
+| `full/` | The full link: our controller and our PHY at both ends, firmware in control ([full_link.md](design/full_link.md)) | `p6_link`, `p6_phy`, `fw/` | System test |
 | `core/` | The Endpoint core with the VIP Root Complex over PIPE: enumeration, 1,000 random reads / writes with a scoreboard, error and back-pressure cases, Recovery during traffic, Hot Reset (registers reset, enumeration again), traffic at 32 and 64 GT/s with CRC errors and at FBER 1e-4, error matrix (`err_matrix.py`), capabilities (`caps_case.py`), interrupts (`intr_case.py`), DMA by the application in every case. `app_agent.py` plays the application (memory behind the BARs) | `p6_core` | Integration test |
 
 **What a test is made of**
@@ -92,9 +94,27 @@ So the tests and testbenches are in Python; only the design and thin wrappers ar
 | `SEED=7 make test ...` | Fixed random seed (otherwise picked and printed in the log) |
 | `WAVES=1 make test ...` | Also writes `build/sim/<name>/dump.fst` for GTKWave / Surfer |
 | `COV=1 make test ...` | Also counts coverage (§5) |
+| `make test-netlist` | Block tests on the gate netlist (§4.1) |
 | `make lint`, `make formal`, `make syn` | Lint, formal proofs, synthesis (see [ENV_SETUP.md](ENV_SETUP.md)) |
 | `make phy-report` | Plots and tables of the PHY models, into `build/phy/` |
 | `make formal-ref` | CRC/FEC equivalence with the PCI-SIG reference RTL (local only) |
+
+### 4.1 Block tests on the netlist
+
+Verilator and synthesis can read the same line differently, and then neither `make test` nor `make syn` shows it. Example: an index outside its vector gives X in the language, 0 in the netlist, and the wanted bits in Verilator, which masks the index. `make test-netlist` synthesizes each block with the parameters of its test and runs the test on the gates ([`dv/common/netlist.py`](../dv/common/netlist.py)).
+
+| Command | |
+|---|---|
+| `make test-netlist` | The short list `NETLIST_TESTS` of the Makefile (20 runs, about 30 minutes with other jobs on the machine; the slowest are the TL blocks and the flit CRC / FEC, 3.5 to 4 minutes each) |
+| `make test-netlist TEST="dv/test/mac_blocks/test_rx64.py"` | Any other block test |
+| `make test-netlist NETLIST=x` | Random constants in place of every X that the source can produce (index outside a vector, value not assigned): a block that uses one fails |
+
+| Limit | |
+|---|---|
+| Blocks | Up to about one Lane-wide data path at x4. Yosys needs more than 4 GB of memory for `p6_tl_rx` (`test_tl_rx`, `test_rx_overtake`) and more than 5 GB for `p6_rx_hs` at x16; `p6_core`, `p6_link` are far too large |
+| Checks inside the RTL (`P6_CHECKS`) | Not in the netlist; the test itself must see the error |
+| Signals inside the block | A test may read signals that its source names. Everything else is gone or renamed |
+| Not in `make test`, not in CI | Run it after a change of data path or index logic |
 
 ## 5. Coverage
 
@@ -131,7 +151,7 @@ Every push runs `.github/workflows/ci.yml` on GitHub Actions (Ubuntu 24.04), as 
 | Job | Steps |
 |---|---|
 | `check` | `make gen-check` (generated files up to date; every P0 to P2 requirement has a decision), `make lint`, `make formal` |
-| `tests` (nine parallel jobs) | `make test` (spec-vector tests skipped) in parts: `dv/test/mac`, `dv/test/vip`, `dv/test/link`, `dv/test/core` (power management, the rest of 64 GT/s, the others), `dv/test/phy` (the two-PHY bench, the others), and everything else |
+| `tests` (eleven parallel jobs) | `make test` (spec-vector tests skipped) in parts: `dv/test/mac`, `dv/test/vip`, `dv/test/link`, `dv/test/core` (power management, the rest of 64 GT/s, the others), `dv/test/phy` (the two-PHY bench with the Python and with the C firmware, the others), `dv/test/full` (x1; x4 takes too long and runs only locally), and everything else |
 | `synthesis` (three parallel jobs) | `make syn PART=blocks`, `PART=link`, `PART=core`: together every unit of `make syn` |
 
 On failure, `build/` is uploaded as a CI artifact (logs, waveforms if enabled).

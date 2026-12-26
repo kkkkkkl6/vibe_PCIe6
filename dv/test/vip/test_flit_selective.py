@@ -193,10 +193,17 @@ def test_replay_num(kind, rate64):
         n += 1
         for _ in range(40):                 # the replay, and the end of the Nak Ignore Window
             f.next_tx_flit()
-        f._rx_acknak(kind, 3)
+            if f.recovery_req:
+                break                       # the Port must enter Recovery (Rule 2): it sends no further flit here
+        else:
+            f._rx_acknak(kind, 3)
         assert n < 20
     assert f.stats["replays"] == want and f.stats["rollovers"] == 1, f.stats
     assert f.FLIT_REPLAY_NUM == 0
+    # Rule 2 does not clear REPLAY_SCHEDULED, other than Rules 0 and 1: the replay is still due, and is the next thing sent
+    assert f.REPLAY_SCHEDULED
+    sent = [f.next_tx_flit() for _ in range(6)]
+    assert f.stats["replays"] == want + 1 and not f.REPLAY_SCHEDULED and sent
 
 
 @pytest.mark.parametrize("rate64", [False, True])

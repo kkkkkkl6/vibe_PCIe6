@@ -11,8 +11,11 @@ Checked, in order:
   * EIEOS, SDS and SKP events; SKP Ordered Sets of 24, 32, 40, 48 and 56 bytes (§4.2.8.3); Ordered
     Sets with up to 3 wrong bytes in an 8-byte chunk still recognized (5 of 8, §4.2.3.1.5)
   * Data Stream: SDS + SKP start it; every data word decoded; an Ordered Set slot after exactly
-    os_flits flits; an EIEOS in a slot ends the stream; data in a slot is a Framing Error that ends it
+    os_flits flits; an EIEOS in a slot ends the stream; data in a slot is a Framing Error that ends it;
+    so is a SKP that ends at its longest without SKP_END (§4.2.3.2); outside a Data Stream it is not
   * TS ignored after recover_i until the next EIEOS
+  * in Recovery.RcvrLock (shift_ok_i) no Data Stream starts: the partner may still finish an L0p width change on this Lane,
+    and its stream then has the slots of another width. SKP and EIEOS in it are found, and the TS after the EIEOS are right
   * the deskew marker on the first word after an EIEOS or a group of EIEOS, SKP not counted
 """
 
@@ -97,14 +100,19 @@ class Stim:
             body = bytes(x & mask for x in sym[8 * h + 1:8 * h + 7])
             self.exp.append(("ts", {"ts1": 1, "ts2": 2, "ts0": 3}[kind], body))
 
-    def skp(self, nchunks: int = 3, errors: int = 0):
+    def skp(self, nchunks: int = 3, errors: int = 0, no_end: bool = False, framing: bool = False):
         n0 = len(self.tx.levels)
         for x in skp_bytes(nchunks, self.tx):
             self.tx._sym(x, pam4.Kind.RAW_HOLD)
         self.tx.parity = 0
         if errors:
             self.corrupt(n0, errors)
+        if no_end:                                   # 4 of the 8 bytes of SKP_END wrong
+            for k in self.rng.sample(range(8), 4):
+                self.tx.levels[n0 + 4 * (8 * nchunks + k)] ^= 1
         self.rx.hold(self._take(n0))
+        if framing:
+            self.exp.append(("framing",))
         self.exp.append(("skp",))
 
     def sds(self):
@@ -124,6 +132,12 @@ class Stim:
             assert got == data
             for w in range(self.flit_words):
                 self.exp.append(("data", data[8 * w:8 * w + 8]))
+
+    def late_flits(self, n: int):
+        """Flits that the Receiver must not take: nothing is expected."""
+        n0 = len(self.tx.levels)
+        self.tx.send_data(self.rng.randbytes(8 * self.flit_words * n))
+        self.rx.data(self._take(n0))
 
     def data_in_slot(self):
         """Data where the Ordered Set slot is: a Framing Error, the stream ends (§4.2.3.2)."""
@@ -147,6 +161,8 @@ def build(cfg) -> tuple[list[int], list[tuple], list[tuple[int, str]], int]:
     for n in (1, 2, 3, 4, 5):
         st.skp(nchunks=n, errors=n % 4)          # 24..56 bytes, up to 3 wrong bytes in the first chunk
         st.ts("ts1")                             # decoded right only if the SKP was parsed right
+    st.skp(nchunks=5, no_end=True)               # outside a Data Stream: it ends at 56 bytes, no error
+    st.ts("ts1")
     for k in range(4):                           # an EIEOSQ of four (§4.2.5.3), one marker after it
         st.eieos()
     for k in range(20):
@@ -176,6 +192,33 @@ def build(cfg) -> tuple[list[int], list[tuple], list[tuple[int, str]], int]:
         st.ts("ts1", ignored=True)
     st.eieos()
     for k in range(4):
+        st.ts("ts1")
+    st.marks.append((len(st.tx.levels), "rcvrcfg"))
+    # Recovery again; the partner has not seen it yet and starts its stream on this Lane (L0p), for fewer words than a slot of
+    # slot_words_i, with a SKP on the way
+    st.marks.append((len(st.tx.levels), "recover"))
+    st.ts("ts1", ignored=True)
+    st.ts("ts1", ignored=True)
+    st.sds()
+    st.skp()
+    st.late_flits(5)
+    st.skp(nchunks=4)
+    st.late_flits(3)
+    st.eieos()
+    for k in range(4):
+        st.ts("ts1")
+    st.marks.append((len(st.tx.levels), "rcvrcfg"))
+    for k in range(2):
+        st.ts("ts2")
+    # a third one: the longest and the shortest SKP in a slot go on, one without SKP_END is a Framing Error
+    st.sds()
+    st.skp()
+    for n in (5, 1):
+        st.flits(st.os_flits)
+        st.skp(nchunks=n)
+    st.flits(st.os_flits)
+    st.skp(nchunks=5, no_end=True, framing=True)
+    for k in range(2):
         st.ts("ts1")
     # realignment: a few extra UIs arrive (the Lane slips), then an EIEOS at the new offset (shift_ok_i);
     # the words around the slip are garbage, only the TS after it are compared exactly
@@ -210,7 +253,7 @@ async def rx64(dut):
     dut.precode_i.value = int(cfg["precode"])
     dut.seed_i.value = Lfsr128b(cfg["lane"]).seed
     dut.slot_words_i.value = cfg["os_flits"] * cfg["flit_words"]
-    dut.shift_ok_i.value = 1
+    dut.shift_ok_i.value = 0
     dut.recover_i.value = 0
     await FallingEdge(dut.clk)
     dut.rst_n.value = 1
@@ -221,6 +264,9 @@ async def rx64(dut):
         dut.word_i.value = x
         # recover_i: the LTSSM enters Recovery when the second stream ends (a few words later)
         dut.recover_i.value = int(any(w == r + 2 for r in recover_at))
+        for i, a in marks:                                  # shift_ok_i: Recovery.RcvrLock
+            if w == i // 32 + (3 if a == "recover" else 0):
+                dut.shift_ok_i.value = int(a != "rcvrcfg")
         await Timer(100, unit="ps")
         if int(dut.out_valid_o.value) and int(dut.out_marker_o.value):
             got.append((w, ("marker",)))

@@ -8,6 +8,7 @@ module p6_phy_eye8 (
     output logic        [2:0][ 9:0] up_o,
     output logic        [2:0][ 9:0] down_o,
     output logic        [16:0]      sq_o,
+    output logic signed [10:0]      sum_o,
     output logic        [ 3:0]      near_o
 );
 
@@ -38,6 +39,7 @@ module p6_phy_eye8 (
     up_o   = '1;
     down_o = '1;
     sq_o   = '0;
+    sum_o  = '0;
     near_o = '0;
     d = '0;
     gap = '0;
@@ -54,7 +56,18 @@ module p6_phy_eye8 (
       end
       if (close < 10'(off_i)) near_o = near_o + 1'b1;
       sq_o = sq_o + 17'(sq[n]);
+      sum_o = sum_o + 11'($signed(es[n]));
     end
   end
+
+`ifdef FORMAL
+  // --- Formal properties (dv/formal/p6_phy_eye_mon.sby, task eye8): the ranges p6_phy_eye_mon counts on ---
+  always_comb begin
+    for (int n = 0; n < 8; n++) assert (sq[n] <= 16'd16129);                       // 127 * 127
+    assert (sq_o <= 17'd129032);                                                   // 8 of them
+    assert ($signed(sum_o) <= 11'sd1016 && $signed(sum_o) >= -11'sd1016);
+    assert (near_o <= 4'd8);
+  end
+`endif
 
 endmodule

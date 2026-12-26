@@ -1,0 +1,32 @@
+# Acknowledgments of the PHY to the MAC (p6_phy_ctrl, p6_phy_pipe_regs with p6_msgbus, p6_phy_events), PCLK only, with free
+# answers of the firmware: every RxEqTraining and RxEqEval gets exactly one, whatever comes together; after a change of
+# PowerDown or RxStandby it is ready in the clock after abort_o; PhyStatus for a new PowerDown comes only when the MAC has all
+# of them; the bus always becomes free, so PhyStatus always comes, if the MAC sends its write_ack. Proof by k-induction;
+# pw2: the same with POWER_WAIT = 2, the smallest value that works.
+[tasks]
+prove
+pw2
+cover
+
+[options]
+~cover: mode prove
+~cover: depth 6
+cover: mode cover
+cover: depth 20
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+~pw2: read_slang -D FORMAL -D ACK_TOP p6_msgbus.sv p6_phy_preset_rom.sv p6_phy_pipe_regs.sv p6_phy_events.sv p6_phy_ctrl.sv p6_phy_ack.sv --top p6_phy_ack
+pw2: read_slang -D FORMAL -D ACK_TOP -G POWER_WAIT=2 p6_msgbus.sv p6_phy_preset_rom.sv p6_phy_pipe_regs.sv p6_phy_events.sv p6_phy_ctrl.sv p6_phy_ack.sv --top p6_phy_ack
+prep -top p6_phy_ack
+
+[files]
+p6_phy_ack.sv
+../../rtl/ctrl/mac/p6_msgbus.sv
+../../phy/rtl/pipe/p6_phy_preset_rom.sv
+../../phy/rtl/pipe/p6_phy_pipe_regs.sv
+../../phy/rtl/csr/p6_phy_events.sv
+../../phy/rtl/ctrl/p6_phy_ctrl.sv

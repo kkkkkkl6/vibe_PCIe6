@@ -15,7 +15,7 @@ from systemrdl.node import RegNode
 
 from dv.common.runner import REPO_ROOT
 
-SIGNED = {"d1", "beta", "integ", "t0", "t1", "t2", "t3"}
+SIGNED = {"d1", "beta", "integ", "offset", "err", "t0", "t1", "t2", "t3"}
 
 
 @lru_cache(maxsize=1)

@@ -3,7 +3,11 @@
 (multiples of 8 symbols) and garbage before the first COM, fed in 8-symbol words with random gaps.
 Expected: Ordered Sets at symbol 0, SKP Ordered Sets removed, skp_o on the first word after one,
 stamp_o = arrival time of the word's last symbol (stamp_i is the time of symbol 0 of each input
-word, in symbol times mod 128; lane deskew compares these times)."""
+word, in symbol times mod 128; lane deskew compares these times).
+symalign_stream: in a Data Stream (stream_i = 1) single symbols of the data are COM, SKP or another K symbol (one flipped
+bit): they stay where they are (§4.2.1.1.3). SKP Ordered Sets are removed as before, and TS1 that start anywhere in the data
+(partner goes to Recovery) are aligned from the second one on. moved_o comes once then, if they do not start at symbol 0 of a
+word, and never before."""
 
 from __future__ import annotations
 
@@ -101,6 +105,66 @@ async def symalign_random(dut):
         assert got[k] == expect[k], f"word {k}: got {got[k]}, expected {expect[k]}"
 
 
+@cocotb.test()
+async def symalign_stream(dut):
+    rng = random.Random(cocotb.RANDOM_SEED + 1)
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    dut.rst_n.value = 0
+    dut.flush_i.value = 0
+    dut.valid_i.value = 0
+    dut.stream_i.value = 1
+    await ClockCycles(dut.clk, 3)
+    false_com = 0
+    for _ in range(200):
+        dut.rst_n.value = 0
+        await ClockCycles(dut.clk, 2)
+        dut.rst_n.value = 1
+        # as at the start of a stream: aligned, by a SKP Ordered Set
+        syms, words = [COM, SKP, SKP, SKP], []
+        for f in range(4):
+            flit = [rng.randrange(256) for _ in range(64)]
+            if rng.random() < 0.7:
+                # not symbol 0 (a SKP there is the same as a longer SKP Ordered Set) and not two COMs 16 symbols apart
+                pos = rng.randrange(1, 48)
+                flit[pos] = rng.choice([COM, COM, COM, SKP, PAD])
+                false_com += flit[pos] == COM and pos % 8 != 0
+            words += [(tuple(flit[i:i + 8]), i == 0 and (f in (0, 2))) for i in range(0, 64, 8)]
+            syms += flit
+            if f == 1:
+                syms += [COM] + [SKP] * rng.randint(1, 5)
+        n_data = len(words)
+        cut = rng.randrange(0, 40)
+        syms += [rng.randrange(256) for _ in range(cut)]
+        ts = [COM, 3, 1] + [rng.randrange(256) for _ in range(5)] + [0x4A] * 8
+        syms += ts * 4
+        syms += [0] * 16
+        got, moved = [], []
+
+        async def collect():
+            while True:
+                await RisingEdge(dut.clk)
+                if int(dut.moved_o.value):
+                    moved.append(len(got))
+                if int(dut.valid_o.value):
+                    got.append((_unpack(int(dut.syms_o.value)), bool(int(dut.skp_o.value))))
+                assert not int(dut.overflow_o.value), "buffer overflow"
+
+        task = cocotb.start_soon(collect())
+        for i in range(0, len(syms) - 7, 8):
+            await FallingEdge(dut.clk)
+            dut.valid_i.value = 1
+            dut.syms_i.value = _pack(syms[i:i + 8])
+            await FallingEdge(dut.clk)
+            dut.valid_i.value = 0
+        await ClockCycles(dut.clk, 10)
+        task.cancel()
+        assert got[:n_data] == words, next((k, g, w) for k, (g, w) in enumerate(zip(got, words)) if g != w)
+        n_ts = sum(g[0] == tuple(ts[:8]) and h[0] == tuple(ts[8:]) for g, h in zip(got[n_data:], got[n_data + 1:]))
+        assert len(moved) == (cut % 8 != 0) and min(moved, default=n_data) >= n_data, f"moved_o after {moved} words, {cut} symbols"
+        assert n_ts >= 3, f"{n_ts} of 4 TS1 seen after {n_data} data words"
+    assert false_com > 100, false_com
+
+
 def test_symalign():
     run_cocotb(filelist="dv/test/symalign/tb.f", toplevel="p6_rx_symalign",
-               test_module="dv.test.symalign.test_symalign", expect_tests=1)
+               test_module="dv.test.symalign.test_symalign", expect_tests=2)

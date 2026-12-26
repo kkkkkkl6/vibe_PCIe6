@@ -43,11 +43,15 @@ module tb_phy_pair (
     input  real         noise_i,
     input  real         rj_i,
     input  real         dj_i,
+    input  real         adc_off0_i,          // offset of the ADC of each end, volts
+    input  real         adc_off1_i,
     input  logic [ 1:0] receiver_i,          // a receiver at the far end of the transmitter of end e
     output logic [ 1:0] rx_dsp_clk_o
 );
 
-  real ppm[2];
+  real ppm[2], adc_off[2];
+  assign adc_off[0] = adc_off0_i;
+  assign adc_off[1] = adc_off1_i;
   assign ppm[0] = ppm0_i;
   assign ppm[1] = ppm1_i;
 
@@ -106,6 +110,7 @@ module tb_phy_pair (
         .far_same_i       (rate[e] == rate[1-e] && run == 2'b11),
         .far_ppm_i        (ppm[1-e]),
         .ctle_o           (ctle[e]),
+        .adc_off_i        (adc_off[e]),
         .receiver_i       (receiver_i[e])
     );
 

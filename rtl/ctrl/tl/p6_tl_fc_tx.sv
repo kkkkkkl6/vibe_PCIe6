@@ -252,6 +252,83 @@ module p6_tl_fc_tx
     end
     if (rst_n && !inited_q) assert (ok_o == '0);
   end
+
+`ifdef FORMAL
+  // ---- the gate is exact: it opens whenever the credits are there, for the TLP at the head and for the largest one.
+  // f_use: credits of the last block of 4 not used yet (§2.6.1.2: a TLP first uses them); f_avail: credits given and
+  // not
+  // charged
+  logic [5:0][15:0] f_used, f_avail;               // f_used: credits needed by all TLPs sent
+  logic [5:0] f_ok, f_okm;
+  logic f_err;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) f_used <= '0;
+    else if (clear_i || (init_i && !inited_q)) f_used <= '0;
+    else if (inited_q && consume_i) begin
+      for (int p = 0; p < 2; p++) begin
+        automatic int i = 2 * consume_class_i + p;
+        if (!inf_q[i]) f_used[i] <= f_used[i] + (p == 0 ? 16'd1 : 16'(need_d_i[consume_class_i]));
+      end
+    end
+  end
+  logic [5:0][15:0] f_nd, f_nm;                    // needed by the head TLP; by the largest one
+  always_comb begin
+    for (int i = 0; i < 6; i++) begin
+      f_nd[i] = i[0] ? 16'(need_d_i[i/2]) : 16'd1;
+      f_nm[i] = !i[0] ? 16'd1 : i == 3 ? 16'd0 : 16'(max_d_i);
+      f_avail[i] = (limit_q[i] - cons_q[i]) & fmask(i[0], scale_q[i]);
+      // whole blocks of 4 are charged for what the open block does not cover
+      f_ok[i]  = inf_q[i] || f_nd[i] <= 16'(rem_q[i]) || ((f_nd[i] - 16'(rem_q[i]) + 16'd3) & ~16'd3) <= f_avail[i];
+      f_okm[i] = inf_q[i] || f_nm[i] <= 16'(rem_q[i]) || ((f_nm[i] - 16'(rem_q[i]) + 16'd3) & ~16'd3) <= f_avail[i];
+    end
+    if (rst_n && inited_q) begin
+      for (int i = 0; i < 6; i++) if (!inf_q[i]) assert (16'(f_chg[i]) - f_used[i] == 16'(rem_q[i]));
+      for (int c = 0; c < 3; c++) assert (ok_o[c] == (f_ok[2*c] && f_ok[2*c+1]));
+      assert (max_ok_o == &f_okm);
+    end
+    if (rst_n) assert (inited_o == inited_q && (inited_q || !max_ok_o));
+  end
+  // the limit is the value last received for this type (§2.6.1.2); a wrong scale is an error and changes nothing
+  logic [2:0] f_t;                                 // one of the six types, chosen freely
+  logic [15:0] f_lim;
+  logic f_shared, f_scale;
+  logic [1:0] init_s_h, init_s_d;                  // scales of the type of the update
+  always_ff @(posedge clk) f_t <= f_t;
+  always_comb begin
+    assume (f_t < 3'd6);
+    f_shared = upd_valid_i && upd_i.shared && upd_i.fc_kind inside {4'h8, 4'h9, 4'hA};
+    f_scale = upd_i.hdr_scale == init_s_h && upd_i.data_scale == init_s_d;
+  end
+  assign init_s_h = scale_q[2*upd_i.fc_kind[1:0]];
+  assign init_s_d = scale_q[2*upd_i.fc_kind[1:0]+1];
+  // Table 3-3: 1, 4 or 16 credits
+  function automatic logic [15:0] f_val(input logic [11:0] v, input logic [1:0] sc);
+    f_val = sc == 2'd3 ? {v, 4'd0} : sc == 2'd2 ? {2'd0, v, 2'd0} : {4'd0, v};
+  endfunction
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_lim <= '0;
+      f_err <= 1'b0;
+    end else begin
+      f_err <= inited_q && !clear_i && f_shared && !f_scale;
+      if (!clear_i && init_i && !inited_q)
+        f_lim <= f_t[0] ? f_val(init_fc_i[f_t/2].data_fc, init_fc_i[f_t/2].data_scale)
+                        : f_val(12'(init_fc_i[f_t/2].hdr_fc), init_fc_i[f_t/2].hdr_scale);
+      else if (inited_q && !clear_i && !inf_q[f_t]) begin
+        if (opt_valid_i && f_t < 3'd3)
+          f_lim <= f_val(f_t == 3'd0 ? 12'(opt_i.shared_p_hdr_fc) : f_t == 3'd1 ? 12'(opt_i.shared_p_data_fc)
+                                                                               : 12'(opt_i.shared_np_hdr_fc),
+                                                                                   scale_q[f_t]);
+        else if (f_shared && f_scale && 3'(upd_i.fc_kind[1:0]) == f_t / 2)
+          f_lim <= f_val(f_t[0] ? upd_i.data_fc : 12'(upd_i.hdr_fc), scale_q[f_t]);
+      end
+    end
+  end
+  always_comb begin
+    if (rst_n && inited_q && !inf_q[f_t]) assert (limit_q[f_t] == f_lim);
+    if (rst_n && f_err) assert (fc_err_o);
+  end
+`endif
 `endif
 
 endmodule

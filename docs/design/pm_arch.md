@@ -103,11 +103,12 @@ The Lane receivers count Data Blocks (32 GT/s) or words (64 GT/s) to the next sl
 | `test_link_dll`, cases `*_l0p` | Link core with the VIP at 32 and 64 GT/s, both port types, x4 and x16: 10 to 14 width changes each, asked for by either end or both at once, while flits go both ways; every flit once and in order, no Recovery, no Nak. `x4_32g_l0p`, `x4_64g_l0p` also: lost DLLPs, priority, reserved values, wrong Lanes, no training, Recovery at a smaller width |
 | `test_core`, case `x4_64g_l0p` | Requests of software, application and Root Port under traffic; Hardware Autonomous Width Disable; L0p Enable; L1 from x1; an L0p Request that arrives just when L1 is being entered |
 | `test_tx_l0p` | `p6_tx32` and `p6_tx64` alone, 4 Lanes: 14 random width changes per run, training over up to 6 Ordered Set slots. Every Lane is decoded: complete EIEOSQ, at most 32 TS between them, SDS right before a SKP, idle Lanes idle, every flit striped over the present width |
+| `test_l0p_nego` | `p6_l0p` alone, both port types, DLLP by DLLP: every race of two requests (widths, priorities), Ack / Nak / no answer, answers for another width, 2 µs repetition and three tries, 1 µs between changes, an EIOS as the Ack, reserved values, who starts the training |
 | `test_l0p` | The VIP against itself, x2 to x16 |
-| `dv/formal/p6_l0p.sby` | Lanes change only after an agreement, one direction at a time; the end that did not ask waits for the other one's signal; at least 16 TS2 before the SDS |
+| `dv/formal/p6_l0p.sby` | Lanes change only after an agreement, one direction at a time; the end that did not ask waits for the other one's signal; at least 16 TS2 before the SDS; a request in the idle state is always answered, Ack or Nak by the rules of §4.2.6.7; two requests at once: the winner of §4.2.6.7; own requests end with `ack_o`; the training of lanes ends after 24 ms at the latest |
 | `dv/formal/p6_rx_deskew.sby`, task `l0p` | 4 Lanes: the Lanes in use are always logical 0 to width − 1; a Lane joins with its first Data Stream word; no word of it is lost without an error |
 | `dv/formal/p6_tx32.sby`, `p6_tx64.sby` | Unit sequencing with width changes |
-| `dv/formal/p6_pm.sby` | New TLPs are blocked during a negotiation; L1 and L2 only after the acknowledged request; L2 only after PME_TO_Ack |
+| `dv/formal/p6_pm.sby` | New TLPs are blocked during a negotiation; L1 and L2 only after the acknowledged request; L2 only after PME_TO_Ack; a negotiation starts exactly when one is due, with the DLLP of its level; ASPM L1 is not asked for again within 10 µs of a Nak; a TLP or message wakes L1, never L2 |
 | `dv/vip/link/pm.py` | The Downstream Port. Reports a new Payload Flit during a negotiation, a request that software did not allow, and one too soon after a Nak |
 
 ## 8. Gaps

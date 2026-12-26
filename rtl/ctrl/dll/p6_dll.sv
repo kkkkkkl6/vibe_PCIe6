@@ -221,6 +221,77 @@ module p6_dll
       endcase
     end
   end
+
+  // ---- every step is taken when its condition holds (a machine that stands still does not pass), and what is received
+  // and sent has the right contents
+  logic [2:0] f_idx, f_k;                 // f_k: one of the six InitFC values, chosen freely
+  logic f_take, f_got, f_feat;
+  logic [31:0] f_fc;                      // the last InitFC for it in FC_INIT1
+  logic [22:0] f_feature;                 // the first Feature DLLP
+  always_ff @(posedge clk) begin
+    f_k    <= f_k;
+    f_idx  <= idx_q;
+    f_take <= dllp_take_i;
+  end
+  always_comb assume (f_k < 3'd6);
+  logic f_init, f_mine;                   // an InitFC1 / InitFC2 is received; it is the one for f_k
+  assign f_init = rx_dllp_valid_i && rx_dllp_i[31:28] inside {4'h4, 4'h5, 4'h6, 4'hC, 4'hD, 4'hE};      // Table 3-4
+  assign f_mine = f_init && {1'b0, rx_dllp_i[29:28]} == (f_k >= 3'd3 ? f_k - 3'd3 : f_k)
+      && rx_dllp_i[27] == (f_k >= 3'd3);
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_fc      <= '0;
+      f_got     <= 1'b0;
+      f_feat    <= 1'b0;
+      f_feature <= '0;
+    end else begin
+      if (link_up_i && st_q == S_INIT1 && f_mine) f_fc <= rx_dllp_i;
+      f_got <= link_up_i && (f_got || (st_q == S_INIT1 && f_mine));
+      if (!link_up_i) {f_feat, f_feature} <= '0;
+      else if (st_q == S_FEATURE && rx_dllp_valid_i && rx_dllp_i[31:24] == DLLP_TYPE_DL_FEATURE && !f_feat)
+        {f_feat, f_feature} <= {1'b1, rx_dllp_i[22:0]};
+    end
+  end
+  dllp_fc_t f_tx;
+  assign f_tx = dllp_o;
+  always_comb begin
+    if (rst_n && f_past && f_rst && f_link) begin
+      case (f_st)
+        S_INACTIVE: assert (st_q == S_FEATURE);
+        S_FEATURE:  assert ((st_q == S_INIT1) == f_feat_exit);
+        S_INIT1:    assert ((st_q == S_INIT2) == f_fi1);
+        S_INIT2:    assert ((st_q == S_ACTIVE) == f_fi2);
+        default:    assert (st_q == S_ACTIVE);
+      endcase
+      // the DLLPs of a state are sent in turn (§3.4.1)
+      if (st_q == f_st) assert (idx_q == (!f_take ? f_idx : f_idx == 3'd5 ? 3'd0 : f_idx + 3'd1));
+    end
+    if (rst_n && f_past) begin
+      // received values: the InitFC values of FC_INIT1, the features of the first Feature DLLP, UpdateFC only in
+      // DL_Active
+      assert (remote_fc_o[f_k] == f_fc && got_q[f_k] == f_got);
+      if (dl_up_o) assert (f_got);
+      assert (remote_feature_valid_o == f_feat && remote_feature_o == f_feature);
+      assert (rx_upd_valid_o == (rx_dllp_valid_i && dl_active_o && rx_dllp_i[31:28] inside {4'h8, 4'h9, 4'hA}));
+      assert (rx_upd_o == rx_dllp_i);
+      assert (dl_state_o == st_q && dl_active_o == (st_q == S_ACTIVE) && dl_up_o == (st_q inside {S_INIT2, S_ACTIVE}));
+      // sent values: dedicated credits 0, shared ones as configured; UpdateFC with CREDITS_ALLOCATED
+      if (st_q inside {S_INIT1, S_INIT2, S_ACTIVE}) assert (f_tx.vc == '0 && f_tx.hdr_scale == 2'd1
+          && f_tx.data_scale == 2'd1);
+      if (st_q inside {S_INIT1, S_INIT2}) begin
+        case (idx_q)
+          3'd3:    assert (f_tx.hdr_fc == SHARED_P_HDR && f_tx.data_fc == SHARED_P_DATA);
+          3'd4:    assert (f_tx.hdr_fc == SHARED_NP_HDR && f_tx.data_fc == SHARED_NP_DATA);
+          3'd5:    assert (f_tx.hdr_fc == SHARED_CPL_HDR && f_tx.data_fc == SHARED_CPL_DATA);
+          default: assert (f_tx.hdr_fc == '0 && f_tx.data_fc == '0);
+        endcase
+      end
+      if (st_q == S_ACTIVE) begin
+        assert (f_tx.shared && f_tx.hdr_fc == fc_alloc_h_i[idx_q%3] && f_tx.data_fc == fc_alloc_d_i[idx_q%3]);
+      end
+      if (st_q == S_FEATURE) assert (dllp_o[22:0] == 23'(FEATURE_SUPPORT));
+    end
+  end
 `endif
 
 endmodule

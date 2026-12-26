@@ -1,19 +1,27 @@
-# Async FIFO: with any ratio of the two clocks, it never overflows or underflows, and each side's
-# synchronized view of the other pointer is never ahead of reality. Proof by k-induction.
+# Async FIFO: with any ratio of the two clocks and any order in which the two resets end, it never overflows or
+# underflows, each side's synchronized view of the other pointer is never ahead of reality, and every word is read once,
+# unchanged, in order. Proof by k-induction; the cover task shows full, empty again, and a reset in between.
 [tasks]
 prove
+depth8
+cover
 
 [options]
 prove: mode prove
 prove: depth 20
+depth8: mode prove
+depth8: depth 20
+cover: mode cover
+cover: depth 40
 multiclock on
 
 [engines]
 smtbmc bitwuzla
 
 [script]
-read -formal p6_sync_2ff.sv p6_fifo_async.sv
-chparam -set WIDTH 2 -set DEPTH 4 p6_fifo_async
+read -formal -DP6_COVER p6_sync_2ff.sv p6_fifo_async.sv
+~depth8: chparam -set WIDTH 2 -set DEPTH 4 p6_fifo_async
+depth8: chparam -set WIDTH 2 -set DEPTH 8 p6_fifo_async
 prep -top p6_fifo_async
 
 [files]

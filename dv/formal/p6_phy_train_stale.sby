@@ -1,0 +1,34 @@
+# The answer to a receiver training that the MAC has ended (abort_i) while it was on its way does not end the next
+# training (issue FV-1). Fewer than 4096 trainings may start in the meantime (the number has 12 bits, see
+# p6_phy_cmd_path.sv). Proof by k-induction; the cover task reaches such an answer.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 34
+cover: mode cover
+cover: depth 90
+multiclock on
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+read -formal -DSTALE_ANSWER p6_sync_2ff.sv p6_phy_snapshot.sv p6_phy_cmd.sv p6_phy_events.sv p6_phy_cmd_path.sv
+chparam -set TRAIN 1 p6_phy_cmd_path
+hierarchy -top p6_phy_cmd_path
+proc
+flatten
+connect -nounset -set f_hold1 \u_to_pclk.hold_q
+connect -nounset -set f_hold2 \u_from_pclk.hold_q
+connect -nounset -set f_wait \u_cmd.wait_q
+prep -top p6_phy_cmd_path
+
+[files]
+p6_phy_cmd_path.sv
+../../rtl/ctrl/common/p6_sync_2ff.sv
+../../phy/rtl/csr/p6_phy_snapshot.sv
+../../phy/rtl/csr/p6_phy_cmd.sv
+../../phy/rtl/csr/p6_phy_events.sv

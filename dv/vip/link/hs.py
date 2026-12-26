@@ -298,6 +298,7 @@ class HsTx:
         self.order = sorted(lanes, key=lambda i: logical[i])
         self.act = list(self.order)
         self.down: int | None = None       # smaller width, from the next slot on
+        self.damage = None                 # tests: (kind, lane, bits or levels sent, where this unit starts), changes them
         self.side_ts = None                # -> {lane: TrainingSet} for the side lanes
         self._side_off()
 
@@ -367,8 +368,15 @@ class HsTx:
         self.ts_count, self.eieos_due = 0, False
         self.ts_run = 0
 
+    def _hurt(self, kind: str, start: dict[int, int]) -> None:
+        if self.damage is not None and self.stream:
+            for i in self.act:
+                self.damage(kind, i, self.out[i], start[i])
+
     def _skp(self, control: bool = False) -> None:
+        start = {i: len(self.out[i]) for i in self.act}
         self._all(lambda t, i: t.send_skp(control) if self.rate == R32G else t.send_skp(self.ts0))
+        self._hurt("SKP", start)
         self.blocks = 0
 
     def _unit(self, want: tuple) -> bool:
@@ -455,7 +463,9 @@ class HsTx:
     def _flit(self, make_flit) -> bool:
         f = make_flit()
         w = len(self.act)
+        start = {i: len(self.out[i]) for i in self.act}
         self._all(lambda t, i: t.send_data(f[self.logical[i]::w]))
+        self._hurt("FLIT", start)
         self.flits += 1
         if self.side and self.side_sync:
             self._fill_side()

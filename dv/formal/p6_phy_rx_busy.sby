@@ -1,0 +1,48 @@
+# How often a command of the firmware arrives when the receiver is reset alone (issue FV-2), for a single command: once, and at
+# most once more for each such reset; after busy (open_o) went back to 0 it never comes back. The proof that it is never lost is
+# in p6_phy_rx_cmd.sby. Proof by k-induction.
+[tasks]
+prove
+
+[options]
+prove: mode prove
+prove: depth 24
+multiclock on
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+read -formal p6_sync_2ff.sv p6_phy_snapshot.sv p6_phy_cmd.sv p6_phy_rx_link.sv
+read -formal -DONE_COMMAND p6_phy_rx_cmd.sv
+hierarchy -top p6_phy_rx_cmd
+proc
+flatten
+connect -nounset -set f_flip3 \u_link.flip
+connect -nounset -set f_echo3 \u_link.echo
+connect -nounset -set f_frx3 \u_link.flip_rx
+connect -nounset -set f_seen3 \u_link.seen_q
+connect -nounset -set up \u_link.up
+connect -nounset -set set_new \u_link.set_new
+connect -nounset -set first_q \u_link.first_q
+connect -nounset -set f_wait3 \u_link.u_cmd.wait_q
+connect -nounset -set f_echoq3 \u_link.u_cmd.echo_q
+connect -nounset -set f_hold1w \u_link.u_to_rx.hold_q
+connect -nounset -set f_hold2w \u_link.u_from_rx.hold_q
+connect -nounset -set f_req \u_link.u_from_rx.req_q
+connect -nounset -set f_req_dst \u_link.u_from_rx.req_dst
+connect -nounset -set f_ack \u_link.u_from_rx.ack_q
+connect -nounset -set f_ack_src \u_link.u_from_rx.ack_src
+connect -nounset -set f_old1 \u_link.u_to_rx.f_old
+connect -nounset -set f_none1 \u_link.u_to_rx.f_none
+connect -nounset -set f_ring1 \u_link.u_to_rx.f_ring
+connect -nounset -set f_alone1 \u_link.u_to_rx.f_alone_q
+connect -nounset -set f_alone2 \u_link.u_from_rx.f_alone_q
+prep -top p6_phy_rx_cmd
+
+[files]
+p6_phy_rx_cmd.sv
+../../rtl/ctrl/common/p6_sync_2ff.sv
+../../phy/rtl/csr/p6_phy_snapshot.sv
+../../phy/rtl/csr/p6_phy_cmd.sv
+../../phy/rtl/csr/p6_phy_rx_link.sv

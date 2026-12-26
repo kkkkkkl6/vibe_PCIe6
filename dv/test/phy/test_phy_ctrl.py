@@ -5,7 +5,9 @@
                then one clock long per command; PclkChangeOk ends with PhyStatus; PCLK changes only between PclkChangeOk
                and PclkChangeAck, with the data path in reset; FS and LF of the new rate come before PhyStatus
   phy_alone    sequences this controller never makes: calibration done in the clock it starts, Rate and PowerDown changed in
-               the same clock (Rate goes first, §8.4.1), a new Rate while PclkChangeAck of the last one is still 1
+               the same clock (Rate goes first, §8.4.1), a new Rate while PclkChangeAck of the last one is still 1;
+               aborts (Table 6-5): only the Lane whose RxStandby changes, every Lane for PowerDown, and PhyStatus only
+               after the bus has sent the acknowledgment
   bad_commands Rate and PCLK Rate that do not fit, Rate in P0 without RxStandby, PowerDown that does not exist
 """
 
@@ -257,6 +259,25 @@ async def phy_alone(dut):
     await step()
     await until("phy_status_o")                                    # now the power state
     await until("p0_o")
+    for stby in (0xE, 0x6, 0x7, 0x0, 0xF):
+        old = int(dut.rx_standby_i.value)
+        dut.rx_standby_i.value = stby
+        await step()
+        assert int(dut.abort_o.value) == old ^ stby
+        await step()
+        assert int(dut.abort_o.value) == 0
+    for pd, busy in ((3, 30), (0, 0), (2, 12)):
+        dut.power_down_i.value = pd
+        dut.bus_busy_i.value = int(busy > 0)
+        await step()
+        assert int(dut.abort_o.value) == 0xF
+        for _ in range(busy):
+            await step()
+            assert int(dut.abort_o.value) == int(dut.phy_status_o.value) == 0
+        dut.bus_busy_i.value = 0
+        await until("phy_status_o")
+        await step()
+        assert int(dut.phy_status_o.value) == 0
 
 
 def test_phy_ctrl_alone():

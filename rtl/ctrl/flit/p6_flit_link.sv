@@ -421,6 +421,9 @@ module p6_flit_link
       end else if (tx_phase_q == PH_NORMAL && expl && n == 0) begin
         NWA_d = 1'b0;                                            // Flit Discard 2
         if (!idle) ev_perr = 1'b1;
+      end else if (NWA_q && idle) begin
+        // after a Recovery: an IDLE Flit has no number and is no NOP Flit (§4.2.3.4). It tells nothing about the flit
+        // before it; the next flit with a number decides
       end else if (NWA_q) begin                                  // (no Nak is outstanding here)
         NWA_d = 1'b0;
         if (prior) begin
@@ -500,13 +503,13 @@ module p6_flit_link
         // is lost, the receiver cannot see that the numbers jumped back
         start_ok = (tx_phase_d == PH_SEQ) ? CE_d == 0 : ((CN_d == 0 || CN_d > 3'd2) && CE_d != 3'd2);
         if (want && RS_d && !RIP_d && start_ok) begin
-          RS_d = 1'b0;
           off = ssub(TX_REPLAY_d, head_seq_d);
           inbuf = TX_REPLAY_d != 0 && 32'(off) < 32'(cnt_d);
           if (rs_sel_d && !inbuf) begin
-            // the flit was acknowledged in the meantime: nothing to replay
+            RS_d = 1'b0;               // the flit was acknowledged in the meantime: nothing to replay
           end else if (REPLAY_NUM_d < (r64 ? 3'd7 : 3'd6)) begin
             REPLAY_NUM_d = REPLAY_NUM_d + ((r64 || rs_sel_d) ? 3'd1 : 3'd2);
+            RS_d = 1'b0;
             RIP_d = 1'b1;
             rip_sel_d = rs_sel_d;
             rp_d = inbuf ? (AW + 1)'(off) : '0;
@@ -514,7 +517,7 @@ module p6_flit_link
             ev_srep = rs_sel_d;
           end else begin
             REPLAY_NUM_d = REPLAY_NUM_d + (r64 ? 3'd1 : 3'd2);
-            ev_roll = 1'b1;
+            ev_roll = 1'b1;            // Rule 2 leaves REPLAY_SCHEDULED as it is: the replay starts later
           end
         end
         // contents: replay, new Payload Flit, or NOP Flit. No Payload Flit with an implicit number
@@ -875,6 +878,9 @@ module p6_flit_link
     end
   end
 
+  // a flit is not taken in the clock in which the LTSSM enters Configuration.Idle or Recovery.Idle: TS are sent then
+  always_comb assume (!(idle_hs_i && tx_take_i));
+
   // ---- numbers on transmitted flits
   always_comb begin
     if (rst_n && link_up_i && build && tx_phase_d != PH_IDLE) begin
@@ -904,7 +910,9 @@ module p6_flit_link
   always_comb begin
     if (rst_n && f_hs_q) begin
       assert (tx_phase_q == PH_IDLE && !rx_phase_q && !prior_q && CE_q == 0 && CN_q == 0);
+`ifndef P6_F_NO_DATA
       assert (tx_flit_o == {f_tail_q, 1936'b0});
+`endif
     end
     if (rst_n && seq_cnt_q != 0) assert (tx_phase_q == PH_SEQ);
     if (rst_n && seq_tmo_o) assert (link_up_i && tx_phase_q == PH_SEQ && !idle_hs_i);
@@ -950,9 +958,15 @@ module p6_flit_link
   end
 
   // ---- TX Retry Buffer data integrity: while the flit numbered f_s is unacknowledged, its slot
-  // holds the TLP bytes it was sent with, and a replay of it sends those bytes (low 32 bits tracked).
+  // holds the TLP bytes it was sent with, and a replay of it sends those bytes (DW f_w of the 59, chosen freely).
   logic [9:0] f_s;
-  always_ff @(posedge clk) f_s <= f_s;  // arbitrary constant (no reset)
+  logic [5:0] f_w;
+  always_ff @(posedge clk) begin
+    f_s <= f_s;  // arbitrary constants (no reset)
+    f_w <= f_w;
+  end
+  always_comb assume (f_w < 6'd59);
+`ifndef P6_F_NO_DATA                       // the TLP bytes: task prove only, the other tasks leave the wide data out
   logic f_has, f_chk, f_in_d;
   logic [31:0] f_data;
   assign f_in_d = 32'(ssub(f_s, head_seq_d)) < 32'(cnt_d);
@@ -965,7 +979,7 @@ module p6_flit_link
       f_chk <= build && b_payload && !b_new && b_own == f_s && f_has && link_up_i;
       if (push && b_own == f_s) begin
         f_has  <= 1'b1;
-        f_data <= tx_tlp_i[31:0];
+        f_data <= tx_tlp_i[32*f_w+:32];
       end else if (!f_in_d || !link_up_i) f_has <= 1'b0;
     end
   end
@@ -973,11 +987,332 @@ module p6_flit_link
     if (rst_n) begin
       if (f_has) begin
         assert (32'(ssub(f_s, head_seq_q)) < 32'(cnt_q));
-        assert (mem[head_q+AW'(ssub(f_s, head_seq_q))][31:0] == f_data);
+        assert (mem[head_q+AW'(ssub(f_s, head_seq_q))][32*f_w+:32] == f_data);
       end
-      if (f_chk) assert (bld_tlp_q[31:0] == f_data);
+      if (f_chk) assert (bld_tlp_q[32*f_w+:32] == f_data);
     end
   end
+`endif
+
+`ifndef P6_F_NO_DATA
+  // ---- the flit on the wire has what was decided for it: every DLP field, the TLP bytes (DW f_w), CRC
+  // and ECC.
+  // Byte 236 first (Figure 4-37): usage, prior flit, DLLP kind, command, number; then the DLLP, DLLP byte 0 first
+  logic f_b1, f_b2, f_bprior;
+  logic [47:0] f_dlp1, f_dlp2;
+  logic [31:0] f_tl1, f_tl2;
+  logic [111:0] f_chk2;
+  logic [47:0] f_wdlp;
+  always_comb for (int i = 0; i < 6; i++) f_wdlp[47-8*i-:8] = tx_flit_o[8*(236+i)+:8];
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_b1     <= 1'b0;
+      f_b2     <= 1'b0;
+      f_bprior <= 1'b0;
+    end else begin
+      f_b1 <= build && tx_phase_d != PH_IDLE && !idle_hs_i && link_up_i;
+      f_b2 <= f_b1 && !idle_hs_i && link_up_i;
+      if (!link_up_i || idle_hs_i) f_bprior <= 1'b0;
+      else if (build && tx_phase_d != PH_IDLE) f_bprior <= b_payload;
+    end
+  end
+  always_ff @(posedge clk) begin
+    f_dlp1 <= {1'b0, b_payload, f_bprior, 1'b0, b_cmd, b_seq, dllp_i};
+    f_tl1  <= !b_payload ? '0 : b_new ? tx_tlp_i[32*f_w+:32] : mem[b_idx][32*f_w+:32];
+    f_dlp2 <= f_dlp1;
+    f_tl2  <= f_tl1;
+    f_chk2 <= {ecc_tx, crc_tx};
+  end
+  always_comb begin
+    if (rst_n && f_b1) assert (bld_q && !bld_idle_q);
+    if (rst_n && f_b2) begin
+      assert (f_wdlp == f_dlp2);
+      assert (tx_flit_o[32*f_w+:32] == f_tl2);
+      assert (tx_flit_o[8*242+:112] == f_chk2);
+    end
+    if (rst_n && f_past) assert (prior_q == f_bprior);
+  end
+`endif
+
+  // ---- the command: Ack, or the Nak that is due (§4.2.3.4.2.1.3); a NOP Flit only if there is nothing else to send
+  logic f_none;
+  assign f_none = !(RIP_q && rp_q < cnt_q) && !(tx_tlp_valid_i && dl_active_i && 32'(cnt_q) < DEPTH);
+  always_comb begin
+    if (rst_n && link_up_i && !idle_hs_i && build && tx_phase_d != PH_IDLE) begin
+      if (b_cmd != CMD_EXPL) assert (b_cmd == (!NAK_SCHED_d ? 2'd1 : NAK_SEL_d ? 2'd3 : 2'd2));
+      if (!r_v_q && !b_payload && b_cmd == CMD_EXPL) assert (f_none || ev_replay);
+      if (!r_v_q && !b_payload && b_cmd != CMD_EXPL && !RIP_q && last_wire_q == sdec(NEXT_TX_q)) assert (f_none);
+    end
+  end
+
+  // ---- a flit that is not acknowledged is sent again: by a Nak for it, or by the replay timer (§4.2.3.4.2.1.7)
+  logic f_nak;                              // a good flit with a Nak for the flit before the oldest one kept
+  assign f_nak = r_v_q && rx_phase_q && r_ok_q && r_dlp_q.flit_usage == FLIT_USAGE_IDLE_OR_NOP
+      && r_dlp_q.replay_cmd[1] &&
+                 r_dlp_q.seq_num == ACKD_q;
+  always_comb begin
+    if (rst_n && link_up_i) begin
+      if (f_nak && cnt_q != '0 && !idle_hs_i && !tx_take_i && !nig_on_q) assert (RS_d || RIP_d);
+      if (f_nak && cnt_q != '0 && !idle_hs_i && !tx_take_i && !RS_q && !RIP_q && RS_d)
+        assert (TX_REPLAY_d == head_seq_q && rs_sel_d == (r_dlp_q.replay_cmd == 2'd3));
+    end
+    if (rst_n && !RS_q && !RIP_q) assert (32'(RTO_q) < REPLAY_TIMEOUT);
+    if (rst_n && cnt_q == '0) assert (retry_empty_o);
+  end
+
+`ifndef P6_F_NO_DATA
+  // ---- a received flit is good only with the right CRC and no uncorrectable FEC group; its DLLP goes up unchanged
+  logic f_rv, f_good, f_dv;
+  logic [47:0] f_rdlp;
+  logic [31:0] f_rtl, f_dllp;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_rv <= 1'b0;
+      f_dv <= 1'b0;
+    end else begin
+      f_rv <= rx_flit_valid_i;
+      f_dv <= f_rv && f_good && rx_phase_q && link_up_i && f_rdlp[47:46] < 2'd2 && !f_rdlp[44] && (f_rdlp != '0
+          || r_tlp_q != '0) &&
+              !(buf_full && !(NAK_SCHED_q && NAK_SEL_q) && f_rdlp[46]);
+    end
+  end
+  always_ff @(posedge clk) begin
+    if (rx_flit_valid_i) begin
+      f_good <= unc == '0 && crc_rx == corr[8*242+:64];
+      f_rtl  <= corr[32*f_w+:32];
+      for (int i = 0; i < 6; i++) f_rdlp[47-8*i-:8] <= corr[8*(236+i)+:8];
+    end
+    f_dllp <= f_rdlp[31:0];
+  end
+  always_comb begin
+    if (rst_n && f_past) begin
+      assert (r_v_q == f_rv && ev_rx_invalid_o == (f_rv && rx_phase_q && !(f_good && !f_rdlp[47])));
+      if (f_rv) assert (r_ok_q == f_good && 48'(r_dlp_q) == f_rdlp && r_tlp_q[32*f_w+:32] == f_rtl);
+      if (f_rv && !f_good && rx_phase_q && link_up_i) assert (!dllp_v && !ofc_v && !fi2);
+      if (f_dv) assert (rx_dllp_valid_o && rx_dllp_o == f_dllp);
+      if (rx_dllp_valid_o) assert (f_dv);
+    end
+  end
+`endif
+
+`ifdef P6_F_CTRL                           // task ctrl
+  // ---- sequence numbers, with a second definition of the arithmetic: 1 .. 1023, then 1 again (General Rules)
+  function automatic logic [9:0] f_inc(input logic [9:0] a);
+    f_inc = a == 10'd1023 ? 10'd1 : a + 10'd1;
+  endfunction
+  logic [9:0] f_a, f_b, f_diff, f_sum;       // any two numbers
+  always_ff @(posedge clk) begin
+    f_a <= f_a;
+    f_b <= f_b;
+  end
+  assign f_diff = ssub(f_a, f_b);
+  assign f_sum = sadd(f_a, f_b);
+  always_comb begin
+    if (f_a != '0 && f_b != '0) begin
+      assert (f_diff < 10'd1023 && (12'(f_b) + 12'(f_diff) == 12'(f_a)
+          || 12'(f_b) + 12'(f_diff) == 12'(f_a) + 12'd1023));
+      assert (f_inc(sdec(f_a)) == f_a);
+      if (f_b < 10'd1023)
+        assert (f_sum != '0 && (12'(f_sum) == 12'(f_a) + 12'(f_b) || 12'(f_sum) + 12'd1023 == 12'(f_a) + 12'(f_b)));
+    end
+    if (rst_n && link_up_i) begin
+      assert (NEXT_TX_d == (push ? f_inc(NEXT_TX_q) : NEXT_TX_q));
+      if (bop == BUF_PUSH) assert (NEXT_EXP_d == f_inc(NEXT_EXP_q));
+    end
+    if (rst_n) assert (f_inc(TX_ACKNAK_q) == NEXT_EXP_q && f_inc(ACKD_q) == head_seq_q);
+  end
+
+  // ---- 256 flits (1b/1b: 512) sent in the Sequence Number Handshake Phase ask for Recovery, once, with the last one
+  // taken
+  // (§4.2.3.4.2.1.2). f_seqw: the flit waiting in tx_flit_o was decided in that phase; f_sent: those the MAC has taken
+  logic f_seqw;
+  logic [10:0] f_sent;
+  logic [3:0] f_rate;
+  always_ff @(posedge clk) f_rate <= rate_i;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_seqw <= 1'b0;
+      f_sent <= '0;
+    end else if (!link_up_i || idle_hs_i || tx_phase_d != PH_SEQ) begin
+      f_seqw <= 1'b0;
+      f_sent <= '0;
+    end else if (tx_take_i) begin
+      f_seqw <= 1'b1;
+      if (f_seqw && f_sent != '1) f_sent <= f_sent + 11'd1;
+    end
+  end
+  always_comb begin
+    // the rate changes only in Recovery, outside this phase
+    if (f_past && tx_phase_q == PH_SEQ) assume (rate_i == f_rate);
+    if (rst_n && f_past) begin
+      if (seq_cnt_q != '0) assert (f_seqw);
+      if (f_seqw)
+        assert (tx_phase_q == PH_SEQ && (32'(f_sent) + 1 == 32'(seq_cnt_q) || (seq_cnt_q == '1 && f_sent >= 11'd1022)));
+      else assert (f_sent == '0);
+      assert (seq_tmo_o == (link_up_i && !idle_hs_i && tx_take_i && tx_phase_d == PH_SEQ && f_seqw
+                            && 32'(f_sent) + 1 == (rate_i == 4'd5 ? 512 : 256)));
+    end
+  end
+
+  // ---- the phase ends after 9 Explicit flits and 3 Acks after an Explicit flit received, all with a number that is
+  // not 0
+  logic [3:0] f_nex;
+  logic [1:0] f_nak3;
+  logic f_rexp;
+  logic f_rexp_d;
+  assign f_rexp_d = f_rexp || (r_v_q && rx_phase_q && r_ok_q && r_dlp_q.flit_usage < 2'd2 && r_dlp_q.replay_cmd == 2'd0
+                               && r_dlp_q.seq_num != '0
+                               && !(buf_full && !(NAK_SCHED_q && NAK_SEL_q)
+                                   && r_dlp_q.flit_usage == FLIT_USAGE_PAYLOAD));
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_nex  <= '0;
+      f_nak3 <= '0;
+      f_rexp <= 1'b0;
+    end else if (!link_up_i || idle_hs_i) begin
+      f_nex  <= '0;
+      f_nak3 <= '0;
+      f_rexp <= 1'b0;
+    end else begin
+      f_rexp <= f_rexp_d;
+      if (build && tx_phase_d != PH_IDLE) begin
+        if (b_cmd == 2'd0 && b_seq != '0 && f_nex != '1) f_nex <= f_nex + 4'd1;
+        if (b_cmd == 2'd1 && f_rexp_d && f_nak3 != '1) f_nak3 <= f_nak3 + 2'd1;
+      end
+    end
+  end
+  always_comb begin
+    if (rst_n && f_past) begin
+      assert (expl_nz_q == f_nex && acks_nz_q == f_nak3 && rx_expl_nz_q == f_rexp);
+      if (tx_phase_q == PH_NORMAL) assert (f_nex >= 4'd9 && f_nak3 == 2'd3);
+      if (tx_phase_q == PH_SEQ) assert (!(f_nex >= 4'd9 && f_nak3 == 2'd3));
+    end
+  end
+
+  // ---- REPLAY_NUM: replays since the last progress, +1 each at 64 GT/s and for a Selective Replay, else +2; at 7 (6
+  // or more
+  // up to 32 GT/s) the next one is not made: Recovery (§4.2.3.4.2.1.7). f_starts: replays made since the last progress
+  logic [3:0] f_num, f_num_d, f_lim;         // f_num_d: with the Ack or Nak of this clock
+  logic [2:0] f_starts, f_starts_d;
+  assign f_num_d = ACKD_d != ACKD_q ? '0 : f_num;
+  assign f_starts_d = ACKD_d != ACKD_q ? '0 : f_starts;
+  assign f_lim = rate_i == 4'd5 ? 4'd7 : 4'd6;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_num    <= '0;
+      f_starts <= '0;
+    end else if (!link_up_i) begin
+      f_num    <= '0;
+      f_starts <= '0;
+    end else if (rollover_o) begin
+      f_num    <= {1'b0, 3'(f_num_d + (rate_i == 4'd5 ? 4'd1 : 4'd2))};
+      f_starts <= '0;
+    end else begin
+      f_num    <= f_num_d + (!ev_replay_o ? 4'd0 : rate_i == 4'd5 || ev_sel_replay_o ? 4'd1 : 4'd2);
+      f_starts <= f_starts_d + 3'(ev_replay_o);
+    end
+  end
+  always_comb begin
+    if (rst_n && f_past) begin
+      assert (4'(REPLAY_NUM_q) == f_num && 4'(f_starts) <= f_num);
+      if (link_up_i) begin
+        if (ev_replay_o) assert (f_num_d < f_lim && !rollover_o);
+        if (rollover_o) assert (f_num_d >= f_lim);
+        // Rule 2 (rollover) does not end the replay that is scheduled: it stays, with its type and its first flit, and starts
+        // later like any other (f_late below). Only its start ends it, or that its flit is not in the buffer any more
+        if (rollover_o) assert (RS_d && !ev_replay_o);
+        if (rollover_o && !ev_timeout_o && RS_q && !r_v_q) assert (rs_sel_d == rs_sel_q && TX_REPLAY_d == TX_REPLAY_q);
+        if (RS_q && !RS_d) assert (ev_replay_o || (rs_sel_d && (TX_REPLAY_d == '0 ||
+                                                   32'(ssub(TX_REPLAY_d, f_inc(ACKD_d))) + 32'(push) >= 32'(cnt_d))));
+        // a replay that is scheduled starts, or asks for Recovery, on the first flit that may be Explicit
+        if (tx_take_i && !idle_hs_i && RS_q && !RIP_q && !r_v_q && tx_phase_q == PH_NORMAL && CE_q == '0 && CN_q == '0)
+          assert (ev_replay_o || rollover_o || (rs_sel_q && (!RS_d || ev_timeout_o)));
+      end
+    end
+  end
+
+
+  // ---- an IDLE Flit (all bytes 0) has no number: it causes no Nak, ends none, and nothing is expected or stored
+  // because of
+  // it, also right after a damaged flit (NAK_WITHDRAWAL_ALLOWED = 1)
+  logic f_idle;
+  assign f_idle = r_v_q && rx_phase_q && r_ok_q && r_tlp_q == '0 && r_dlp_q == '0;
+  always_comb begin
+    if (rst_n && link_up_i && f_idle) begin
+      assert (NAK_SCHED_d == NAK_SCHED_q && NAK_SEL_d == NAK_SEL_q && TX_ACKNAK_d == TX_ACKNAK_q);
+      assert (NEXT_EXP_d == NEXT_EXP_q && IMPLICIT_d == IMPLICIT_q && STORE_d == STORE_q && bop == BUF_NONE);
+      if (tx_phase_q != PH_NORMAL) assert (NWA_d == NWA_q);       // else Flit Discard 2
+    end
+  end
+
+  // ---- a scheduled replay starts with the 6th flit at the latest, also while Naks are sent, if none is in progress.
+  // f_late: flits decided since it was scheduled; f_left: the most that can still come before it, from the runs of
+  // Explicit and Nak flits
+  logic [3:0] f_late, f_left;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) f_late <= '0;
+    else if (!link_up_i || idle_hs_i || !RS_q || RIP_q || rollover_o || ev_timeout_o
+        || tx_phase_q == PH_IDLE) f_late <= '0;
+    else if (tx_take_i && f_late != '1) f_late <= f_late + 4'd1;
+  end
+  always_comb begin
+    if (tx_phase_q == PH_SEQ) f_left = CE_q == 3'd0 ? 4'd0 : CE_q == 3'd1 ? 4'd5 : CE_q == 3'd2 ? 4'd4 : 4'd3;
+    else if (CE_q >= 3'd3) f_left = 4'd3;
+    else if (CE_q == 3'd2) f_left = 4'd4;
+    else f_left = CN_q == 3'd1 ? 4'd2 : CN_q == 3'd2 ? 4'd1 : 4'd0;
+    if (rst_n && f_past && RS_q && !RIP_q && tx_phase_q != PH_IDLE) assert (5'(f_late) + 5'(f_left) <= 5'd5);
+    if (rst_n && f_past && tx_phase_q != PH_IDLE && CE_q != '0) assert (CN_q == '0);
+  end
+`endif
+
+`ifdef P6_F_ORDER                          // task order
+  // ---- no Payload Flit is left out. f_due: flit f_s has to go out before any new one, because a Standard Replay that
+  // includes it has started, or because the LTSSM left L0 before it was sent
+  logic f_due, f_wt, f_sent_s;
+  logic [9:0] f_pos, f_pos_d, f_own1;
+  assign f_pos = ssub(f_s, head_seq_q);
+  assign f_pos_d = ssub(f_s, head_seq_d);
+  logic f_wp, f_wn;                          // a Payload Flit waits in tx_flit_o or is being built; it is a new one
+  assign f_wt = f_wp && f_own1 == f_s;
+  assign f_sent_s = build && b_payload && b_own == f_s;
+  always_ff @(posedge clk) if (build) f_own1 <= b_own;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) {f_wp, f_wn} <= '0;
+    else if (!link_up_i || idle_hs_i) {f_wp, f_wn} <= '0;
+    else if (build) {f_wp, f_wn} <= {b_payload, b_new};
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) f_due <= 1'b0;
+    else if (!link_up_i || 32'(f_pos_d) >= 32'(cnt_d) || f_s == '0) f_due <= 1'b0;
+    else if (idle_hs_i && f_wt) f_due <= 1'b1;
+    else if (f_sent_s) f_due <= 1'b0;
+    else if (ev_replay_o && !ev_sel_replay_o) f_due <= 1'b1;
+  end
+  // The flit to replay is the oldest one kept, or it was acknowledged since: then its number is behind the buffer.
+  // Assumed:
+  // it is less than 512 flits behind (a scheduled replay starts within 6 flits, only a Recovery can delay it)
+  logic [9:0] f_beh;
+  assign f_beh = ssub(NEXT_TX_q, TX_REPLAY_q);
+  always_comb begin
+    if (rst_n && RS_q && TX_REPLAY_q != '0) begin
+      assert (f_beh >= 10'(cnt_q));
+      assume (f_beh < 10'd512);
+    end
+  end
+  always_comb begin
+    if (rst_n && f_past) begin
+      if (f_due) assert (f_s != '0 && 32'(f_pos) < 32'(cnt_q) && RIP_q && f_pos >= 10'(rp_q));
+      if (f_due && rip_sel_q) assert (f_pos == 10'(rp_q));      // a Selective Replay is one flit
+      if (f_wp && !f_wn && rip_sel_q) assert (!RIP_q);
+      if (f_due) assert (!push || !(32'(f_pos_d) < 32'(cnt_q)));
+      if (f_wp) assert (bld_payload_q && !bld_idle_q && bld_new_q == f_wn);
+      if (!f_wp && bld_payload_q && !bld_idle_q) assert (cnt_q == '0 && !RIP_q);    // left over from before LinkUp = 0
+      if (f_wp && f_wn) assert (!RIP_q && f_own1 == sdec(NEXT_TX_q));
+      if (f_wp && !f_wn && 32'(ssub(f_own1, head_seq_q)) < 32'(cnt_q))
+        assert (rp_q != '0 && ssub(f_own1, head_seq_q) == 10'(rp_q) - 10'd1);
+    end
+  end
+`endif
 `endif
 
 endmodule

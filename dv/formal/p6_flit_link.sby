@@ -3,20 +3,29 @@
 # CRC / FEC are black boxes with free outputs. Full proof by k-induction.
 [tasks]
 prove
+ctrl
+order
 
 [options]
-prove: mode prove
-prove: depth 6
+mode prove
+prove: depth 4
+~prove: depth 3
 
 [engines]
 smtbmc bitwuzla
 
 [script]
 plugin -i slang
-read_slang -D FORMAL -G DEPTH=4 -G REPLAY_TIMEOUT=6 -G NAK_IGNORE=2 -G RX_DEPTH=4 p6_link_regs_pkg.sv p6_fields_pkg.sv p6_flit_pkg.sv p6_flit_crc.sv p6_fec_enc.sv p6_fec_dec.sv p6_flit_rx_buf.sv p6_flit_link.sv --top p6_flit_link
-prep -top p6_flit_link
+prove: read_slang -D FORMAL -G DEPTH=4 -G REPLAY_TIMEOUT=6 -G NAK_IGNORE=2 -G RX_DEPTH=4 p6_link_regs_pkg.sv p6_fields_pkg.sv p6_flit_pkg.sv p6_flit_crc.sv p6_fec_enc.sv p6_fec_dec.sv p6_flit_rx_buf.sv p6_flit_link.sv --top p6_flit_link
+ctrl: read_slang -D FORMAL -D P6_F_NO_DATA -D P6_F_CTRL -G DEPTH=4 -G REPLAY_TIMEOUT=6 -G NAK_IGNORE=2 -G RX_DEPTH=4 p6_link_regs_pkg.sv p6_fields_pkg.sv p6_flit_pkg.sv p6_flit_crc.sv p6_fec_enc.sv p6_fec_dec.sv p6_flit_rx_buf.sv p6_flit_link.sv --top p6_flit_link
+order: read_slang -D FORMAL -D P6_F_NO_DATA -D P6_F_ORDER -G DEPTH=4 -G REPLAY_TIMEOUT=6 -G NAK_IGNORE=2 -G RX_DEPTH=4 p6_link_regs_pkg.sv p6_fields_pkg.sv p6_flit_pkg.sv p6_flit_crc.sv p6_fec_enc.sv p6_fec_dec.sv p6_flit_rx_buf.sv p6_flit_link.sv --top p6_flit_link
+hierarchy -top p6_flit_link
+proc
+flatten
 setundef -undriven -anyseq
-opt_clean
+~prove: delete -output w:*
+~prove: opt_clean -purge
+prep -top p6_flit_link
 
 [files]
 ../../rtl/ctrl/err/p6_link_regs_pkg.sv

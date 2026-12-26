@@ -3966,6 +3966,7 @@ module p6_cfg_regs (
             readback_data_var[8:6] = 3'h0;
             readback_data_var[11:9] = 3'h0;
             readback_data_var[15] = 1'h1;
+            readback_data_var[17] = 1'h1;
             readback_data_var[25:18] = field_storage.devcap.slot_power_value.value;
             readback_data_var[27:26] = field_storage.devcap.slot_power_scale.value;
             readback_data_var[28] = 1'h0;
@@ -4032,6 +4033,8 @@ module p6_cfg_regs (
         if(rd_mux_addr == 12'h7c) begin
             readback_data_var[7:1] = hwif_in.linkcap2.supported_speeds.next;
             readback_data_var[8] = 1'h0;
+            readback_data_var[23] = 1'h1;
+            readback_data_var[24] = 1'h1;
             readback_data_var[31] = 1'h1;
         end
         if(rd_mux_addr == 12'h80) begin
@@ -4042,6 +4045,8 @@ module p6_cfg_regs (
             readback_data_var[10] = field_storage.linkctl2.enter_mod_compliance.value;
             readback_data_var[11] = field_storage.linkctl2.compliance_sos.value;
             readback_data_var[15:12] = field_storage.linkctl2.compliance_preset.value;
+            readback_data_var[22] = hwif_in.linkctl2.retimer.next;
+            readback_data_var[23] = hwif_in.linkctl2.two_retimers.next;
             readback_data_var[26] = hwif_in.linkctl2.flit_mode_status.next;
         end
         if(rd_mux_addr == 12'h90) begin

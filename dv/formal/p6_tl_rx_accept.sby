@@ -1,0 +1,38 @@
+# Output machine of p6_tl_rx: a Posted Request or a Completion that ordering allows is taken after at most two other TLPs, also
+# when no completion of the core can be sent; the machine never waits for that; each TLP ends. The rings, the split and the
+# credit counters are cut away (contents free). Proof by k-induction.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 3
+cover: mode cover
+cover: depth 20
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang --blackboxed-module p6_tl_ring --blackboxed-module p6_tl_fc_rx --max-constexpr-steps 200000000 -D FORMAL -D P6_CHECKS p6_fields_pkg.sv p6_fifo_sync.sv p6_err_pkg.sv p6_tl_pkg.sv p6_tl_arb.sv p6_tl_fc_tx.sv p6_tl_fc_rx.sv p6_tl_cpl_track.sv p6_tl_tx.sv p6_tl_ring.sv p6_tl_rx.sv --top p6_tl_rx
+delete t:p6_tl_ring
+delete t:p6_tl_fc_rx
+setundef -undriven -anyseq
+delete -output w:*
+opt_clean -purge
+prep -top p6_tl_rx
+
+[files]
+../../rtl/ctrl/common/p6_fields_pkg.sv
+../../rtl/ctrl/common/p6_fifo_sync.sv
+../../rtl/ctrl/err/p6_err_pkg.sv
+../../rtl/ctrl/tl/p6_tl_pkg.sv
+../../rtl/ctrl/tl/p6_tl_arb.sv
+../../rtl/ctrl/tl/p6_tl_fc_tx.sv
+../../rtl/ctrl/tl/p6_tl_fc_rx.sv
+../../rtl/ctrl/tl/p6_tl_cpl_track.sv
+../../rtl/ctrl/tl/p6_tl_tx.sv
+../../rtl/ctrl/tl/p6_tl_ring.sv
+../../rtl/ctrl/tl/p6_tl_rx.sv

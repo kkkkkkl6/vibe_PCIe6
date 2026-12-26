@@ -116,7 +116,7 @@ module p6_tl_ring #(
         assert (sb_q[f_idx[BW-1:0]][f_idx[AW-1:BW]] == f_sb);
         // the window shows it at its place
         for (int k = 0; k < NR; k++)
-          if (base + AW'(k) == f_idx[AW-1:0]) assert (rd_dw_o[k] == f_dw && rd_sb_o[k] == f_sb);
+          if (AW'(hd_q[AW-1:0] + rd_off_i + AW'(k)) == f_idx[AW-1:0]) assert (rd_dw_o[k] == f_dw && rd_sb_o[k] == f_sb);
       end
     end
   end

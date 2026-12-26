@@ -533,8 +533,8 @@ R-2.6.1.2-0793cd,2.6.1.2,248,P0,,tested,dv/test/tl/test_tl_rx.py;dv/formal/p6_tl
 R-2.6.1.2-b63463,2.6.1.2,249,P0,,tested,dv/test/tl/test_tl_rx.py;dv/formal/p6_tl_fc_rx.sby,
 R-2.6.1.2-8321bc,2.6.1.2,249,P0,,n-a,,"A permission, not a duty"
 R-2.6.1.2-abdf07,2.6.1.2,249,P0,,tested,dv/test/tl/test_tl_rx.py;dv/test/flit_dll/test_flit_dll.py,
-R-2.6.1.2-dab257,2.6.1.2,249,P0,,n-a,,"Optional check, not built"
-R-2.6.1.2-656a80,2.6.1.2,249,P0,,n-a,,"Optional check, not built"
+R-2.6.1.2-dab257,2.6.1.2,249,P0,,tested,dv/test/link/test_link_dll.py,
+R-2.6.1.2-656a80,2.6.1.2,249,P0,,tested,dv/test/link/test_link_dll.py,
 R-2.7-034957,2.7,252,P2,,n-a,,"Switch, Root Complex or routing element only"
 R-2.7-f4bfb2,2.7,252,P2,,n-a,,"Switch, Root Complex or routing element only"
 R-2.7.1-0009b8,2.7.1,252,P3,,open,,
@@ -947,7 +947,7 @@ R-4.2.5.11.1-99c2f2,4.2.5.11.1,442,P0,,tested,dv/test/mac/test_mac_train.py,
 R-4.2.5.11.1-da3aca,4.2.5.11.1,442,P0,,n-a,,"Rule for the system, board or component vendor, not for the controller"
 R-4.2.5.11.1-f00ef5,4.2.5.11.1,442,P0,,tested,dv/test/mac/test_mac_train.py,
 R-4.2.5.11.1-a56e89,4.2.5.11.1,442,P0,,n-a,,"Rule for the system, board or component vendor, not for the controller"
-R-4.2.5.12-46ad97,4.2.5.12,442,P0,,tested,dv/test/mac_blocks/test_rx_back.py::test_deskew;dv/test/mac/test_mac_train.py,
+R-4.2.5.12-46ad97,4.2.5.12,442,P0,,tested,dv/test/mac_blocks/test_rx_back.py::test_deskew;dv/test/mac_blocks/test_rx_hs.py;dv/test/mac/test_mac_train.py,
 R-4.2.5.12-22bd78,4.2.5.12,442,P0,,tested,dv/test/mac_blocks/test_rx_back.py;dv/test/mac_blocks/test_rx_front.py,
 R-4.2.5.12-422100,4.2.5.12,442,P0,,tested,dv/test/mac_blocks/test_rx_back.py::test_deskew,
 R-4.2.5.12-6220a8,4.2.5.12,443,P0,,n-a,,L0s is not supported; Flit Mode uses L0p
@@ -978,7 +978,7 @@ R-4.2.6.7-ba1f88,4.2.6.7,447,P2,,tested,dv/test/vip/test_l0p.py;dv/test/link/tes
 R-4.2.6.7-9eaedb,4.2.6.7,447,P2,,tested,dv/test/mac_blocks/test_tx_l0p.py,
 R-4.2.6.7-00e913,4.2.6.7,447,P2,,tested,dv/test/mac_blocks/test_tx_l0p.py,
 R-4.2.6.7-6b8dd7,4.2.6.7,447,P2,,tested,dv/test/vip/test_l0p.py;dv/test/link/test_link_dll.py,
-R-4.2.6.7-3e2d50,4.2.6.7,447,P2,,tested,dv/test/link/test_link_dll.py;dv/formal/p6_rx_deskew.sby,
+R-4.2.6.7-3e2d50,4.2.6.7,447,P2,,tested,dv/test/link/test_link_dll.py;dv/test/mac_blocks/test_rx_l0p.py;dv/formal/p6_rx_deskew.sby,
 R-4.2.6.7-c5de20,4.2.6.7,447,P2,,tested,dv/test/vip/test_l0p.py;dv/test/link/test_link_dll.py,
 R-4.2.6.7.1-3a5c1a,4.2.6.7.1,448,P2,,tested,dv/test/link/test_link_dll.py,
 R-4.2.6.7.1-c2c052,4.2.6.7.1,449,P2,,tested,dv/test/link/test_link_dll.py,
@@ -1073,10 +1073,10 @@ R-4.2.7.3.5-0ec6a4,4.2.7.3.5,475,P0,,n-a,,Modified TS1/TS2 and Alternate Protoco
 R-4.2.7.3.5.1-191734,4.2.7.3.5.1,475,P0,,n-a,,L0s is not supported; Flit Mode uses L0p
 R-4.2.7.3.5.1-b55a2a,4.2.7.3.5.1,475,P0,,tested,dv/test/mac/test_mac_train.py,
 R-4.2.7.3.5.1-7ebef5,4.2.7.3.5.1,475,P0,,n-a,,"A permission, not a duty"
-R-4.2.7.3.5.1-98ecd0,4.2.7.3.5.1,475,P0,,n-a,,Retimer only
-R-4.2.7.3.5.1-3771dd,4.2.7.3.5.1,475,P0,,n-a,,Retimer only
-R-4.2.7.3.5.1-9997c6,4.2.7.3.5.1,475,P0,,n-a,,Retimer only
-R-4.2.7.3.5.1-2971a7,4.2.7.3.5.1,476,P0,,n-a,,Retimer only
+R-4.2.7.3.5.1-98ecd0,4.2.7.3.5.1,475,P0,,tested,dv/test/mac_blocks/test_mac_ctrl.py,
+R-4.2.7.3.5.1-3771dd,4.2.7.3.5.1,475,P0,,tested,dv/test/mac_blocks/test_mac_ctrl.py,
+R-4.2.7.3.5.1-9997c6,4.2.7.3.5.1,475,P0,,tested,dv/test/mac_blocks/test_mac_ctrl.py,
+R-4.2.7.3.5.1-2971a7,4.2.7.3.5.1,476,P0,,tested,dv/test/mac_blocks/test_mac_ctrl.py,
 R-4.2.7.3.5.1-691f4d,4.2.7.3.5.1,476,P0,,tested,dv/test/mac/test_mac_train.py,
 R-4.2.7.3.5.1-fb6556,4.2.7.3.5.1,476,P0,,tested,dv/test/mac/test_mac_train.py,
 R-4.2.7.3.5.1-36a9b8,4.2.7.3.5.1,476,P0,,gap,,Lanes that leave a configured Link inside Recovery / Configuration (LinkUp = 1) are not covered by a test
@@ -1087,10 +1087,10 @@ R-4.2.7.3.5.1-a192b2,4.2.7.3.5.1,476,P0,,gap,,Lanes that leave a configured Link
 R-4.2.7.3.5.2-191734,4.2.7.3.5.2,477,P0,,n-a,,L0s is not supported; Flit Mode uses L0p
 R-4.2.7.3.5.2-b55a2a,4.2.7.3.5.2,477,P0,,tested,dv/test/mac/test_mac_train.py,
 R-4.2.7.3.5.2-7ebef5,4.2.7.3.5.2,477,P0,,n-a,,"A permission, not a duty"
-R-4.2.7.3.5.2-98ecd0,4.2.7.3.5.2,477,P0,,n-a,,Retimer only
-R-4.2.7.3.5.2-3771dd,4.2.7.3.5.2,477,P0,,n-a,,Retimer only
-R-4.2.7.3.5.2-9997c6,4.2.7.3.5.2,477,P0,,n-a,,Retimer only
-R-4.2.7.3.5.2-2971a7,4.2.7.3.5.2,477,P0,,n-a,,Retimer only
+R-4.2.7.3.5.2-98ecd0,4.2.7.3.5.2,477,P0,,tested,dv/test/mac_blocks/test_mac_ctrl.py,
+R-4.2.7.3.5.2-3771dd,4.2.7.3.5.2,477,P0,,tested,dv/test/mac_blocks/test_mac_ctrl.py,
+R-4.2.7.3.5.2-9997c6,4.2.7.3.5.2,477,P0,,tested,dv/test/mac_blocks/test_mac_ctrl.py,
+R-4.2.7.3.5.2-2971a7,4.2.7.3.5.2,477,P0,,tested,dv/test/mac_blocks/test_mac_ctrl.py,
 R-4.2.7.3.5.2-691f4d,4.2.7.3.5.2,477,P0,,tested,dv/test/mac/test_mac_train.py,
 R-4.2.7.3.5.2-5f6ddb,4.2.7.3.5.2,477,P0,,gap,,Lanes that leave a configured Link inside Recovery / Configuration (LinkUp = 1) are not covered by a test
 R-4.2.7.3.5.2-fb6556,4.2.7.3.5.2,478,P0,,tested,dv/test/mac/test_mac_train.py,
@@ -1309,7 +1309,7 @@ R-4.2.7.10.3-10ea0f,4.2.7.10.3,528,P1,,n-a,,Loopback Lead is optional and not bu
 R-4.2.7.10.3-2cffea,4.2.7.10.3,528,P1,,gap,,Loopback Follower is not built
 R-4.2.7.10.3-754acd,4.2.7.10.3,528,P1,,gap,,Loopback Follower is not built
 R-4.2.7.11-e97c4b,4.2.7.11,530,P0,,n-a,,"Switch, Root Complex or routing element only"
-R-4.2.8-57cc54,4.2.8,530,P0,,tested,dv/test/mac_blocks/test_rx_front.py,
+R-4.2.8-57cc54,4.2.8,530,P0,,tested,dv/test/mac_blocks/test_rx_front.py;dv/test/mac_blocks/test_rx_ppm.py;dv/test/mac_blocks/test_skp_drop.py;dv/test/mac_blocks/test_rx_eios.py,
 R-4.2.8-c57fc2,4.2.8,530,P0,,n-a,,"SRIS is not supported (optional, capability bits 0)"
 R-4.2.8-13f992,4.2.8,530,P0,,n-a,,Downstream Port feature; this design is an Endpoint
 R-4.2.8-7a77f8,4.2.8,530,P0,,n-a,,Rule for software or firmware
@@ -3272,8 +3272,8 @@ R-7.5.3.18-fdb350-3,7.5.3.18,998,P0,,n-a,,Single Function device
 R-7.5.3.18-134e18-2,7.5.3.18,998,P0,,n-a,,Single Function device
 R-7.5.3.18-134e18-3,7.5.3.18,998,P0,,n-a,,Single Function device
 R-7.5.3.18-91901b,7.5.3.18,998,P0,,n-a,,Downstream Port feature; this design is an Endpoint
-R-7.5.3.18-157a93,7.5.3.18,999,P0,,n-a,,Retimer only
-R-7.5.3.18-157a93-2,7.5.3.18,999,P0,,n-a,,Retimer only
+R-7.5.3.18-157a93,7.5.3.18,999,P0,,tested,dv/test/cfg/test_cfg.py,
+R-7.5.3.18-157a93-2,7.5.3.18,999,P0,,tested,dv/test/cfg/test_cfg.py,
 R-7.5.3.19-7ae5fb,7.5.3.19,1001,P0,,n-a,,Analog PHY (Chapter 8); see the PHY track
 R-7.5.3.19-e73882,7.5.3.19,1001,P0,,gap,,Polling.Compliance and the compliance patterns are not built
 R-7.5.3.19-317555,7.5.3.19,1002,P0,,gap,,Polling.Compliance and the compliance patterns are not built
@@ -3291,9 +3291,9 @@ R-7.5.3.20-b768a4,7.5.3.20,1005,P0,,n-a,,Single Function device
 R-7.5.3.20-b768a4-2,7.5.3.20,1005,P0,,n-a,,Single Function device
 R-7.5.3.20-b768a4-3,7.5.3.20,1005,P0,,n-a,,Single Function device
 R-7.5.3.20-b768a4-4,7.5.3.20,1005,P0,,n-a,,Single Function device
-R-7.5.3.20-10b9ab,7.5.3.20,1006,P0,,n-a,,Retimer only
+R-7.5.3.20-10b9ab,7.5.3.20,1006,P0,,tested,dv/test/cfg/test_cfg.py,
 R-7.5.3.20-aecc76,7.5.3.20,1006,P0,,n-a,,Single Function device
-R-7.5.3.20-2b42a3,7.5.3.20,1006,P0,,n-a,,Retimer only
+R-7.5.3.20-2b42a3,7.5.3.20,1006,P0,,tested,dv/test/cfg/test_cfg.py,
 R-7.5.3.20-d1c068,7.5.3.20,1006,P0,,n-a,,Single Function device
 R-7.5.3.20-55eaaf,7.5.3.20,1006,P0,,n-a,,Downstream Port feature; this design is an Endpoint
 R-7.5.3.20-c2aa84,7.5.3.20,1007,P0,,n-a,,Downstream Port feature; this design is an Endpoint

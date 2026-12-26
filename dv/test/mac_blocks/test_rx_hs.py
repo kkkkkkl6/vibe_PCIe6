@@ -16,6 +16,12 @@ in a random order; x1 to x4 on a 4-Lane and x8, x16 on a 16-Lane receiver. Check
   * EIOS on every configured Lane
   * one Lane misses the first EIEOS of the first group (as when its Receiver locks late): deskew is right
     from this group on, no misalign_o before the first flit
+With own_clocks the words come as behind the elastic buffers of recovered clocks. The first word of each Lane comes up to
+30 clocks after the others (the arrival time, not the number of words, tells the skew), and now and then there is a clock
+without a word (partner 0.5 % slower), at another time on each Lane. The skew is up to 88 symbol times, and a gap adds one
+word: p6_rx_hs allows 96. In a clock without a word, word_i shows
+  own_clocks = 1   the next word already, as the elastic buffer does
+  own_clocks = 2   anything: the receivers may look at it only with valid_i. More gaps, to meet every kind of word
 """
 
 from __future__ import annotations
@@ -100,11 +106,14 @@ async def rx_hs(dut):
     phys = rng.sample(range(NL), width)                    # phys[logical Lane]
     lanes = [Lane(rate, n, rng.random() < 0.5, rng) for n in range(width)]
     top = 20 if rate == 32 else 40
+    if cfg.get("own_clocks", 0):                            # with the word that a gap adds: the 96 of p6_rx_hs
+        top = 88
     skew = [rng.randrange(top + 1) for _ in range(width)]
     if width > 1:
         skew[0], skew[1] = 0, top
         rng.shuffle(skew)
-    lead = 40 + rng.randrange(8)
+    own = int(cfg.get("own_clocks", 0) > 0)
+    lead = 40 + rng.randrange(8) + 8 * 30 * own
     for ln, s in zip(lanes, skew):
         ln.noise(lead + s)
     sent: list[bytes] = []
@@ -120,7 +129,13 @@ async def rx_hs(dut):
             for k in range(32):
                 all_(lambda ln: ln.ts(k))
 
+    rcvrcfg, rcvrlock = [], []                             # words from which on shift_ok_i is 0 / 1
+
+    def now(d):                                            # on the Lane without skew, which is the first one
+        return min(len(ln.out) for ln in lanes) // (64 if rate == 32 else 32) + d
+
     def start():
+        rcvrcfg.append(now(-12))
         all_(Lane.sds)
         all_(Lane.skp)
 
@@ -145,6 +160,7 @@ async def rx_hs(dut):
         if k < 2:
             all_(lambda ln: ln.skp(k % 2 == 1))
     all_(Lane.eieosq)                                      # ends the first stream
+    rcvrlock.append(now(0))
     all_(lambda ln: ln.skp(False))
     slip_lane = None
     if width > 1:                                          # one Lane with no skew falls back by half of it
@@ -164,14 +180,22 @@ async def rx_hs(dut):
         lanes[bad].out[p + 130 * blk] = lanes[bad].out[p + 130 * blk + 1]
         n_break = len(sent)
         flits(10, keep=False)
+        rcvrlock.append(now(0))
         train()
         start()
         flits(n_os)
     all_(lambda ln: ln.tx.send_eios())
-    all_(lambda ln: ln.noise(8 * 8))
+    for ln in lanes:                                       # not random: bytes that look like a TS0 pass its parity in 1 of 16
+        ln.out += [1] * (8 * 8 * ln.sym)
 
     words = [ln.words() for ln in lanes]
     total = max(len(w) for w in words)
+    start_at = [rng.randrange(31) * own for _ in words]                # the words before it are lost
+    period = 47 if cfg.get("own_clocks", 0) == 2 else 200
+    gap_at = [rng.randrange(period) for _ in words]
+    at = [0] * width                                                   # next word of each Lane
+    if own:
+        total += total // (period - 10)
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
     dut.rst_n.value = 0
     dut.rate64_i.value = int(rate == 64)
@@ -208,10 +232,18 @@ async def rx_hs(dut):
     for w in range(total + 40):
         v = x = 0
         for n in range(width):
-            if w < len(words[n]):
-                v |= 1 << phys[n]
-                x |= words[n][w] << (64 * phys[n])
+            if own and w % period == gap_at[n]:
+                nxt = words[n][at[n]] if at[n] < len(words[n]) else 0
+                x |= (nxt if cfg["own_clocks"] == 1 else rng.getrandbits(64)) << (64 * phys[n])
+                continue
+            if at[n] < len(words[n]):
+                v |= int(w >= start_at[n]) << phys[n]
+                x |= words[n][at[n]] << (64 * phys[n])
+            at[n] += 1
         dut.valid_i.value, dut.word_i.value = v, x
+        sent_w = max(at)
+        if sent_w in rcvrlock or sent_w in rcvrcfg:        # Recovery.RcvrLock: no Data Stream starts there
+            dut.shift_ok_i.value = int(sent_w in rcvrlock)
         await Timer(100, unit="ps")
         tv, fe, ei = int(dut.ts_valid_o.value), int(dut.framing_err_o.value), int(dut.eios_o.value)
         assert not tv & ~mask, "TS on a Lane that is not used"
@@ -247,11 +279,11 @@ async def rx_hs(dut):
     dut._log.info("%d flits checked, skew %s, %s", len(got), skew, ev)
 
 
-@pytest.mark.parametrize("width", [16, 8, 4, 2, 1])
+@pytest.mark.parametrize("width, own_clocks", [*((w, k) for k in (0, 1) for w in (16, 8, 4, 2, 1)), (16, 2), (4, 2)])
 @pytest.mark.parametrize("rate", [32, 64])
-def test_rx_hs(rate, width):
+def test_rx_hs(rate, width, own_clocks):
     nl = 16 if width > 4 else 4
-    c = dict(rate=rate, width=width, nl=nl, seed=int(os.environ.get("SEED", "9")) * 1000 + rate * 10 + width)
+    c = dict(rate=rate, width=width, nl=nl, own_clocks=own_clocks, seed=int(os.environ.get("SEED", "9")) * 1000 + rate * 10 + width)
     run_cocotb(filelist="dv/test/mac_blocks/rx_hs.f", toplevel="p6_rx_hs", parameters={"NL": nl},
                test_module="dv.test.mac_blocks.test_rx_hs", testcase="rx_hs", expect_tests=1,
                build_name=f"p6_rx_hs_{nl}", extra_env={"RX_HS_CFG": json.dumps(c)})

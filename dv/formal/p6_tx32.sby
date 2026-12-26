@@ -2,22 +2,36 @@
 # EIEOS, SKP spacing counter bounded, Ordered Set slot after the Table 4-21 number of flits, flits only
 # inside a Data Stream that started with SDS + Control SKP, Electrical Idle only after an EIOS. The
 # scrambler is a black box (outputs free).
+# x16: sixteen Lanes, any width, only the place of the flit bytes, on Lane 0 with any logical number.
+# x4: the same with four Lanes, so that the place of every flit byte is checked for x1, x2 and x4.
 [tasks]
 prove
+x4
+x16
 
 [options]
 prove: mode prove
 prove: depth 8
+x4: mode prove
+x4: depth 8
+x16: mode prove
+x16: depth 3
 
 [engines]
 smtbmc bitwuzla
 
 [script]
 plugin -i slang
-read_slang -D FORMAL -G NL=1 p6_fields_pkg.sv p6_mac_pkg.sv p6_scrambler.sv p6_tx32.sv --top p6_tx32
-prep -top p6_tx32
+prove: read_slang -D FORMAL -G NL=1 p6_fields_pkg.sv p6_mac_pkg.sv p6_scrambler.sv p6_tx32.sv --top p6_tx32
+x4: read_slang -D FORMAL -G NL=4 p6_fields_pkg.sv p6_mac_pkg.sv p6_scrambler.sv p6_tx32.sv --top p6_tx32
+x16: read_slang -D FORMAL -D P6_F_BYTES -G NL=16 p6_fields_pkg.sv p6_mac_pkg.sv p6_scrambler.sv p6_tx32.sv --top p6_tx32
+hierarchy -top p6_tx32
+proc
+flatten
 setundef -undriven -anyseq
-opt_clean
+x16: delete -output w:*
+x16: opt_clean -purge
+prep -top p6_tx32
 
 [files]
 ../../rtl/ctrl/common/p6_fields_pkg.sv

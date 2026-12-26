@@ -138,25 +138,33 @@ module p6_flit_rx_buf
   logic [W-1:0] f_d;
   logic f_has, f_wt;
   always_ff @(posedge clk) f_t <= f_t;
-  assign f_off = (op_i == BUF_STORE) ? 8'((AW + 1)'(sp_q - wp_q)) : (op_i == BUF_HOLE) ? 8'd1 : 8'd0;
-  assign f_wt = we && f_wn + f_off == f_t;
+  // counted from the operations alone, not from the pointers: f_wn = flits committed, f_st = flits stored behind the hole
+  logic [7:0] f_st;
+  logic f_op_w;
+  assign f_off = (op_i == BUF_STORE) ? f_st + 8'd1 : (op_i == BUF_HOLE) ? 8'd1 : 8'd0;
+  assign f_op_w = op_i inside {BUF_PUSH, BUF_STORE, BUF_FILL} || (op_i == BUF_HOLE && wr_i);
+  assign f_wt = f_op_w && f_wn + f_off == f_t;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
+      f_st  <= '0;
       f_wn  <= '0;
       f_rn  <= '0;       // number of the next flit to leave
       f_has <= 1'b0;
       f_d   <= '0;
     end else if (clr_i) begin
+      f_st  <= '0;
       f_wn  <= '0;
       f_rn  <= '0;
       f_has <= 1'b0;
     end else begin
-      f_wn <= f_wn + 8'((AW + 1)'(wp_d - wp_q));
+      f_wn <= f_wn + (op_i == BUF_PUSH ? 8'd1 : op_i == BUF_FILL ? f_st + 8'd1 : 8'd0);
+      if (op_i inside {BUF_HOLE, BUF_FILL, BUF_PURGE}) f_st <= 8'(op_i == BUF_HOLE && wr_i);
+      else if (op_i == BUF_STORE) f_st <= f_st + 8'd1;
       if (v_q && ready_i) f_rn <= f_rn + 8'd1;
       if (f_wt) begin
         f_has <= 1'b1;
         f_d   <= data_i;
-      end else if ((op_i == BUF_PURGE && 8'(f_t - f_wn) < 8'((AW + 1)'(sp_q - wp_q))) ||
+      end else if ((op_i == BUF_PURGE && 8'(f_t - f_wn) <= f_st) ||
                    (v_q && ready_i && f_rn == f_t))
         f_has <= 1'b0;
     end
@@ -167,9 +175,11 @@ module p6_flit_rx_buf
     if (rst_n && f_past) begin
       assert (used <= (AW + 1)'(DEPTH));
       assert ((AW + 1)'(wp_q - rd_q) <= used);
-      assert (hole_q == (sp_q != wp_q));
+      assert (hole_q == (sp_q != wp_q) && 8'((AW + 1)'(sp_q - wp_q)) == (hole_q ? f_st + 8'd1 : 8'd0));
+      if (!hole_q) assert (f_st == '0);
       assert (f_wn == f_rn + 8'(v_q) + 8'((AW + 1)'(wp_q - rd_q)));
       if (!empty) assert (v_q);
+`ifndef P6_F_NO_DATA   // left out in the tasks of p6_flit_link that do not look at the bytes
       // the flit is somewhere: in the output register or in its slot, with its bytes
       if (v_q && f_rn == f_t) assert (f_has && out_q == f_d);
       if (f_pos < 8'((AW + 1)'(wp_q - rd_q)) && !(v_q && f_rn == f_t))
@@ -177,8 +187,10 @@ module p6_flit_rx_buf
       if (hole_q && f_t - f_wn != 0 && 8'(f_t - f_wn) < 8'((AW + 1)'(sp_q - wp_q)))
         assert (f_has && mem[AW'(wp_q + (AW + 1)'(8'(f_t - f_wn)))] == f_d);
       if (f_pos < 8'(used) && !(hole_q && f_t == f_wn)) assert (f_has);
+`endif
     end
   end
+`ifndef P6_F_NO_DATA
   // the output holds still until it is taken
   logic f_v, f_r;
   logic [W-1:0] f_o;
@@ -188,6 +200,16 @@ module p6_flit_rx_buf
     f_o <= out_q;
   end
   always_comb if (rst_n && f_past && f_v && !f_r) assert (v_q && out_q == f_o);
+`endif
+
+  // full and free are exact: the flits stored, the hole and what waits behind it
+  always_comb begin
+    if (rst_n && f_past) begin
+      assert (used == (AW + 1)'(8'(f_wn - f_rn) - 8'(v_q)) + (AW + 1)'(sp_q - wp_q));
+      assert (full_o == (used == (AW + 1)'(DEPTH)) && free_o == (AW + 1)'(DEPTH) - used);
+      if (!v_q) assert (empty);
+    end
+  end
 `endif
 
 endmodule

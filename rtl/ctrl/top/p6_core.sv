@@ -299,6 +299,7 @@ module p6_core
   // ------------------------------------------------------------------ configuration space
   logic [15:0] own_id;
   logic mse, bme;
+  localparam logic [2:0] MPS_SUPPORTED = 3'd2;          // 512 bytes: also the limit of the receiver
   logic [2:0] mps, mrrs;
   logic [63:0] bar0_base;
   logic [31:0] bar2_base, bar4_base, msi_pend;
@@ -329,7 +330,8 @@ module p6_core
       .BAR2_BITS (BAR2_BITS),
       .MAX_WIDTH (NUM_LANES),
       .NUM_IRQ   (NUM_IRQ),
-      .EQ_CTRL   (EQ_CTRL)
+      .EQ_CTRL   (EQ_CTRL),
+      .MPS_SUPPORTED(MPS_SUPPORTED)
   ) u_cfg (
       .clk          (pclk),
       .rst_n        (tl_rst_n),  // DL_Down / Hot Reset reset the registers (§2.9.1)
@@ -656,7 +658,7 @@ module p6_core
       .rx_tlp_i      (rx_tlp),
       .own_id_i      (own_id),
       .mse_i         (mse),
-      .mps_i         (mps),
+      .mps_i         (MPS_SUPPORTED),        // Rx_MPS_Fixed: not the Max_Payload_Size field (§2.2.2)
       .bar0_base_i   (bar0_base),
       .bar2_base_i   (bar2_base),
       .bar4_base_i   (bar4_base),
