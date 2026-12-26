@@ -5,7 +5,8 @@ on:
   pull_request:
 
 # Jobs in parallel: simulation tests and synthesis take longest, so each is split in parts.
-# The test parts together are exactly `make test`: mac, vip, link, core in three parts, phy in two, and everything but these.
+# The test parts together are exactly `make test` (without the x4 full link): mac, vip, link in three parts, core in three
+# parts, phy in four, full, and everything but these.
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -48,8 +49,12 @@ jobs:
             select: dv/test/mac
           - part: vip
             select: dv/test/vip
-          - part: link
-            select: dv/test/link
+          - part: link_64g
+            select: dv/test/link -k '64g'
+          - part: link_flip
+            select: dv/test/link -k 'not 64g and flip'
+          - part: link_rest
+            select: dv/test/link -k 'not 64g and not flip'
           - part: core_power
             select: dv/test/core -k 'pm or l0p'
           - part: core_64g
@@ -58,8 +63,10 @@ jobs:
             select: dv/test/core -k 'not 64g and not pm and not l0p'
           - part: phy_pair_python
             select: dv/test/phy/test_phy_pair.py -k python
+          - part: phy_pair_c_presets
+            select: dv/test/phy/test_phy_pair.py -k 'not python and presets'
           - part: phy_pair_c
-            select: dv/test/phy/test_phy_pair.py -k 'not python'
+            select: dv/test/phy/test_phy_pair.py -k 'not python and not presets'
           - part: phy
             select: dv/test/phy --ignore=dv/test/phy/test_phy_pair.py
           - part: full
@@ -67,7 +74,7 @@ jobs:
           - part: rest
             select: --ignore=dv/test/full --ignore=dv/test/mac --ignore=dv/test/vip --ignore=dv/test/link --ignore=dv/test/core --ignore=dv/test/phy
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 

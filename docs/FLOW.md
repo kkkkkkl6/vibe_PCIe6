@@ -151,7 +151,7 @@ Every push runs `.github/workflows/ci.yml` on GitHub Actions (Ubuntu 24.04), as 
 | Job | Steps |
 |---|---|
 | `check` | `make gen-check` (generated files up to date; every P0 to P2 requirement has a decision), `make lint`, `make formal` |
-| `tests` (eleven parallel jobs) | `make test` (spec-vector tests skipped) in parts: `dv/test/mac`, `dv/test/vip`, `dv/test/link`, `dv/test/core` (power management, the rest of 64 GT/s, the others), `dv/test/phy` (the two-PHY bench with the Python and with the C firmware, the others), `dv/test/full` (x1; x4 takes too long and runs only locally), and everything else |
+| `tests` (fourteen parallel jobs) | `make test` (spec-vector tests skipped) in parts: `dv/test/mac`, `dv/test/vip`, `dv/test/link` (64 GT/s, bit errors, the others), `dv/test/core` (power management, the rest of 64 GT/s, the others), `dv/test/phy` (the two-PHY bench with the Python and with the C firmware in two parts, the others), `dv/test/full` (x1; x4 takes too long and runs only locally), and everything else |
 | `synthesis` (three parallel jobs) | `make syn PART=blocks`, `PART=link`, `PART=core`: together every unit of `make syn` |
 
 On failure, `build/` is uploaded as a CI artifact (logs, waveforms if enabled).
